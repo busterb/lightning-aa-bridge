@@ -210,6 +210,8 @@ target_include_directories(toast-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_AP
 target_link_libraries(toast-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(trip-test tests/trip_test.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
 target_link_libraries(trip-test pthread util)
+add_executable(tripstore-test tests/tripstore_test.cpp src/trip/TripStore.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
+target_link_libraries(tripstore-test pthread util)
 add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)
