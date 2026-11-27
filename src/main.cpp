@@ -11,6 +11,8 @@
 #include "headunit/HeadUnit.h"
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
+#include "AudioPref.h"
+#include "ui/UiController.h"
 #include "btcall/AaCall.h"
 #include "headunit/WifiWatch.h"
 #include "Watchdog.h"
@@ -67,6 +69,8 @@ int main(int argc, char* argv[]) {
     std::cout << "[aa-bridge] Starting up" << std::endl;
 
     Config config = Config::load("/etc/aa-bridge/aa-bridge.conf");
+    { ui::Prefs p0; if (ui::UiController::loadPrefs(config.prefs_path, p0) && applyAudioPref(config, p0.audio_relay))
+          std::cout << "[aa-bridge] phone audio through the truck: " << (p0.audio_relay ? "ON" : "OFF") << " (the Settings choice overrides the config file)" << std::endl; }
     trace::enabled = config.log_trace != 0;
     if (config.log_max_mb > 0) std::thread([mb = config.log_max_mb] {
         for (;;) { sleep(30); if (logrotate::rotateIfLarge(1, (long long)mb * 1024 * 1024)) std::cout << "[aa-bridge] log rotated (previous part kept as aa-bridge.log.1)" << std::endl; }

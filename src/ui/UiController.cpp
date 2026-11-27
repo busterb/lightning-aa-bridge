@@ -302,6 +302,8 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    m.audio_active = cfg_.relay_audio; m.audio_pref = prefs_.audio_relay;
+    m.audio_pending = prefs_.audio_relay >= 0 && ((prefs_.audio_relay == 1) != cfg_.relay_audio);
     if (menu_.screen() == Screen::ObdPair) {
         if (pairer_) obd_shown_ = pairer_->state(); else obd_shown_ = ObdPairState();
         m.obd_scanning = obd_shown_.phase == ObdPairState::Scanning; m.obd_pairing = obd_shown_.phase == ObdPairState::Pairing; m.obd_msg = obd_shown_.message;
@@ -775,6 +777,7 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SaveRoi: prefs_.roi = it.roi; zone_edit_ = false; save = true; break;
     case Intent::BeginZoneEdit: zone_edit_ = true; break;
     case Intent::EndZoneEdit: zone_edit_ = false; break;
+    case Intent::SetAudioRelay: prefs_.audio_relay = it.i ? 1 : 0; save = true; std::cout << "[Ui] USER SET: phone audio through the truck " << (it.i ? "ON" : "OFF") << " (applies after a restart)" << std::endl; break;
     case Intent::OpenObdPair: if (pairer_ && cfg_.obd_port.empty()) pairer_->startScan(); break;
     case Intent::CloseObdPair: if (pairer_) pairer_->stopScan(); break;
     case Intent::ObdScan: if (pairer_ && cfg_.obd_port.empty()) { if (it.i) pairer_->startScan(); else pairer_->stopScan(); } break;
@@ -1025,6 +1028,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_zoom") p.cam_zoom = finiteOr(std::stod(v), 1.0, 4.0, p.cam_zoom);
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
+            else if (k == "audio_relay") p.audio_relay = std::clamp(std::stoi(v), -1, 1);
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
         } catch (...) {}
     }
@@ -1040,7 +1044,8 @@ bool UiController::savePrefs(const std::string& path, const Prefs& p) {
         << "\nroi=" << p.roi.x << " " << p.roi.y << " " << p.roi.w << " " << p.roi.h
         << "\ndbg_gear=" << p.dbg_gear << "\ndbg_driving=" << p.dbg_driving << "\ndbg_night=" << p.dbg_night << "\nstart_settings=" << (p.start_settings ? 1 : 0) << "\nstart_last=" << (p.start_last ? 1 : 0) << "\nlast_mode=" << modeName(p.last_mode) << "\ncam_fill=" << (p.cam_fill ? 1 : 0) << "\ncam_mirror=" << (p.cam_mirror ? 1 : 0) << "\ncam_flip=" << (p.cam_flip ? 1 : 0)
         << "\ncam_zoom=" << p.cam_zoom << "\ncam_center=" << p.cam_cx << " " << p.cam_cy << "\ntheme=" << p.theme << "\nsplit_drag=" << (p.split_drag ? 1 : 0) << "\n";
-      if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n"; }
+      if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n";
+      if (p.audio_relay >= 0) f << "audio_relay=" << p.audio_relay << "\n"; }
     // Durable replace: the data must be on the card BEFORE the rename, otherwise a power cut right after a settings change can leave a
     // renamed-but-empty prefs file (all settings lost). Then the directory entry is synced too.
     { int fd = ::open(tmp.c_str(), O_RDONLY); if (fd >= 0) { ::fsync(fd); ::close(fd); } }

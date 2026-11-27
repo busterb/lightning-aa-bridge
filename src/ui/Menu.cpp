@@ -191,6 +191,12 @@ void Menu::buildRows(const Model& m, bool settings) {
         if (m.energy_shown)
             row("OBD adapter", m.obd_fixed ? "Set by obd_port in the config file" : !m.obd_current.empty() ? "Bluetooth adapter " + m.obd_current : "Pair a Bluetooth OBD-II adapter (OBDLink LX and similar)",
                 {{ID_OBD_OPEN, m.obd_current.empty() ? "Pair" : "Change", false, !m.obd_fixed}});
+        {   // phone audio (music, navigation voice, calls) through the truck's speakers; a saved choice, applied at the next start
+            const bool on = m.audio_pref >= 0 ? m.audio_pref == 1 : m.audio_active;
+            std::vector<std::tuple<int, std::string, bool, bool>> segs = {{ID_AUDIO_ON, "On", on, true}, {ID_AUDIO_OFF, "Off", !on, true}};
+            if (m.audio_pending) segs.push_back({ID_AUDIO_RESTART, "Restart bridge", false, true});
+            row("Phone audio in the truck", m.audio_pending ? "Applies after the bridge restarts: tap Restart bridge (Android Auto reconnects by itself)" : "Music, navigation voice and calls through the truck's speakers and microphone", segs);
+        }
         row("Appearance", "Auto follows the vehicle's day and night mode", {{ID_THEME_AUTO, "Auto", p.theme == 0, true}, {ID_THEME_DARK, "Dark", p.theme == 1, true}, {ID_THEME_LIGHT, "Light", p.theme == 2, true}});
         foot_left_ = m.status; foot_right_ = m.build;
     } else if (screen_ == Screen::ObdPair) {
@@ -599,6 +605,8 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_BACK:
         if (screen_ == Screen::ObdPair) { screen_ = Screen::Settings; it.kind = Intent::CloseObdPair; break; }
         screen_ = (screen_ == Screen::Debug) ? Screen::Settings : Screen::Hidden; break;
+    case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
+    case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;
     case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
     case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;
