@@ -19,6 +19,7 @@ pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
 pkg_check_modules(GIOUNIX REQUIRED gio-unix-2.0)
 pkg_check_modules(BLUEZ REQUIRED bluez)
 
+find_package(Boost QUIET COMPONENTS unit_test_framework)   # aasdk's exported target lists it as a link dependency
 find_package(aap_protobuf QUIET)   # aasdk's config does not find_dependency() its own protobuf package (Buildroot staging); harmless where they ship together
 find_package(aasdk REQUIRED)
 
@@ -105,6 +106,10 @@ target_link_libraries(aa-compositor-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRAR
 add_executable(prefs-test tests/prefs_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
 target_include_directories(prefs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(prefs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
+add_executable(camera-enable-test tests/camera_enable_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+target_include_directories(camera-enable-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(camera-enable-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
 add_executable(bt-dbus-test tests/bt_dbus_test.cpp src/headunit/BtBootstrap.cpp src/btcall/CallBridge.cpp)
 target_include_directories(bt-dbus-test PRIVATE ${GIOUNIX_INCLUDE_DIRS})
