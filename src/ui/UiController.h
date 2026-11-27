@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 #include "ObdPairer.h"
+#include "../vehicle/VehicleSnapshot.h"
 #include <utility>
 #include "../TouchFrame.h"
 #include "../Config.h"
@@ -68,6 +69,7 @@ public:
     void setPreconditionState(bool on);
     // Vehicle data (OBD-II poller) for the Energy page: a fresh snapshot ~1/s. Only re-renders while the page is shown.
     void setEnergy(const obd::Snapshot& s);
+    void setVehicleSnapshot(const vehicle::Snapshot& s) { std::lock_guard<std::mutex> l(m_); veh_ = s; veh_have_ = true; }   // everything the truck sends on the sensor channel (Vehicle tab)
     bool energyShown() const { return cfg_.obd_enable; }
     bool preconditionOn() const { std::lock_guard<std::mutex> l(m_); return precond_ != 0; }
     void setVisibleWindow(int x, int y, int w, int h);              // from the SDR video margins (AAP UI resolution); w==0: none advertised
@@ -171,6 +173,7 @@ private:
     std::function<void(int, bool)> sensor_sink_;
     std::function<void(bool)> precond_sink_;
     int precond_ = 0;                                   // transient
+    vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
     void evalSensorsLocked();                              // effective reverse (Debug override) + the values sent to the phone

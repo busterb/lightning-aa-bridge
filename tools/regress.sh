@@ -8,6 +8,7 @@ Q="qemu-aarch64-static -L $S"
 run() { local name=$1; shift; local o; o=$("$@" 2>&1 | grep -aE 'ALL PASSED|FAIL' | head -4 | tr '\n' ' '); [ -n "$o" ] || o="NO RESULT (timed out or crashed)"; echo "$name: $o"; }
 run prefs    timeout 200 $Q ./prefs-test
 run energycfg timeout 60 $Q ./energy-config-test
+run vehicle timeout 60 $Q ./vehicle-test
 run audiotoggle timeout 120 $Q ./audio-toggle-test
 run gest     timeout 200 $Q ./aa-compositor-test 1280 720 60 gest
 run pipdrag  timeout 200 $Q ./aa-compositor-test 1280 720 60 pipdrag

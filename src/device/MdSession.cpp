@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <aap_protobuf/service/sensorsource/message/SensorBatch.pb.h>
+#include "../vehicle/Decode.h"
 #include <aap_protobuf/service/sensorsource/message/Gear.pb.h>
 #include <aap_protobuf/service/sensorsource/message/GearData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/DrivingStatusData.pb.h>
@@ -436,7 +437,7 @@ void MdSession::onControlMessage(uint16_t id, const uint8_t* p, size_t n) {
                     for (int u = 0; u < sn.unknown_fields().field_count(); ++u) { const auto& uf = sn.unknown_fields().field(u); if (uf.number() == 1 && uf.type() == google::protobuf::UnknownField::TYPE_VARINT) t = (int)uf.varint(); }     // types newer than our protobuf library (Sync 4 offers 23 and 24)
                     LOG("  sensor offered: type " << t);
                     offered_sensors.push_back(t);
-                    if (t == 3 || t == 7 || t == 8 || t == 10 || t == 13 || (config_.relay_sensors && (t == 2 || t == 4 || t == 5 || t == 6 || t == 23 || t == 24))) sensor_types_.push_back(t);     // speed, parking brake, gear, night mode, driving status (+ compass, rpm, odometer, fuel when relaying)
+                    if (t == 3 || t == 7 || t == 8 || t == 10 || t == 13 || t == 1 || t == 21 || t == 6 || (config_.relay_sensors && (t == 2 || t == 4 || t == 5 || t == 6 || t == 23 || t == 24))) sensor_types_.push_back(t);     // speed, parking brake, gear, night mode, driving status (+ compass, rpm, odometer, fuel when relaying)
                 }
                 LOG("  sensor channel " << sensor_channel_ << " offers " << ch.sensor_source_service().sensors_size() << " sensors; subscribing to " << sensor_types_.size());
                 ids.push_back(sensor_channel_);
@@ -547,7 +548,12 @@ void MdSession::onSensorMessage(uint16_t id, const uint8_t* p, size_t n) {
     if (!b.ParsePartialFromArray(p, (int)n)) return;
     for (int u = 0; u < b.unknown_fields().field_count(); ++u) {            // sensor data our protobuf library does not know (23, 24): log the raw bytes (first few) so it can be decoded later
         const auto& uf = b.unknown_fields().field(u); static int shown = 0;
-        if (shown++ < 12) LOG("SENSOR RAW field " << uf.number() << (uf.type() == google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED ? " bytes=" + hexs((const uint8_t*)uf.length_delimited().data(), uf.length_delimited().size()) : " varint=" + std::to_string(uf.varint())));
+        if (shown++ < config_.sensor_raw_log) LOG("SENSOR RAW field " << uf.number() << (uf.type() == google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED ? " bytes=" + hexs((const uint8_t*)uf.length_delimited().data(), uf.length_delimited().size(), 256) : " varint=" + std::to_string(uf.varint())));
+    }
+    {   // the whole sensor channel into one merged snapshot (location, satellites, fuel/range, cruise, undecoded 23/24 ...) for the Vehicle page and the trip log
+        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        vehicle::applyBatch(veh_snap_, b, now);
+        if (onVehicleSnapshot && now - veh_emit_ms_ >= 200) { veh_emit_ms_ = now; onVehicleSnapshot(veh_snap_); }
     }
     bool reverse = veh_reverse_, moving = veh_moving_, changed = false;
     for (int i = 0; i < b.gear_data_size(); ++i) { reverse = (b.gear_data(i).gear() == sm::GEAR_REVERSE); changed = true; LOG("VEHICLE gear=" << (int)b.gear_data(i).gear()); }

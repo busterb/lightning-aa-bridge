@@ -56,6 +56,7 @@ public:
     void setVisibleWindowCallback(Device::WindowCallback cb) { win_cb_ = std::move(cb); }
     void setVideoParamsCallback(Device::VideoParamsCallback cb) { vp_cb_ = std::move(cb); }
     void setVehicleCallback(Device::VehicleCallback cb) { veh_cb_ = std::move(cb); }
+    void setVehicleSnapshotCallback(Device::VehicleSnapshotCallback cb) { veh_snap_cb_ = std::move(cb); }
     void setNav(std::shared_ptr<NavRelay> r) { nav_ = std::move(r); }
     void setMedia(std::shared_ptr<RawRelay> r) { media_ = std::move(r); }
     void setAv(std::shared_ptr<AvRelay> r) { av_ = std::move(r); }
@@ -217,6 +218,7 @@ private:
         session->onVisibleWindow = win_cb_;
         session->onVideoParams = vp_cb_;
         session->onVehicle = veh_cb_;
+        session->onVehicleSnapshot = veh_snap_cb_;
         session->btAddress = bt_addr_fn_; session->onCarAddress = car_addr_cb_; session->onSensorCaps = sensor_caps_cb_; session->onSensorTypes = sensor_types_cb_; session->onSensorRaw = sensor_raw_cb_;
         session->onDead = [this]() { std::cout << "[Device] truck declared dead: unbinding the USB gadget to wake the blocked endpoint I/O" << std::endl; UsbGadget::unbindUdc(config_); };
         if (nav_) {
@@ -272,6 +274,7 @@ private:
     Device::WindowCallback win_cb_;
     Device::VideoParamsCallback vp_cb_;
     Device::VehicleCallback veh_cb_;
+    Device::VehicleSnapshotCallback veh_snap_cb_;
     std::function<void(const std::string&)> car_addr_cb_; std::function<std::string()> bt_addr_fn_; Device::SensorCapsCallback sensor_caps_cb_; Device::SensorTypesCallback sensor_types_cb_; Device::SensorRawCallback sensor_raw_cb_;
     std::shared_ptr<NavRelay> nav_; std::shared_ptr<RawRelay> media_;
     std::shared_ptr<AvRelay> av_;
@@ -295,6 +298,7 @@ void Device::setGeometryCallback(GeometryCallback cb) { impl_->setGeometryCallba
 void Device::setVisibleWindowCallback(WindowCallback cb) { impl_->setVisibleWindowCallback(std::move(cb)); }
 void Device::setVideoParamsCallback(VideoParamsCallback cb) { impl_->setVideoParamsCallback(std::move(cb)); }
 void Device::setVehicleCallback(VehicleCallback cb) { impl_->setVehicleCallback(std::move(cb)); }
+void Device::setVehicleSnapshotCallback(VehicleSnapshotCallback cb) { impl_->setVehicleSnapshotCallback(std::move(cb)); }
 void Device::setCarAddressCallback(std::function<void(const std::string&)> fn) { impl_->setCarAddr(std::move(fn)); }
 void Device::setBtAddressProvider(std::function<std::string()> fn) { impl_->setBtAddr(std::move(fn)); }
 void Device::setSensorCaps(SensorCapsCallback cb) { impl_->setCaps(std::move(cb)); }

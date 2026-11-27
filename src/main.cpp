@@ -159,6 +159,8 @@ int main(int argc, char* argv[]) {
         uictl->setObdAdapterHandler([obdp](const std::string& port) { obdp->setPort(port); });      // the saved choice now, and whenever it changes
         std::cout << "[aa-bridge] OBD-II poller started (port " << (config.obd_port.empty() ? "auto" : config.obd_port) << ", raw log " << (config.obd_log_raw ? "on" : "off") << ")" << std::endl;
     }
+    auto veh_latest = std::make_shared<vehicle::Latest>();           // newest sensor-channel snapshot, also read by the 1 Hz tick (trip log)
+    device->setVehicleSnapshotCallback([&uictl, veh_latest](const vehicle::Snapshot& s) { veh_latest->set(s); uictl->setVehicleSnapshot(s); });
     device->setVehicleCallback([&uictl, obdp](int what, int v) { uictl->setTruckSensor(what, v); if (obdp && what == 5 && v >= 0) obdp->setSpeedMps(v / 1000.0); });
     uictl->setPhoneSensorSink([&headunit](int driving_status, bool night) { headunit->setPhoneSensors(driving_status, night); });
     if (config.relay_keys) device->setKeyCallback([&headunit](int kc, bool down, bool lp, int) { headunit->injectKey(kc, down, lp); });
