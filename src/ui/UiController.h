@@ -117,6 +117,8 @@ public:
     Rect phoneRect() const { std::lock_guard<std::mutex> l(m_); return layout_.phone.rect; }
     Rect cameraRect() const { std::lock_guard<std::mutex> l(m_); return layout_.camera.rect; }
     Prefs prefs() const { std::lock_guard<std::mutex> l(m_); return prefs_; }
+    int energyTab() const { std::lock_guard<std::mutex> l(m_); return energy_tab_; }       // selected tab of the full Energy page (tests, diagnostics)
+    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }   // what the overlay is drawn from (tests, screenshots)
 
     // On-screen pairing of a Bluetooth OBD-II adapter (Settings > OBD adapter). The pairer does the BlueZ work; the handler receives the poller's port
     // ("bt:AA:BB:..." or "" for auto) now and whenever the choice changes. Both are optional (without a pairer the Settings row opens an empty page).
@@ -176,6 +178,10 @@ private:
     vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
+    void fillVehicleLocked(Model& m) const;                    // the Vehicle tab: everything on the sensor channel
+    bool energyTabTickLocked(int64_t now);                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw
+    int energy_tab_ = 0;                                       // selected tab of the full Energy page (0 Energy, 1 Charging, 2 Vehicle)
+    bool plugged_state_ = false, plug_candidate_ = false, auto_switched_ = false; int64_t plug_change_ms_ = 0;
     void evalSensorsLocked();                              // effective reverse (Debug override) + the values sent to the phone
     bool phone_session_ = false;                           // a phone session is up (video may not have started yet)
     bool phone_ = false, camera_ = false, reverse_ = false, moving_ = false, zone_edit_ = false;

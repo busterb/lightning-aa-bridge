@@ -70,16 +70,19 @@ inline std::vector<RawItem> walkProtobuf(const std::string& bytes) {
     return out;
 }
 
-// "1.2.1=3175", "1.6=1.293f", "1.9=<4 bytes>"
-inline std::string describe(const RawItem& it) {
-    char b[96];
+// the value alone: "3175", "1.293f", "<4 bytes>"
+inline std::string valueText(const RawItem& it) {
+    char b[64];
     switch (it.kind) {
-    case 'f': std::snprintf(b, sizeof b, "%s=%.4gf", it.path.c_str(), it.f); break;
-    case 'd': std::snprintf(b, sizeof b, "%s=%.6gd", it.path.c_str(), it.f); break;
-    case 'b': std::snprintf(b, sizeof b, "%s=<%lld bytes>", it.path.c_str(), (long long)it.i); break;
-    default:  std::snprintf(b, sizeof b, "%s=%lld", it.path.c_str(), (long long)it.i);
+    case 'f': std::snprintf(b, sizeof b, "%.4gf", it.f); break;
+    case 'd': std::snprintf(b, sizeof b, "%.6gd", it.f); break;
+    case 'b': std::snprintf(b, sizeof b, "<%lld bytes>", (long long)it.i); break;
+    default:  std::snprintf(b, sizeof b, "%lld", (long long)it.i);
     }
     return b;
 }
+
+// "1.2.1=3175", "1.6=1.293f", "1.9=<4 bytes>"
+inline std::string describe(const RawItem& it) { return it.path + "=" + valueText(it); }
 
 }  // namespace vehicle

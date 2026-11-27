@@ -89,6 +89,11 @@ void Menu::build(const Model& m, int64_t now) {
         }
         // ---- split divider grip ----
         if (m.split_drag_enabled && m.mode == Mode::Split && !L.split_handle.empty()) add(ID_SPLIT_HANDLE, L.split_handle, "", 0, m.split_dragging, true, ICON_NONE, ST_BUTTON);
+        // ---- Energy page tab strip (left of the pill strip) ----
+        if (m.mode == Mode::Energy && m.energy_shown && !m.energy_tabs.empty()) {
+            const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg, n = std::min<int>(5, (int)m.energy_tabs.size()), gp = S(10), tw = (cw - (n - 1) * gp) / n;
+            for (int i = 0; i < n; ++i) add(ID_ETAB0 + i, {mg + i * (tw + gp), S(24), tw, S(56)}, m.energy_tabs[i], S(24), i == m.energy_tab, true, ICON_NONE, ST_SEGMENT);
+        }
         // ---- right-edge pill / tab ----
         const Rect R = handleRect(W_, H_);
         pill_ = R;
@@ -390,14 +395,16 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
 // Energy page (Mode::Energy, beta): opaque, device-owned. Two large readouts on top (live power, 30 s efficiency), then a fixed-type list of rows in
 // priority order; the list simply shows as many rows as fit (a smaller window later = fewer rows, same type size). Stale values are dashes.
 void Menu::drawEnergyPage(Canvas& c, const Model& m) {
-    c.fillRoundRect({0, 0, W_, H_}, 0, Color{0, 0, 0, 255});
+    Color pageBg = kPanel; pageBg.a = 255;                              // opaque, in the current theme: text colours follow the palette, so a hard-coded black page made day-mode values unreadable
+    c.fillRoundRect({0, 0, W_, H_}, 0, pageBg);
     const int stripw = handleRect(W_, H_).w + S(16);                    // keep clear of the right-edge pill
     const int mg = S(28), cw = W_ - stripw - 2 * mg;
-    int y = S(24);
+    int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
     // two big tiles
     const int th = S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
+        c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
         c.text(x + S(20), y + S(26), label, S(22), kDim);
         int px = S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
         c.text(x + S(20), y + th - S(58), big, px, accent ? kAccent : kText);
@@ -413,10 +420,13 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         const int x = mg + col * (colw + S(24));
         c.fillRoundRect({x, rowy + rh - std::max(1, S(1)), colw, std::max(1, S(1))}, 0, kPillBorder);
         c.text(x, rowy + rh / 2, r.label, S(24), kDim);
-        const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : kText;
+        const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : r.level == 3 ? kDim : kText;     // 3 = raw / undecoded value
         const std::string v = r.level < 0 ? std::string("\xe2\x80\x94") : r.value;        // em dash for stale
-        const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6), vw = c.textWidth(v, S(28));
-        c.text(x + colw - uw - vw, rowy + rh / 2, v, S(28), vc);
+        const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6);
+        int vpx = S(28); const int lw = c.textWidth(r.label, S(24));
+        while (vpx > S(15) && lw + S(24) + uw + c.textWidth(v, vpx) > colw) vpx -= S(2);           // a long value shrinks until it fits beside its label instead of running over it
+        const int vw = c.textWidth(v, vpx);
+        c.text(x + colw - uw - vw, rowy + rh / 2, v, vpx, vc);
         if (uw) c.text(x + colw - uw + S(6), rowy + rh / 2 + S(3), r.unit, S(18), kDim);
         if (++col >= cols) { col = 0; rowy += rh + S(6); }
     }
@@ -447,7 +457,7 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
         if (y + rh > r.y + r.h - pad) break;                                // what does not fit is simply not shown
         c.fillRoundRect({r.x + pad, y + rh - std::max(1, S(1)), iw, std::max(1, S(1))}, 0, kPillBorder);
         c.text(r.x + pad, y + rh / 2, row.label, rpx, kDim);
-        const Color vc = row.level < 0 ? kOff : row.level == 1 ? kAccent : row.level == 2 ? kWarm : kText;
+        const Color vc = row.level < 0 ? kOff : row.level == 1 ? kAccent : row.level == 2 ? kWarm : row.level == 3 ? kDim : kText;
         const std::string v = row.level < 0 ? std::string("\xe2\x80\x94") : row.value;
         const int uw = row.unit.empty() || row.level < 0 ? 0 : c.textWidth(row.unit, S(16)) + S(5), vw = c.textWidth(v, vpx);
         c.text(r.x + r.w - pad - uw - vw, y + rh / 2, v, vpx, vc);
@@ -495,6 +505,10 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
     if (screen_ == Screen::Hidden || screen_ == Screen::Home) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
+        for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
+            drawWidget(c, w);
+            if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
+        }
         if (m.split_dragging && m.split_edge != 0 && !L.split_handle.empty()) {        // edge zone hint while dragging: inside the divider band, left of the grip
             const std::string hint = m.split_edge < 0 ? (m.pane_energy ? "Full Energy" : "Full camera") : "Full Android Auto";                    // short: it must fit left of the grip inside the band
             const Rect b = L.split_handle; const int hh = std::min(b.h, S(40)), hw = c.textWidth(hint, S(20)) + S(32), hx = std::max(b.x + S(16), (W_ - S(96)) / 2 - S(28) - hw), hy = b.y + (b.h - hh) / 2;
@@ -605,6 +619,7 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_BACK:
         if (screen_ == Screen::ObdPair) { screen_ = Screen::Settings; it.kind = Intent::CloseObdPair; break; }
         screen_ = (screen_ == Screen::Debug) ? Screen::Settings : Screen::Hidden; break;
+    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: case ID_ETAB0 + 4: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
     case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
     case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;

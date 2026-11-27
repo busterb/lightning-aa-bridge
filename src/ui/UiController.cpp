@@ -11,6 +11,7 @@
 #include <vector>
 #include <array>
 #include "../compositor/UiBlend.h"
+#include "../vehicle/Type23.h"
 #include "Placeholder.h"
 #include <cstdlib>
 #include <iostream>
@@ -180,7 +181,24 @@ void UiController::fillEnergyLocked(Model& m) const {
     const bool pre = s.preconditioning();
     auto row = [&](const char* label, const obd::Field& f, int max_age_ms, std::string val, const char* unit, int level = 0) {
         Model::EnergyRow r; r.label = label; r.unit = unit; r.level = f.fresh(now, max_age_ms) ? level : -1; r.value = val; m.energy_rows.push_back(r); };
-    if (s.plugged()) {                                                     // plugged in: the page becomes a charging screen (mi/kWh is meaningless parked)
+    // Which content: the full page shows the selected tab; the compact window/split pane has no tabs and follows the plug (charging when plugged, else energy).
+    static const std::vector<std::string> kTabs = {"Energy", "Charging", "Vehicle"};
+    const bool pane = mode_ == Mode::Pip || mode_ == Mode::Split;
+    const int tab = pane ? (s.plugged() ? 1 : 0) : std::clamp(energy_tab_, 0, (int)kTabs.size() - 1);
+    if (!pane) { m.energy_tabs = kTabs; m.energy_tab = tab; }
+    m.energy_dot_tab = s.plugged() ? 1 : -1;
+    if (tab == 2) { fillVehicleLocked(m); return; }
+    if (tab == 1 && !s.plugged()) {                                        // Charging tab, nothing plugged in
+        m.energy_big_a_label = "Charging"; m.energy_big_a = "Not plugged in";
+        m.energy_big_b_label = "Battery"; m.energy_big_b = s.soc.fresh(now, 5000) ? f0(s.soc.v) + "%" : "\xe2\x80\x94";
+        row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
+        row("Pack temperature", s.t_pack, 40000, f0(degF(s.t_pack.v)), "\xc2\xb0" "F");
+        row("12 V battery", s.lv_v, 5000, f2(s.lv_v.v), "V", s.lv_v.fresh(now, 5000) && s.lv_v.v < 12.0 ? 2 : 0);
+        row("Battery health", s.soh, 7200000, f1(s.soh.v), "%", s.soh.fresh(now, 7200000) && s.soh.v < 90 ? 2 : 0);
+        m.energy_link = "OBD: not plugged in";
+        return;
+    }
+    if (tab == 1) {                                                        // plugged in: the charging screen (mi/kWh is meaningless parked)
         const bool chg = s.charging();
         m.energy_big_a_label = chg ? "Charging" : "Charger";
         m.energy_big_a = s.pack_kw.fresh(now, 3000) ? f1(std::max(0.0, -s.pack_kw.v)) + " kW" : "\xe2\x80\x94";
@@ -240,6 +258,66 @@ void UiController::fillEnergyLocked(Model& m) const {
     m.energy_link = !obd_have_ ? "OBD: starting" : !s.port_present ? "OBD adapter: not found" : !s.adapter_ok ? "OBD adapter: " + s.port + " (no answer)"
         : !s.vehicle_awake ? "OBD: vehicle not answering" : "OBD: " + std::to_string(s.replies) + " replies, " + std::to_string(s.errors) + " errors";
 }
+static std::string gearText(int g) { return g == 101 ? "Park" : g == 102 ? "Reverse" : g == 100 ? "Drive" : g == 0 ? "Neutral" : std::to_string(g); }
+static std::string drivingText(int mask) {                                  // DrivingStatus bits: 1 no video, 2 no keyboard, 4 no voice, 8 no config, 16 short messages
+    if (mask == 0) return "unrestricted";
+    std::string o; const char* names[] = {"no video", "no keyboard", "no voice", "no config", "short msgs"};
+    for (int b = 0; b < 5; ++b) if (mask & (1 << b)) o += (o.empty() ? "" : ", ") + std::string(names[b]);
+    return o.empty() ? "mask " + std::to_string(mask) : o;
+}
+static std::string compassText(double deg) {
+    static const char* pts[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    return pts[((int)std::floor(std::fmod(std::fmod(deg, 360.0) + 360.0, 360.0) / 45.0 + 0.5)) % 8];
+}
+
+// The Vehicle tab: everything the truck reports on the Android Auto sensor channel (units like the rest of the Energy page: mph, miles, feet).
+void UiController::fillVehicleLocked(Model& m) const {
+    const vehicle::Snapshot& v = veh_; const int64_t now = nowMs();
+    auto fx = [](const char* fmt, double x) { char b[48]; snprintf(b, sizeof b, fmt, x); return std::string(b); };
+    const int fast = 10000;                                                // continuous readings count as stale after 10 s
+    auto row = [&](const char* label, bool fresh, std::string val, const char* unit = "", int level = 0) {
+        Model::EnergyRow r; r.label = label; r.unit = unit; r.level = fresh ? level : -1; r.value = std::move(val); m.energy_rows.push_back(r); };
+    const char* dash = "\xe2\x80\x94";
+    m.energy_big_a_label = "Speed"; m.energy_big_a = v.speed_mps.fresh(now, fast) ? fx("%.0f", v.speed_mps.v * 2.236936) + " mph" : dash;
+    m.energy_big_b_label = "Truck battery"; m.energy_big_b = v.fuel_level.fresh(now, 60000) ? fx("%.0f", v.fuel_level.v) + "%" : dash;
+    row("Gear", v.gear.fresh(now, 60000), gearText(v.gear.v));
+    row("Parking brake", v.parking_brake.fresh(now, 60000), v.parking_brake.v ? "on" : "off", "", v.parking_brake.v ? 1 : 0);
+    row("Cruise control", v.cruise_engaged.fresh(now, fast), v.cruise_engaged.v ? (v.cruise_set_mps.ok ? "set " + fx("%.0f", v.cruise_set_mps.v * 2.236936) + " mph" : std::string("engaged")) : "off", "", v.cruise_engaged.v ? 1 : 0);
+    row("Driving status", v.driving_status.fresh(now, 60000), drivingText(v.driving_status.v));
+    row("Night mode", v.night.fresh(now, 60000), v.night.v ? "night" : "day");
+    row("Range (truck)", v.range_m.fresh(now, 60000), fx("%.0f", v.range_m.v * 0.000621371), "mi");
+    row("Low battery warning", v.low_fuel.fresh(now, 60000), v.low_fuel.v ? "YES" : "no", "", v.low_fuel.v ? 2 : 0);
+    row("Position", v.lat.fresh(now, fast) && v.lon.fresh(now, fast), fx("%.5f", v.lat.v) + ", " + fx("%.5f", v.lon.v));
+    row("Altitude", v.alt_m.fresh(now, fast), fx("%.0f", v.alt_m.v * 3.28084), "ft");
+    row("GPS accuracy", v.accuracy_m.fresh(now, fast), fx("%.0f", v.accuracy_m.v * 3.28084), "ft");
+    row("Heading", v.bearing_deg.fresh(now, fast), fx("%.0f", v.bearing_deg.v) + "\xc2\xb0 " + compassText(v.bearing_deg.v));
+    row("GPS speed", v.loc_speed_mps.fresh(now, fast), fx("%.0f", v.loc_speed_mps.v * 2.236936), "mph");
+    row("Satellites", v.sats_in_use.fresh(now, fast), std::to_string(v.sats_in_use.v) + " used / " + std::to_string(v.sats_in_view.v) + " in view");
+    if (v.gps_time.ok) row("GPS time (raw)", v.gps_time.fresh(now, fast), std::to_string(v.gps_time.v), "", 3);
+    for (size_t i = 0; i < v.items23.size() && i < 8; ++i) row(("Type 23   " + v.items23[i].path).c_str(), v.raw23.fresh(now, 60000), vehicle::valueText(v.items23[i]), "", 3);
+    for (size_t i = 0; i < v.items24.size() && i < 4; ++i) row(("Type 24   " + v.items24[i].path).c_str(), v.raw24.fresh(now, 60000), vehicle::valueText(v.items24[i]), "", 3);
+    m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
+}
+
+// Plug-in debounce and the Charging auto-switch. When the truck has been plugged in for charge_switch_s and the full Energy page is open, switch to the Charging tab
+// once per plug-in; if the page is not open do nothing (the Charging tab shows a dot). A manual tab tap counts as the one switch, so we never fight the user.
+// Unplugged for unplug_clear_s re-arms it (the charge-port sensor is only polled every 60 s while unplugged).
+bool UiController::energyTabTickLocked(int64_t now) {
+    if (!cfg_.obd_enable || !obd_have_) return false;
+    const bool plugged = obd_.plugged();
+    if (plugged != plug_candidate_) { plug_candidate_ = plugged; plug_change_ms_ = now; }
+    const int64_t held = now - plug_change_ms_;
+    bool changed = false;
+    if (plug_candidate_ && !plugged_state_ && held >= (int64_t)cfg_.charge_switch_s * 1000) {
+        plugged_state_ = true;
+        if (mode_ == Mode::Energy && !auto_switched_ && energy_tab_ != 1) { energy_tab_ = 1; std::cout << "[Ui] plugged in: the Energy page switched to the Charging tab" << std::endl; }
+        auto_switched_ = true; changed = true;
+    } else if (!plug_candidate_ && (plugged_state_ || auto_switched_) && held >= (int64_t)cfg_.unplug_clear_s * 1000) {
+        changed = plugged_state_; plugged_state_ = false; auto_switched_ = false;                     // unplugged long enough: the next plug-in may switch again
+    }
+    return changed && (mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split)));
+}
+
 void UiController::setMode(Mode m) { std::lock_guard<std::mutex> l(m_); mode_ = prev_mode_ = allowedMode(m); applyLocked(); }
 void UiController::setVisibleWindow(int x, int y, int w, int h) {
     std::lock_guard<std::mutex> l(m_);
@@ -777,6 +855,7 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SaveRoi: prefs_.roi = it.roi; zone_edit_ = false; save = true; break;
     case Intent::BeginZoneEdit: zone_edit_ = true; break;
     case Intent::EndZoneEdit: zone_edit_ = false; break;
+    case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 2); if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
     case Intent::SetAudioRelay: prefs_.audio_relay = it.i ? 1 : 0; save = true; std::cout << "[Ui] USER SET: phone audio through the truck " << (it.i ? "ON" : "OFF") << " (applies after a restart)" << std::endl; break;
     case Intent::OpenObdPair: if (pairer_ && cfg_.obd_port.empty()) pairer_->startScan(); break;
     case Intent::CloseObdPair: if (pairer_) pairer_->stopScan(); break;
@@ -959,6 +1038,7 @@ void UiController::loop() {
         if (zoom_dirty_ && now - zoom_apply_ms_ >= 60) { zoom_apply_ms_ = now; zoom_dirty_ = false; applyLayoutOnlyLocked(); if (split_drag_) { split_render_ms_ = now; renderOverlayLocked(); } }   // a coalesced divider step must also move the divider
         bool changed = menu_.tick(now);
         if (obdPairTickLocked()) changed = true;
+        if (energyTabTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;

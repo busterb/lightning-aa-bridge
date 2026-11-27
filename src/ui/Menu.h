@@ -37,6 +37,7 @@ enum Id : int {
     ID_DBG_SPLITDRAG_OFF = 135, ID_DBG_SPLITDRAG_ON,                   // Debug: experiment toggle for the draggable Split divider                                // restart the bridge service / reboot the Pi (two taps within 3 s)
     ID_THEME_AUTO = 140, ID_THEME_DARK, ID_THEME_LIGHT,                 // Settings: Appearance
     ID_OBD_OPEN = 160, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
+    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
     ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
@@ -64,6 +65,9 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    std::vector<std::string> energy_tabs; // tab names of the full Energy page (empty = no tab strip); the selected one is energy_tab
+    int energy_tab = 0;
+    int energy_dot_tab = -1;              // a small dot on this tab (the Charging tab while plugged in and not shown); -1 none
     // Settings > OBD adapter (Bluetooth pairing); only meaningful with config obd_enable
     struct ObdDev { std::string name, addr; int rssi = 0; bool obd_like = false; };
     bool audio_active = false;            // the running bridge relays phone audio to the vehicle (config relay_audio)
@@ -88,7 +92,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                SetAudioRelay, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
+                SetAudioRelay, SetEnergyTab, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi

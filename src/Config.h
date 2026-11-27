@@ -89,6 +89,8 @@ struct Config {
     int  trip_min_m            = 200;     // shorter trips are discarded
     int  track_interval_s      = 2;       // GPS track: about one point per this many seconds
     std::string telemetry_conf = "/etc/aa-bridge/telemetry.conf";   // records are spooled for upload only when this file exists (it holds the server URL and token; the uploader reads it, not the bridge)
+    int  charge_switch_s       = 5;       // plugged in for this long -> the open Energy page switches to Charging (once per plug-in)
+    int  unplug_clear_s        = 60;      // unplugged for this long -> the next plug-in may switch again (the charge-port sensor is only polled every 60 s while unplugged)
     int  sensor_raw_log        = 12;      // log the first N payloads of sensor types the protobuf library cannot decode (23, 24), in full: raise it for a drive/charge capture
     int  spool_max_mb          = 50;      // spool cap; the oldest GPS tracks are dropped first
     // Truck-silence watchdog: Sync 4 can stop talking while the USB link stays "configured" (truck 29: engine start, 104 s of silence, never recovered). After this many seconds
@@ -275,6 +277,8 @@ struct Config {
             else if (key == "trip_min_m") c.trip_min_m = std::max(0, std::stoi(val));
             else if (key == "track_interval_s") c.track_interval_s = std::max(1, std::stoi(val));
             else if (key == "telemetry_conf") c.telemetry_conf = val;
+            else if (key == "charge_switch_s") c.charge_switch_s = std::max(0, std::stoi(val));
+            else if (key == "unplug_clear_s") c.unplug_clear_s = std::max(0, std::stoi(val));
             else if (key == "sensor_raw_log") c.sensor_raw_log = std::max(0, std::stoi(val));
             else if (key == "spool_max_mb") c.spool_max_mb = std::max(1, std::stoi(val));
             else if (key == "truck_silence_s") c.truck_silence_s = std::stoi(val);
