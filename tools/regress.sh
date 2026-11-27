@@ -9,6 +9,8 @@ run() { local name=$1; shift; local o; o=$("$@" 2>&1 | grep -aE 'ALL PASSED|FAIL
 run prefs    timeout 200 $Q ./prefs-test
 run energycfg timeout 60 $Q ./energy-config-test
 run vehicle timeout 60 $Q ./vehicle-test
+run event timeout 60 $Q ./event-test
+run toast timeout 120 $Q ./toast-test
 run energytabs timeout 120 $Q ./energy-tabs-test
 run audiotoggle timeout 120 $Q ./audio-toggle-test
 run gest     timeout 200 $Q ./aa-compositor-test 1280 720 60 gest

@@ -65,6 +65,9 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    bool toast_on = false;                // an event toast is showing (charging started, battery hot ...): drawn in every layout, never opens the pill
+    std::string toast_text; int toast_level = 0;   // level: 0 info, 1 warning, 2 fault
+    int toast_icon = 0;                   // 0 none, 1 bolt, 2 preconditioning, 3 warning
     std::vector<std::string> energy_tabs; // tab names of the full Energy page (empty = no tab strip); the selected one is energy_tab
     int energy_tab = 0;
     int energy_dot_tab = -1;              // a small dot on this tab (the Charging tab while plugged in and not shown); -1 none
@@ -134,7 +137,8 @@ public:
     bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
-    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);   // compact Energy panel in a window / split pane
+    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane
 
 private:
     struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; };   // style: 0 button, 1 segment, 2 pane (translucent), 3 pill, 4 bar chip

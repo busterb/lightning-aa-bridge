@@ -258,6 +258,30 @@ void UiController::fillEnergyLocked(Model& m) const {
     m.energy_link = !obd_have_ ? "OBD: starting" : !s.port_present ? "OBD adapter: not found" : !s.adapter_ok ? "OBD adapter: " + s.port + " (no answer)"
         : !s.vehicle_awake ? "OBD: vehicle not answering" : "OBD: " + std::to_string(s.replies) + " replies, " + std::to_string(s.errors) + " errors";
 }
+void UiController::pushToast(const std::string& text, int level, int icon) {
+    std::lock_guard<std::mutex> l(m_);
+    if (text.empty()) return;
+    if (!toast_text_.empty() && toast_text_ == text) return;                          // the same message is already on screen
+    if (!toast_q_.empty() && toast_q_.back().text == text) return;                    // ... or about to be
+    if (toast_q_.size() >= 4) {                                                       // full: drop the oldest information toast (faults and warnings are kept)
+        auto it = std::find_if(toast_q_.begin(), toast_q_.end(), [](const ToastItem& t) { return t.level == 0; });
+        if (it == toast_q_.end()) { if (level == 0) return; it = toast_q_.begin(); }
+        toast_q_.erase(it);
+    }
+    toast_q_.push_back({text, level, icon, level >= 2 ? cfg_.toast_fault_ms : cfg_.toast_ms});
+}
+
+bool UiController::toastTickLocked(int64_t now) {
+    bool changed = false;
+    if (!toast_text_.empty() && now >= toast_until_ms_) { toast_text_.clear(); toast_end_ms_ = now; changed = true; }
+    if (toast_text_.empty() && !toast_q_.empty() && now - toast_end_ms_ >= cfg_.toast_gap_ms) {
+        const ToastItem t = toast_q_.front(); toast_q_.pop_front();
+        toast_text_ = t.text; toast_level_ = t.level; toast_icon_ = t.icon; toast_until_ms_ = now + std::max(500, t.ms); changed = true;
+        std::cout << "[Ui] toast: " << t.text << std::endl;
+    }
+    return changed;
+}
+
 static std::string gearText(int g) { return g == 101 ? "Park" : g == 102 ? "Reverse" : g == 100 ? "Drive" : g == 0 ? "Neutral" : std::to_string(g); }
 static std::string drivingText(int mask) {                                  // DrivingStatus bits: 1 no video, 2 no keyboard, 4 no voice, 8 no config, 16 short messages
     if (mask == 0) return "unrestricted";
@@ -380,6 +404,7 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
     m.audio_active = cfg_.relay_audio; m.audio_pref = prefs_.audio_relay;
     m.audio_pending = prefs_.audio_relay >= 0 && ((prefs_.audio_relay == 1) != cfg_.relay_audio);
     if (menu_.screen() == Screen::ObdPair) {
@@ -1039,6 +1064,7 @@ void UiController::loop() {
         bool changed = menu_.tick(now);
         if (obdPairTickLocked()) changed = true;
         if (energyTabTickLocked(now)) changed = true;
+        if (toastTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;

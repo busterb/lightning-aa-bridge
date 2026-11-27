@@ -12,6 +12,7 @@
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
 #include "AudioPref.h"
+#include "trip/EventDetector.h"
 #include "ui/UiController.h"
 #include "btcall/AaCall.h"
 #include "headunit/WifiWatch.h"
@@ -195,9 +196,17 @@ int main(int argc, char* argv[]) {
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 
     int tick = 0;
+    trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
     while (g_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (obdp && ++tick % 10 == 0) uictl->setEnergy(obdp->snapshot());        // 1 Hz: the Energy page redraws from this while shown
+        if (obdp && ++tick % 10 == 0) {                                          // 1 Hz: ONE snapshot feeds the Energy page and the event detector
+            const obd::Snapshot snap = obdp->snapshot();
+            uictl->setEnergy(snap);
+            for (const trip::Event& e : events.tick(snap)) {
+                std::cout << "[Event] " << trip::eventName(e.type) << ": " << e.text << std::endl;
+                if (config.toast_enable) uictl->pushToast(e.text, e.severity, e.icon);
+            }
+        }
     }
 
     std::cout << "[aa-bridge] Shutting down..." << std::endl;

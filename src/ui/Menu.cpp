@@ -40,6 +40,7 @@ enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 bool Menu::needsPanel(const Model& m) const {
     if (rowsPage() || screen_ == Screen::ZoneEdit) return true;
+    if (m.toast_on) return true;                                         // the toast is outside the edge strip: it needs the full-window layer while it is up
     const Layout& L = m.layout;
     if ((L.phone.visible && !L.phone.live && !m.base_art) || (L.camera.visible && !L.camera.live)) return true;   // placeholder art in the overlay somewhere
     return m.mode != Mode::FullAA;                                                                   // camera bar / window buttons
@@ -436,6 +437,34 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
 
 // Compact Energy panel for the window / split pane: the two big readouts side by side, then as many rows as fit. Everything is sized from the pane (a small
 // window shows just the two readouts); text is shrunk until it fits its cell, so nothing runs outside the rectangle.
+// Event toast: one line in a rounded chip, top centre (bottom centre on the Energy page, whose tabs are at the top). Warnings get a warm border and a "!",
+// faults the red scheme. It is not a widget: touches go through to whatever is underneath, and it never wakes the pill.
+void Menu::drawToast(Canvas& c, const Model& m) {
+    if (!m.toast_on || m.toast_text.empty()) return;
+    const int th = S(56), pad = S(22), isz = m.toast_icon ? S(28) : 0, gap = isz ? S(12) : 0;
+    const int avail = W_ - handleRect(W_, H_).w - S(48);
+    std::string txt = m.toast_text;
+    int px = S(26); while (px > S(16) && c.textWidth(txt, px) + 2 * pad + isz + gap > avail) px -= S(2);
+    if (c.textWidth(txt, px) + 2 * pad + isz + gap > avail) {                         // still too long at the smallest size: cut it and add an ellipsis (never run into the strip)
+        const int room = avail - 2 * pad - isz - gap;
+        while (txt.size() > 1 && c.textWidth(txt + "...", px) > room) { txt.pop_back(); while (txt.size() > 1 && ((unsigned char)txt.back() & 0xC0) == 0x80) txt.pop_back(); }
+        txt += "...";
+    }
+    const int tw = std::min(avail, c.textWidth(txt, px) + 2 * pad + isz + gap), x = (W_ - handleRect(W_, H_).w - tw) / 2;
+    const int y = m.mode == Mode::Energy ? H_ - S(130) - th : S(28);
+    const Rect r{x, y, tw, th};
+    const bool fault = m.toast_level >= 2, warn = m.toast_level == 1;
+    c.fillRoundRect(r, th / 2, fault ? P_->warnBg : kPillBg);
+    c.strokeRoundRect(r, th / 2, std::max(1, S(warn || fault ? 3 : 2)), fault ? P_->warnFg : warn ? kWarm : kPillBorder);
+    const Color fg = fault ? P_->warnFg : kText;
+    if (isz) {
+        const Rect ir{x + pad, y + (th - isz) / 2, isz, isz};
+        if (m.toast_icon == 3) { c.fillRoundRect(ir, isz / 2, fault ? P_->warnFg : kWarm); c.textCentered(ir, "!", S(22), Color{255, 255, 255, 255}); }
+        else drawIcon(c, m.toast_icon == 2 ? ICON_PRECOND : ICON_ENERGY, ir, kAccent, 1.0);
+    }
+    c.text(x + pad + isz + gap, y + th / 2, txt, px, fg);
+}
+
 void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
     c.fillRoundRect(r, radius, bg);
@@ -526,6 +555,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
                 c.text(tr.x + S(48), tr.y + th / 2, name, S(22), kText);
             }
         }
+        drawToast(c, m);                                                              // above the content, below the pill
         if (pillOpen(m) && !m.split_dragging) {
             const Rect R = pill_;
             c.fillRoundRect({R.x, R.y, R.w + S(30), R.h}, S(28), kPillBg);

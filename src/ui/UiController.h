@@ -20,6 +20,7 @@
 //   save                       persist prefs now
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -69,6 +70,7 @@ public:
     void setPreconditionState(bool on);
     // Vehicle data (OBD-II poller) for the Energy page: a fresh snapshot ~1/s. Only re-renders while the page is shown.
     void setEnergy(const obd::Snapshot& s);
+    void pushToast(const std::string& text, int level = 0, int icon = 0);   // an event toast on the Android Auto screen: queued (max 4), de-duplicated, shown toast_ms (faults toast_fault_ms) with toast_gap_ms between them; never opens the pill
     void setVehicleSnapshot(const vehicle::Snapshot& s) { std::lock_guard<std::mutex> l(m_); veh_ = s; veh_have_ = true; }   // everything the truck sends on the sensor channel (Vehicle tab)
     bool energyShown() const { return cfg_.obd_enable; }
     bool preconditionOn() const { std::lock_guard<std::mutex> l(m_); return precond_ != 0; }
@@ -179,7 +181,10 @@ private:
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
     void fillVehicleLocked(Model& m) const;                    // the Vehicle tab: everything on the sensor channel
-    bool energyTabTickLocked(int64_t now);                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw
+    bool energyTabTickLocked(int64_t now);
+    bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
+    struct ToastItem { std::string text; int level, icon, ms; };
+    std::deque<ToastItem> toast_q_; std::string toast_text_; int toast_level_ = 0, toast_icon_ = 0; int64_t toast_until_ms_ = 0, toast_end_ms_ = 0;                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw
     int energy_tab_ = 0;                                       // selected tab of the full Energy page (0 Energy, 1 Charging, 2 Vehicle)
     bool plugged_state_ = false, plug_candidate_ = false, auto_switched_ = false; int64_t plug_change_ms_ = 0;
     void evalSensorsLocked();                              // effective reverse (Debug override) + the values sent to the phone

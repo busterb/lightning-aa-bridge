@@ -85,6 +85,7 @@ add_executable(aa-bridge
     src/device/MdSession.cpp
     src/vehicle/Decode.cpp
     src/device/VideoSource.cpp
+    src/trip/EventDetector.cpp
     src/compositor/CameraSource.cpp
     ${AA_UI_SOURCES}
 )
@@ -202,6 +203,11 @@ target_link_libraries(vehicle-test AAPProto::aap_protobuf ${Protobuf_LIBRARIES} 
 add_executable(energy-tabs-test tests/energy_tabs_test.cpp ${AA_UI_SOURCES})
 target_include_directories(energy-tabs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(energy-tabs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+add_executable(event-test tests/event_test.cpp src/trip/EventDetector.cpp src/obd/Obd.cpp)
+target_link_libraries(event-test pthread util)
+add_executable(toast-test tests/toast_test.cpp ${AA_UI_SOURCES})
+target_include_directories(toast-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(toast-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)
