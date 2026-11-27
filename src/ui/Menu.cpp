@@ -95,6 +95,18 @@ void Menu::build(const Model& m, int64_t now) {
             const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg, n = std::min<int>(5, (int)m.energy_tabs.size()), gp = S(10), tw = (cw - (n - 1) * gp) / n;
             for (int i = 0; i < n; ++i) add(ID_ETAB0 + i, {mg + i * (tw + gp), S(24), tw, S(56)}, m.energy_tabs[i], S(24), i == m.energy_tab, true, ICON_NONE, ST_SEGMENT);
         }
+        // ---- Trips tab: list rows (invisible hit areas over the drawn rows), paging, back ----
+        if (m.mode == Mode::Energy && m.energy_shown && m.energy_tab == 2) {
+            const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg;
+            const int ry0 = S(24) + S(56) + S(18) + S(150) + S(18), rh = S(56), by = H_ - S(120);
+            if (!m.trip_detail) {
+                for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) add(ID_TRIP_ROW0 + (int)i, {mg, ry0 + (int)i * rh, cw, rh - S(4)}, "", 0, false, true, ICON_NONE, ST_BUTTON);
+                if (m.trip_pages > 1) {
+                    add(ID_TRIP_PREV, {mg + cw - S(240), by, S(110), S(52)}, "<", S(30), false, m.trip_page > 0, ICON_NONE, ST_SEGMENT);
+                    add(ID_TRIP_NEXT, {mg + cw - S(120), by, S(110), S(52)}, ">", S(30), false, m.trip_page + 1 < m.trip_pages, ICON_NONE, ST_SEGMENT);
+                }
+            } else add(ID_TRIP_BACK, {mg, by, S(200), S(52)}, "< Back", S(24), false, true, ICON_NONE, ST_SEGMENT);
+        }
         // ---- right-edge pill / tab ----
         const Rect R = handleRect(W_, H_);
         pill_ = R;
@@ -401,35 +413,74 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     const int stripw = handleRect(W_, H_).w + S(16);                    // keep clear of the right-edge pill
     const int mg = S(28), cw = W_ - stripw - 2 * mg;
     int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
-    // two big tiles
-    const int th = S(150), tw = (cw - S(16)) / 2;
+    // two big tiles (a Trips detail uses shorter ones: its statistics need the room)
+    const bool det = m.trip_detail;
+    const int th = det ? S(112) : S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
         c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
         c.text(x + S(20), y + S(26), label, S(22), kDim);
-        int px = S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
-        c.text(x + S(20), y + th - S(58), big, px, accent ? kAccent : kText);
+        int px = det ? S(60) : S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
+        c.text(x + S(20), y + th - (det ? S(40) : S(58)), big, px, accent ? kAccent : kText);
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
     tile(mg + tw + S(16), m.energy_big_b, m.energy_big_b_label, m.energy_big_b == "regen");
-    y += th + S(18);
+    y += th + (det ? S(14) : S(18));
+    if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
+        const int trh = S(56);
+        for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) {
+            const auto& tr = m.trip_rows[i]; const int ry = y + (int)i * trh;
+            c.fillRoundRect({mg, ry + trh - std::max(1, S(1)) - S(4), cw, std::max(1, S(1))}, 0, kPillBorder);
+            const Color tc = tr.level == 1 ? kAccent : kText, sc = tr.level == 2 ? kWarm : tr.level == 1 ? kAccent : kText;
+            c.fillRoundRect({mg, ry + S(10), S(6), trh - S(28)}, S(3), tr.kind == 1 ? kAccent : kDim);          // the bar's colour tells a charge from a trip
+            std::string title = tr.title; int tpx = S(24);
+            c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
+            const int sw = c.textWidth(tr.summary, S(26)); int spx = S(26);
+            const int room = cw - S(20) - c.textWidth(title, tpx) - S(40); while (spx > S(16) && c.textWidth(tr.summary, spx) > room) spx -= S(2);
+            c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc); (void)sw;
+        }
+        if (m.trip_rows.empty()) c.text(mg, y + S(30), "No trips or charges recorded yet", S(26), kDim);
+        if (m.trip_pages > 1) { const std::string pg = "Page " + std::to_string(m.trip_page + 1) + " / " + std::to_string(m.trip_pages); c.text(mg, H_ - S(120) + S(26), pg, S(22), kDim); }
+        c.text(mg, H_ - S(28), m.energy_link, S(18), kDim);
+        if (!m.build.empty()) { const int bw = c.textWidth(m.build, S(18)); c.text(mg + cw - bw, H_ - S(28), m.build, S(18), kDim); }
+        return;
+    }
+    // GPS track mini-map (trip detail): the polyline fitted into a box on the right, start and end marked
+    int rows_cw = cw;
+    if (m.trip_detail && m.trip_track.size() >= 2) {
+        rows_cw = cw * 55 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        double la0 = 1e9, la1 = -1e9, lo0 = 1e9, lo1 = -1e9;
+        for (const auto& p : m.trip_track) { la0 = std::min(la0, p.first); la1 = std::max(la1, p.first); lo0 = std::min(lo0, p.second); lo1 = std::max(lo1, p.second); }
+        const double kx = std::cos((la0 + la1) / 2.0 * 3.14159265358979 / 180.0);            // a degree of longitude is shorter away from the equator
+        const double w = std::max(1e-6, (lo1 - lo0) * kx), h = std::max(1e-6, la1 - la0), pad = S(28);
+        const double sc = std::min((box.w - 2 * pad) / w, (box.h - 2 * pad) / h);
+        const double ox = box.x + (box.w - w * sc) / 2.0, oy = box.y + (box.h - h * sc) / 2.0;
+        auto pt = [&](const std::pair<double, double>& p) { return std::make_pair(ox + (p.second - lo0) * kx * sc, oy + (la1 - p.first) * sc); };
+        for (size_t i = 1; i < m.trip_track.size(); ++i) { const auto a = pt(m.trip_track[i - 1]), b = pt(m.trip_track[i]); c.line(a.first, a.second, b.first, b.second, std::max(2.0, (double)S(4)), kAccent); }
+        const auto s0 = pt(m.trip_track.front()), s1 = pt(m.trip_track.back());
+        c.fillRoundRect({(int)s0.first - S(9), (int)s0.second - S(9), S(18), S(18)}, S(9), kText);
+        c.fillRoundRect({(int)s1.first - S(9), (int)s1.second - S(9), S(18), S(18)}, S(9), kWarm);
+    }
     // rows: label left, value+unit right, in two columns when the width allows
-    const int rh = S(50), cols = cw >= S(820) ? 2 : 1, colw = (cw - (cols - 1) * S(24)) / cols;
+    const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
+    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);
     int col = 0, rowy = y;
     for (const auto& r : m.energy_rows) {
-        if (rowy + rh > H_ - S(56)) break;                               // what does not fit is simply not shown
+        if (rowy + rh > H_ - (m.trip_detail ? S(130) : S(56))) break;    // what does not fit is simply not shown (a detail keeps room for its Back button)
         const int x = mg + col * (colw + S(24));
         c.fillRoundRect({x, rowy + rh - std::max(1, S(1)), colw, std::max(1, S(1))}, 0, kPillBorder);
-        c.text(x, rowy + rh / 2, r.label, S(24), kDim);
+        c.text(x, rowy + rh / 2, r.label, lpx, kDim);
         const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : r.level == 3 ? kDim : kText;     // 3 = raw / undecoded value
         const std::string v = r.level < 0 ? std::string("\xe2\x80\x94") : r.value;        // em dash for stale
         const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6);
-        int vpx = S(28); const int lw = c.textWidth(r.label, S(24));
+        int vpx = vpx0; const int lw = c.textWidth(r.label, lpx);
         while (vpx > S(15) && lw + S(24) + uw + c.textWidth(v, vpx) > colw) vpx -= S(2);           // a long value shrinks until it fits beside its label instead of running over it
         const int vw = c.textWidth(v, vpx);
         c.text(x + colw - uw - vw, rowy + rh / 2, v, vpx, vc);
         if (uw) c.text(x + colw - uw + S(6), rowy + rh / 2 + S(3), r.unit, S(18), kDim);
-        if (++col >= cols) { col = 0; rowy += rh + S(6); }
+        if (++col >= cols) { col = 0; rowy += rh + rgap; }
     }
     c.text(mg, H_ - S(28), m.energy_link, S(18), kDim);
     if (!m.build.empty()) { const int bw = c.textWidth(m.build, S(18)); c.text(mg + cw - bw, H_ - S(28), m.build, S(18), kDim); }
@@ -534,6 +585,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
     if (screen_ == Screen::Hidden || screen_ == Screen::Home) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
+        for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
         for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
             drawWidget(c, w);
             if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
@@ -649,6 +701,10 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_BACK:
         if (screen_ == Screen::ObdPair) { screen_ = Screen::Settings; it.kind = Intent::CloseObdPair; break; }
         screen_ = (screen_ == Screen::Debug) ? Screen::Settings : Screen::Hidden; break;
+    case ID_TRIP_ROW0: case ID_TRIP_ROW0 + 1: case ID_TRIP_ROW0 + 2: case ID_TRIP_ROW0 + 3: case ID_TRIP_ROW0 + 4: case ID_TRIP_ROW5: it.kind = Intent::OpenTrip; it.i = id - ID_TRIP_ROW0; break;
+    case ID_TRIP_PREV: it.kind = Intent::SetTripPage; it.i = std::max(0, m.trip_page - 1); break;
+    case ID_TRIP_NEXT: it.kind = Intent::SetTripPage; it.i = std::min(m.trip_pages - 1, m.trip_page + 1); break;
+    case ID_TRIP_BACK: it.kind = Intent::TripBack; break;
     case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: case ID_ETAB0 + 4: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
     case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
     case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;

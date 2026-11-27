@@ -37,6 +37,7 @@ enum Id : int {
     ID_DBG_SPLITDRAG_OFF = 135, ID_DBG_SPLITDRAG_ON,                   // Debug: experiment toggle for the draggable Split divider                                // restart the bridge service / reboot the Pi (two taps within 3 s)
     ID_THEME_AUTO = 140, ID_THEME_DARK, ID_THEME_LIGHT,                 // Settings: Appearance
     ID_OBD_OPEN = 160, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
+    ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
     ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
     ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
@@ -65,6 +66,13 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    // Energy page > Trips tab. List mode: trip_rows (this page of the list, newest first, the live trip/charge on top) + paging. Detail mode: trip_detail with the stats
+    // in energy_rows and, if the record has a GPS track, trip_track (lat, lon pairs, at most ~300) for the mini-map.
+    struct TripRow { std::string title, summary; int kind = 0; int level = 0; };   // kind 0 trip, 1 charge; level 0 normal, 1 live (accent), 2 flagged (warm)
+    std::vector<TripRow> trip_rows;
+    int trip_page = 0, trip_pages = 1;
+    bool trip_detail = false;
+    std::vector<std::pair<double, double>> trip_track;
     bool toast_on = false;                // an event toast is showing (charging started, battery hot ...): drawn in every layout, never opens the pill
     std::string toast_text; int toast_level = 0;   // level: 0 info, 1 warning, 2 fault
     int toast_icon = 0;                   // 0 none, 1 bolt, 2 preconditioning, 3 warning
@@ -95,7 +103,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                SetAudioRelay, SetEnergyTab, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
+                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi

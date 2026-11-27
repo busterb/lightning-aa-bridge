@@ -38,11 +38,11 @@ int main(int argc, char** argv) {
     for (int W : {1280, 1920}) {
         const int H = W * 9 / 16;
         Menu mn(W, H); Canvas c(W, H);
-        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Vehicle"}; m.energy_tab = 1; m.energy_dot_tab = 1;
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 1; m.energy_dot_tab = 1;
         mn.render(c, m, 1000);
         const Rect strip = handleRect(W, H);
         int found = 0; Rect prev{};
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             const UiButton* b = nullptr; for (const auto& x : mn.buttons()) if (x.id == ID_ETAB0 + i) b = &x;
             CHECK(b != nullptr); if (!b) continue; ++found;
             CHECK(b->rect.x >= 0 && b->rect.y >= 0 && b->rect.x + b->rect.w <= strip.x && b->rect.h >= 40);   // inside the page, left of the pill strip, tappable size
@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
             Intent it = mn.activate(ID_ETAB0 + i, m); CHECK(it.kind == Intent::SetEnergyTab && it.i == i);
             mn.render(c, m, 1000);
         }
-        CHECK(found == 3);
+        CHECK(found == 4);
         Model other = m; other.mode = Mode::FullAA; mn.render(c, other, 2000);
         bool any = false; for (const auto& x : mn.buttons()) if (x.id >= ID_ETAB0 && x.id < ID_ETAB0 + 5) any = true;
         CHECK(!any);                                                                                              // no tab strip outside the Energy page
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
     ui->start();
     ui->command("mode energy"); wait(300);
     CHECK(ui->mode() == Mode::Energy && ui->energyTab() == 0);
-    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w == 0);   // three tabs even before any OBD data
+    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w == 0);   // four tabs even before any OBD data
     {   // Vehicle tab: values, units, stale handling, undecoded types
         vehicle::Snapshot v; v.now_ms = steadyMs();
         auto set = [&](auto& f, auto x, int64_t age = 0) { f.set(x, v.now_ms - age); };
@@ -77,9 +77,9 @@ int main(int argc, char** argv) {
         set(v.cruise_engaged, true); set(v.cruise_set_mps, 29.0576);
         set(v.raw23, std::string("x")); vehicle::RawItem it; it.path = "1.2.1"; it.kind = 'v'; it.i = 3175; v.items23.push_back(it);
         ui->setVehicleSnapshot(v);
-        tap(*ui, ID_ETAB0 + 2); CHECK(ui->energyTab() == 2);
+        tap(*ui, ID_ETAB0 + 3); CHECK(ui->energyTab() == 3);
         Model m = ui->modelSnapshot();
-        CHECK(m.energy_tab == 2 && m.energy_tabs.size() == 3 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
+        CHECK(m.energy_tab == 3 && m.energy_tabs.size() == 4 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
         const auto* g = row(m, "Gear"); CHECK(g && g->value == "Park" && g->level == 0);
         const auto* pos = row(m, "Position"); CHECK(pos && pos->value == "37.77490, -122.41940" && pos->level == 0);
         const auto* hd = row(m, "Heading"); CHECK(hd && hd->value.find("90") == 0 && hd->value.find("E") != std::string::npos);
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720
-            for (int W : {1920, 1280}) for (int t = 0; t < 3; ++t) for (int light = 0; light < 2; ++light) {
+            for (int W : {1920, 1280}) for (int t = 0; t < 4; ++t) for (int light = 0; light < 2; ++light) {
                 ui->setEnergy(snap(true)); tap(*ui, ID_ETAB0 + t); Model sm = ui->modelSnapshot(); const int H = W * 9 / 16;
                 Menu mn(W, H); Canvas c(W, H); sm.build = "aa-bridge test"; sm.light = light; mn.render(c, sm, 5000);
                 dump(std::string(shots) + "/tab" + std::to_string(t) + "-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c);

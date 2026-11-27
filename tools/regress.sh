@@ -14,6 +14,7 @@ run trip timeout 60 $Q ./trip-test
 run tripstore timeout 60 $Q ./tripstore-test
 run toast timeout 120 $Q ./toast-test
 run energytabs timeout 120 $Q ./energy-tabs-test
+run tripsui timeout 180 $Q ./trips-ui-test
 run audiotoggle timeout 120 $Q ./audio-toggle-test
 run gest     timeout 200 $Q ./aa-compositor-test 1280 720 60 gest
 run pipdrag  timeout 200 $Q ./aa-compositor-test 1280 720 60 pipdrag

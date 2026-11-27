@@ -31,6 +31,7 @@
 #include <vector>
 #include "ObdPairer.h"
 #include "../vehicle/VehicleSnapshot.h"
+#include "../trip/TripView.h"
 #include <utility>
 #include "../TouchFrame.h"
 #include "../Config.h"
@@ -70,6 +71,8 @@ public:
     void setPreconditionState(bool on);
     // Vehicle data (OBD-II poller) for the Energy page: a fresh snapshot ~1/s. Only re-renders while the page is shown.
     void setEnergy(const obd::Snapshot& s);
+    void setTripView(const trip::TripView& v) { std::lock_guard<std::mutex> l(m_); trip_view_ = v; }   // 1 Hz from main: the live trip/charge and the newest finished records (Trips tab)
+    void setTrackLookup(std::function<bool(const std::string&, std::vector<trip::Point>&)> f) { std::lock_guard<std::mutex> l(m_); track_lookup_ = std::move(f); }   // GPS track of a record finished since boot (detail map)
     void pushToast(const std::string& text, int level = 0, int icon = 0);   // an event toast on the Android Auto screen: queued (max 4), de-duplicated, shown toast_ms (faults toast_fault_ms) with toast_gap_ms between them; never opens the pill
     void setVehicleSnapshot(const vehicle::Snapshot& s) { std::lock_guard<std::mutex> l(m_); veh_ = s; veh_have_ = true; }   // everything the truck sends on the sensor channel (Vehicle tab)
     bool energyShown() const { return cfg_.obd_enable; }
@@ -180,7 +183,11 @@ private:
     vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
-    void fillVehicleLocked(Model& m) const;                    // the Vehicle tab: everything on the sensor channel
+    void fillVehicleLocked(Model& m) const;
+    void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
+    std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
+    trip::TripView trip_view_; int trip_page_ = 0; bool trip_sel_ = false; std::string trip_sel_id_;
+    std::function<bool(const std::string&, std::vector<trip::Point>&)> track_lookup_;                    // the Vehicle tab: everything on the sensor channel
     bool energyTabTickLocked(int64_t now);
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };
