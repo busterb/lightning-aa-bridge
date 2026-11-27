@@ -1,0 +1,17 @@
+# aa-bridge telemetry. Copy to /etc/aa-bridge/telemetry.conf and chmod 600 (it holds the token).
+# NOTHING is recorded for upload until that file exists. Delete it, or set pause=1, to stop at any time.
+#
+# Trips, charge sessions, events and GPS tracks are written to /var/lib/aa-bridge/spool and sent to your server when the USB Wi-Fi adapter (iface) is connected to
+# a network named in ssids. The bridge itself never touches the network. Protocol and a reference receiver: tools/telemetry-receiver/.
+url=https://example.com/aa-bridge
+token=
+# Networks the upload may use (comma separated, exact names). Empty means never.
+ssids=uno
+iface=wlan1
+# 1 = also record and upload the GPS track of each trip; 0 = no location data is ever written
+include_track=1
+pause=0
+# Upload even while the phone is connected over Android Auto (default: wait until it is not)
+#upload_during_session=1
+# A private CA certificate for a self-signed server (TLS verification is never turned off)
+#cacert=/etc/aa-bridge/server-ca.pem

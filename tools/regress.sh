@@ -48,6 +48,8 @@ echo "wifiwatch: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/wifiwatch_test.c
 echo "navrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/navrelay_test.cpp -o /tmp/navrelay_test && /tmp/navrelay_test 2>&1 | tail -1)"
 echo "avrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/avrelay_test.cpp -o /tmp/avrelay_test && /tmp/avrelay_test 2>&1 | tail -1)"
 echo "apwatch: $(cd .. && bash tests/apwatch_test.sh 2>&1 | tail -1)"
+echo "upload: $(cd .. && bash tests/upload_test.sh 2>&1 | tail -1)"
+echo "install: $(cd .. && bash tests/install_test.sh 2>&1 | tail -1)"
 echo "msgring: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/msgring_test.cpp -o /tmp/msgring_test && /tmp/msgring_test 2>&1 | tail -1)"
 echo "watchdog: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/watchdog_test.cpp -o /tmp/watchdog_test && /tmp/watchdog_test 2>&1 | tail -1)"
 echo "bt: $(cd .. && timeout 250 python3 tests/bt_dbus_test.py all build-x/bt-dbus-test $S 2>&1 | tail -1)"
