@@ -59,6 +59,20 @@ include_directories(
     ${Boost_INCLUDE_DIRS}
 )
 
+# Sources shared by aa-bridge and every test that drives UiController (the UI, the compositor it needs, the OBD poller types it reads).
+# New files used by UiController (trip/event/vehicle logic) are added HERE so no target is forgotten.
+set(AA_UI_SOURCES
+    src/compositor/Compositor.cpp
+    src/ui/UiController.cpp
+    src/obd/Obd.cpp
+    src/ui/Menu.cpp
+    src/ui/Gfx.cpp
+    src/ui/FontData.cpp
+    src/ui/IconData.cpp
+    src/ui/Placeholder.cpp
+    src/ui/PlaceholderData.cpp
+)
+
 add_executable(aa-bridge
     src/main.cpp
     src/headunit/HeadUnit.cpp
@@ -70,15 +84,8 @@ add_executable(aa-bridge
     src/device/Device.cpp
     src/device/MdSession.cpp
     src/device/VideoSource.cpp
-    src/compositor/Compositor.cpp
     src/compositor/CameraSource.cpp
-    src/ui/UiController.cpp
-    src/ui/Menu.cpp
-    src/ui/Gfx.cpp
-    src/ui/FontData.cpp src/ui/IconData.cpp
-    src/ui/Placeholder.cpp
-    src/ui/PlaceholderData.cpp
-    src/obd/Obd.cpp
+    ${AA_UI_SOURCES}
 )
 
 target_link_libraries(aa-bridge
@@ -101,15 +108,15 @@ install(FILES systemd/aa-bridge.service DESTINATION /etc/systemd/system)
 install(FILES config/aa-bridge.conf DESTINATION /etc/aa-bridge)
 
 # Layout/compositor harness (runs with test patterns; no USB/AA needed)
-add_executable(aa-compositor-test tests/compositor_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(aa-compositor-test tests/compositor_test.cpp ${AA_UI_SOURCES})
 target_include_directories(aa-compositor-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(aa-compositor-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(prefs-test tests/prefs_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(prefs-test tests/prefs_test.cpp ${AA_UI_SOURCES})
 target_include_directories(prefs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(prefs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(camera-enable-test tests/camera_enable_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(camera-enable-test tests/camera_enable_test.cpp ${AA_UI_SOURCES})
 target_include_directories(camera-enable-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(camera-enable-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
@@ -182,8 +189,9 @@ target_include_directories(sdreq-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(sdreq-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
 # OBD-II poller: ELM327 driver + decode() unit tests against a fake adapter on a pty (no real hardware)
-add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp ${AA_UI_SOURCES})
 target_include_directories(obd-pair-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(obd-pair-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
+add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)

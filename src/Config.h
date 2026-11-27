@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <string>
 #include <stdexcept>
 #include <fstream>
@@ -68,6 +69,27 @@ struct Config {
     std::string obd_port;                 // serial device, or "bt:AA:BB:CC:DD:EE:FF[/channel]" for a paired Bluetooth Classic ELM327; empty = first /dev/serial/by-id/*
     int  obd_baud              = 115200;
     bool obd_log_raw           = false;   // log every request/reply (first drive)
+    // ---- Energy insights: event toasts, trip/charge logging, telemetry spool (all inert until the matching code lands) ----
+    bool toast_enable          = true;    // event toasts on the Android Auto screen (charge started/complete/fault, plugged, high pack temp, low 12 V, low battery, preconditioning)
+    int  toast_ms              = 6000;    // how long a toast stays up
+    int  toast_fault_ms        = 8000;    // faults stay a little longer
+    int  toast_gap_ms          = 1500;    // minimum gap between two toasts (the next one waits)
+    int  ev_events_mask        = -1;      // bit per event kind (see EventDetector); -1 = all on, 0 = none
+    double ev_pack_temp_hi_c   = 45.0;    // HighPackTemp fires when the hottest module (t_max) is above this ...
+    double ev_pack_temp_rearm_c = 40.0;   // ... and re-arms below this
+    double ev_lv_low_v         = 11.8;    // LowLv: 12 V battery below this (truck awake, not charging) for ev_lv_hold_s ...
+    double ev_lv_rearm_v       = 12.3;    // ... re-arms above this
+    int    ev_lv_hold_s        = 30;
+    std::string ev_batt_levels = "20,10,5";   // LowBattery thresholds in % (comma list, high to low); each fires once per drive while unplugged
+    bool ev_precond_toast      = true;    // announce preconditioning start/done (only while plugged/parked)
+    double ev_pack_sign        = 1.0;     // +1: pack_a positive = discharge (the assumed convention, still UNVERIFIED on a real truck); -1 flips it for trip/charge energy math
+    std::string trip_log_dir   = "/var/lib/aa-bridge";   // trips.csv, charges.csv, events.csv, the in-progress checkpoint and the spool/ directory live here
+    int  trip_log_max_kb       = 1024;    // each CSV is renamed to .1 and restarted when it grows past this
+    int  trip_park_s           = 120;     // a trip ends after this long without movement
+    int  trip_min_m            = 200;     // shorter trips are discarded
+    int  track_interval_s      = 2;       // GPS track: about one point per this many seconds
+    std::string telemetry_conf = "/etc/aa-bridge/telemetry.conf";   // records are spooled for upload only when this file exists (it holds the server URL and token; the uploader reads it, not the bridge)
+    int  spool_max_mb          = 50;      // spool cap; the oldest GPS tracks are dropped first
     // Truck-silence watchdog: Sync 4 can stop talking while the USB link stays "configured" (truck 29: engine start, 104 s of silence, never recovered). After this many seconds
     // without ANY frame from the truck the session ends and the USB gadget is re-attached (as if the cable were unplugged and replugged). 0 = off.
     int truck_silence_s        = 15;      // after the truck has been heard from (it pings once a second)
@@ -233,6 +255,26 @@ struct Config {
             else if (key == "obd_port") c.obd_port = val;
             else if (key == "obd_baud") c.obd_baud = std::stoi(val);
             else if (key == "obd_log_raw") c.obd_log_raw = (val == "1" || val == "true");
+            else if (key == "toast_enable") c.toast_enable = (val == "1" || val == "true");
+            else if (key == "toast_ms") c.toast_ms = std::stoi(val);
+            else if (key == "toast_fault_ms") c.toast_fault_ms = std::stoi(val);
+            else if (key == "toast_gap_ms") c.toast_gap_ms = std::stoi(val);
+            else if (key == "ev_events_mask") c.ev_events_mask = std::stoi(val);
+            else if (key == "ev_pack_temp_hi_c") c.ev_pack_temp_hi_c = std::stod(val);
+            else if (key == "ev_pack_temp_rearm_c") c.ev_pack_temp_rearm_c = std::stod(val);
+            else if (key == "ev_lv_low_v") c.ev_lv_low_v = std::stod(val);
+            else if (key == "ev_lv_rearm_v") c.ev_lv_rearm_v = std::stod(val);
+            else if (key == "ev_lv_hold_s") c.ev_lv_hold_s = std::stoi(val);
+            else if (key == "ev_batt_levels") c.ev_batt_levels = val;
+            else if (key == "ev_precond_toast") c.ev_precond_toast = (val == "1" || val == "true");
+            else if (key == "ev_pack_sign") c.ev_pack_sign = (std::stod(val) < 0 ? -1.0 : 1.0);
+            else if (key == "trip_log_dir") c.trip_log_dir = val;
+            else if (key == "trip_log_max_kb") c.trip_log_max_kb = std::max(16, std::stoi(val));
+            else if (key == "trip_park_s") c.trip_park_s = std::max(10, std::stoi(val));
+            else if (key == "trip_min_m") c.trip_min_m = std::max(0, std::stoi(val));
+            else if (key == "track_interval_s") c.track_interval_s = std::max(1, std::stoi(val));
+            else if (key == "telemetry_conf") c.telemetry_conf = val;
+            else if (key == "spool_max_mb") c.spool_max_mb = std::max(1, std::stoi(val));
             else if (key == "truck_silence_s") c.truck_silence_s = std::stoi(val);
             else if (key == "pip_corners") c.pip_corners = (val == "1" || val == "true");
             else if (key == "relay_audio") c.relay_audio = (val == "1" || val == "true");
