@@ -36,7 +36,7 @@ enum Id : int {
     ID_DBG_RESTART = 130, ID_DBG_REBOOT, ID_DBG_APPLY_UPDATE,                 // restart the bridge / reboot the Pi / restart into the staged build (two taps within 3 s)
     ID_DBG_SPLITDRAG_OFF = 135, ID_DBG_SPLITDRAG_ON,                   // Experimental: experiment toggle for the draggable Split divider                                // restart the bridge service / reboot the Pi (two taps within 3 s)
     ID_THEME_AUTO = 140, ID_THEME_DARK, ID_THEME_LIGHT,                 // Settings: Appearance
-    ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
+        ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
     ID_EXPERIMENTAL = 160,                                              // Settings header: open Screen::Experimental
     ID_EXP_HD_OFF = 161, ID_EXP_HD_PROBE, ID_EXP_HD_ON,                 // Experimental: HD calling (mSBC)
     ID_EXP_HWDEC_OFF = 165, ID_EXP_HWDEC_ON,
@@ -46,10 +46,12 @@ enum Id : int {
     ID_EXP_SPLITCOVER_OFF = 174, ID_EXP_SPLITCOVER_ON,                  // Experimental: the camera fills its Split pane (no letterbox)                      // Experimental: bar wakes only from the top-centre band                                 // Settings: GPS source                      // Experimental: home Wi-Fi link kept up while driving                            // Experimental: hardware video decode
     ID_CONNECTIONS = 178,                                               // Settings header: open Screen::Connections
     ID_BT_FORGET0 = 180,                                                // Connections: "Forget" on bonded phone row 0..3 (two taps within 3 s)
+    ID_OBD_OPEN = 190, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
+    ID_OBD_DEV0 = 195,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_BT_RESET = 184,                                                  // Connections: Reset Bluetooth (two taps within 3 s)
 };
 
-enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
+enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ObdPair, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
 
 struct Model {
     Mode mode = Mode::FullCam;
@@ -71,6 +73,13 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    // Settings > OBD adapter (Bluetooth pairing); only meaningful with config obd_enable
+    struct ObdDev { std::string name, addr; int rssi = 0; bool obd_like = false; };
+    std::string obd_current;              // paired adapter address from the prefs ("" = none)
+    bool obd_fixed = false;               // config obd_port is set: the page cannot change it
+    bool obd_scanning = false, obd_pairing = false;
+    std::vector<ObdDev> obd_devs;         // devices found by the scan (the page shows the first five)
+    std::string obd_msg;                  // footer line of the OBD page
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
@@ -98,7 +107,8 @@ struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SysApplyUpdate, SetTheme, SetSplitDrag,
                 SetExpHdCalling, SetExpHwDecode, SetExpHomeWifi, SetGpsSource, SetExpWakeZone, SetExpSplitCover,
-                BtForget, BtReset } kind = None;
+                BtForget, BtReset,
+                OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; BtForget: index into Model::bt_phones
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi
@@ -126,7 +136,7 @@ public:
     // still goes to the phone / camera as usual). Returns true when this touch just woke something that needs drawing.
     static constexpr int64_t kAwakeMs = 4000;
     bool awakeAt(int64_t t) const { return t - last_activity_ < kAwakeMs; }
-    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections; }   // the flat full-window pages
+    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections || s == Screen::ObdPair; }   // the flat full-window pages
     static bool fullPage(Mode m) { return m == Mode::FullCam || m == Mode::Energy; }   // device-owned full screens: the control bar stays open on its own
     bool noteActivity(int64_t now_ms) { const bool woke = !awakeAt(now_ms) && !fullPage(mode_); last_activity_ = now_ms; return woke; }
     void setPressed(int id) { pressed_ = id; }

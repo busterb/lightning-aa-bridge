@@ -151,7 +151,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     auto add = [&](int id, Rect r, std::string label, int px, bool sel, bool en, int icon = ICON_NONE, int style = ST_BUTTON, int corners = 0, std::string l2 = "") {
         added.push_back({id, r, std::move(label), px, sel, en, icon, style, corners, std::move(l2)});
     };
-    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections;
+    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections, obdpair = screen_ == Screen::ObdPair;
     const bool compact = H_ < 900;                                                  // the 720-line geometry (694x720 / 1280x720)
     const int mx = G(48, 24), cw = W_ - 2 * mx, hdr = G(84, 64), bh = 52, fc = fCap(), fl = fLabel(), fb = fBody();
     const Prefs& p = m.prefs;
@@ -161,7 +161,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     // ---- header ----
     if (c) c->fillRoundRect({0, 0, W_, H_}, 0, P_->bg);
     add(settings ? ID_CLOSE : ID_BACK, {mx - 12, (hdr - bh) / 2, bh, bh}, "", 0, false, true, ICON_CLOSE, ST_XBTN);
-    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : "Experimental", fb, P_->text, true);
+    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : obdpair ? "OBD adapter" : "Experimental", fb, P_->text, true);
     hline(0, hdr - 1, W_);
     if (settings) {   // right side: "Connections >", "Experimental >", then "Debug >" (rightmost)
         int right = W_ - mx;
@@ -271,6 +271,12 @@ void Menu::pagePass(const Model& m, Canvas* c) {
                 const int vw = ms.textWidth(val, fl); c->text(rx - chev - 16 - vw, row.y + row.h / 2, val, fl, P_->dim);
             }
         }
+        if (m.energy_shown) {   // Bluetooth OBD-II adapter: opens the pairing page
+            y += blk;
+            const int pw = 32 + std::max(ms.textWidth("Change", fl, true), ms.textWidth("Pair", fl, true));
+            const Rect row = listRow(true, "OBD adapter", m.obd_fixed ? "Set by obd_port in the config file." : !m.obd_current.empty() ? "Bluetooth adapter " + m.obd_current : "Pair a Bluetooth OBD-II adapter (OBDLink LX and similar).", pw, true);
+            add(ID_OBD_OPEN, {W_ - mx - pw, row.y + (row.h - bh) / 2, pw, bh}, m.obd_current.empty() ? "Pair" : "Change", fl, false, !m.obd_fixed, ICON_NONE, ST_BUTTON);
+        }
         footLeft = {"Changes apply right away.", ""};
         footRight = m.build;
     } else if (experimental) {
@@ -290,6 +296,21 @@ void Menu::pagePass(const Model& m, Canvas* c) {
         }
         footLeft = {"Experiments can be switched off here at any time.", "Experiments can be switched off any time.", ""};
         footRight = m.software_line.empty() ? m.build : m.software_line;
+    } else if (obdpair) {   // OBD adapter: scan, pick a device to pair, forget
+        const bool have = !m.obd_current.empty(), idle = !m.obd_pairing && !m.obd_fixed;
+        const int sw = 32 + std::max(ms.textWidth("Forget", fl, true), ms.textWidth("Stop", fl, true)), gap = 12;
+        const Rect r0 = listRow(true, "OBD-II adapter", have ? "Using " + m.obd_current + ". Press the button on the adapter and scan to change it." : "None paired yet. Press the button on the adapter, then tap Scan.", have ? 2 * sw + gap : sw, true);
+        add(ID_OBD_SCAN, {W_ - mx - sw, r0.y + (r0.h - bh) / 2, sw, bh}, m.obd_scanning ? "Stop" : "Scan", fl, m.obd_scanning, idle, ICON_NONE, ST_BUTTON);
+        if (have) add(ID_OBD_FORGET, {W_ - mx - 2 * sw - gap, r0.y + (r0.h - bh) / 2, sw, bh}, "Forget", fl, false, idle, ICON_NONE, ST_BUTTON);
+        for (size_t i = 0; i < m.obd_devs.size() && i < 5; ++i) {
+            const auto& d = m.obd_devs[i];
+            std::string hint = d.addr; if (d.rssi) hint += "   " + std::to_string(d.rssi) + " dBm";
+            const bool cur = d.addr == m.obd_current;
+            const int pw = 32 + std::max(ms.textWidth("Paired", fl, true), ms.textWidth("Pair", fl, true));
+            const Rect rr = listRow(false, d.name.empty() ? d.addr : d.name, hint, pw, true);
+            add(ID_OBD_DEV0 + (int)i, {W_ - mx - pw, rr.y + (rr.h - bh) / 2, pw, bh}, cur ? "Paired" : "Pair", fl, cur, idle, ICON_NONE, ST_BUTTON);
+        }
+        footLeft = {m.obd_fixed ? "The adapter is set by obd_port in the config file." : m.obd_msg, ""}; footRight = m.build;
     } else if (connections) {   // Connections: fixed height, no scrolling. Bluetooth (phone radio, bonded phones, vehicle) | Wi-Fi | Recovery always visible
         // Everything is measured first. On a short window hints are left out, least useful first (the refusal advice last), and any that fit again
         // afterwards are put back, most useful first; only if that is not enough are fewer phone rows shown ("and N more"). Nothing is shortened or scrolled.
@@ -914,15 +935,22 @@ Intent Menu::activate(int id, const Model& m) {
     pressed_ = ID_NONE;
     auto setMode = [&](Mode md) { it.kind = Intent::SetMode; it.i = (int)md; if (screen_ == Screen::Hidden || screen_ == Screen::Home) screen_ = Screen::Home; };   // the bar stays up a moment
     auto setStart = [&](Mode md) { it.kind = Intent::SetStart; it.i = (int)md; };
+    const bool was_obd = screen_ == Screen::ObdPair;
     switch (id) {
     case ID_HANDLE: screen_ = Screen::Home; break;
     case ID_SETTINGS: screen_ = Screen::Settings; break;
     case ID_PRECOND: it.kind = Intent::SetPrecond; it.i = m.precond ? 0 : 1; if (screen_ == Screen::Hidden) screen_ = Screen::Home; break;   // the bar stays up a moment so the new state is seen
     case ID_CLOSE: screen_ = Screen::Hidden; break;
-    case ID_BACK: screen_ = (screen_ == Screen::Debug || screen_ == Screen::Experimental || screen_ == Screen::Connections) ? Screen::Settings : Screen::Hidden; break;
+    case ID_BACK: screen_ = (screen_ == Screen::Debug || screen_ == Screen::Experimental || screen_ == Screen::Connections || screen_ == Screen::ObdPair) ? Screen::Settings : Screen::Hidden;
+        if (screen_ == Screen::Settings && was_obd) it.kind = Intent::CloseObdPair;
+        break;
     case ID_DEBUG: screen_ = Screen::Debug; it.kind = Intent::OpenDebug; break;
     case ID_EXPERIMENTAL: screen_ = Screen::Experimental; break;
     case ID_CONNECTIONS: screen_ = Screen::Connections; break;
+    case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;
+    case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
+    case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;
+    case ID_OBD_DEV0: case ID_OBD_DEV0 + 1: case ID_OBD_DEV0 + 2: case ID_OBD_DEV0 + 3: case ID_OBD_DEV0 + 4: it.kind = Intent::ObdPick; it.i = id - ID_OBD_DEV0; break;
     case ID_MODE_AA: setMode(Mode::FullAA); break;
     case ID_MODE_CAM: setMode(Mode::FullCam); break;
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
