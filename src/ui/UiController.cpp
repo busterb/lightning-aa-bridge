@@ -408,11 +408,11 @@ void UiController::fillVehicleLocked(Model& m, const obd::Snapshot& s) const {
     m.energy_big_b_label = "Truck battery"; m.energy_big_b = v.fuel_level.fresh(now, 60000) ? fx("%.0f", v.fuel_level.v) + "%" : dash;
     row("Cruise control", v.cruise_engaged.fresh(now, fast), v.cruise_engaged.v ? (v.cruise_set_mps.ok ? "set " + fx("%.0f", v.cruise_set_mps.v * 2.236936) + " mph" : std::string("engaged")) : "off", "", v.cruise_engaged.v ? 1 : 0);
     row("Driving status", v.driving_status.fresh(now, 60000), drivingText(v.driving_status.v));
-    row("Battery energy", v.batt_wh.fresh(now, 60000), fx("%.1f", v.batt_wh.v / 1000.0), "kWh");
-    row("Battery capacity", v.batt_cap_wh.fresh(now, 60000), fx("%.1f", v.batt_cap_wh.v / 1000.0), "kWh");
+    row("Energy", v.batt_wh.fresh(now, 60000), fx("%.1f", v.batt_wh.v / 1000.0), "kWh");
+    row("Capacity", v.batt_cap_wh.fresh(now, 60000), fx("%.1f", v.batt_cap_wh.v / 1000.0), "kWh");
     row("Battery level", v.batt_pct.fresh(now, 60000), fx("%.1f", v.batt_pct.v), "%");
-    row("Outside temperature", v.ext_temp_c.fresh(now, 60000), fx("%.0f", v.ext_temp_c.v * 9.0 / 5.0 + 32.0), "\xc2\xb0" "F");
-    row("Range (truck)", v.range_m.fresh(now, 60000), fx("%.0f", v.range_m.v * 0.000621371), "mi");
+    row("Outside temp", v.ext_temp_c.fresh(now, 60000), fx("%.0f", v.ext_temp_c.v * 9.0 / 5.0 + 32.0), "\xc2\xb0" "F");
+    row("Range", v.range_m.fresh(now, 60000), fx("%.0f", v.range_m.v * 0.000621371), "mi");
     row("Low battery warning", v.low_fuel.fresh(now, 60000), v.low_fuel.v ? "YES" : "no", "", v.low_fuel.v ? 2 : 0);
     row("Position", v.lat.fresh(now, fast) && v.lon.fresh(now, fast), fx("%.5f", v.lat.v) + ", " + fx("%.5f", v.lon.v));
     row("Altitude", v.alt_m.fresh(now, fast), fx("%.0f", v.alt_m.v * 3.28084), "ft");

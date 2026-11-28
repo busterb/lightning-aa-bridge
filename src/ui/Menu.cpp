@@ -528,9 +528,9 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
             const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), kWarm); }
         y += box.h + S(14);
     }
-    if (m.truck_on) {                                                    // overhead truck, nose up, in a box on the right; the rows stay on the left
-        rows_cw = cw * 50 / 100;
-        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(80) - y};
+    if (m.truck_on) {                                                    // overhead truck, nose up, in a small box at the upper right; the rows keep the wide column on the left (one font size)
+        rows_cw = cw * 68 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), std::min(H_ - S(80) - y, S(330))};
         c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
         const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
         const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;

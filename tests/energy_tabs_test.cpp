@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
         CHECK(!row(m, "Gear") && !row(m, "Parking brake") && !row(m, "Night mode") && !row(m, "Doors and lamps"));   // ...so they are not repeated as rows
         const auto* pos = row(m, "Position"); CHECK(pos && pos->value == "37.77490, -122.41940" && pos->level == 0);
         const auto* hd = row(m, "Heading"); CHECK(hd && hd->value.find("90") == 0 && hd->value.find("E") != std::string::npos);
-        const auto* rg = row(m, "Range (truck)"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
+        const auto* rg = row(m, "Range"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
         const auto* dr = row(m, "Driving status"); CHECK(dr && dr->value == "no keyboard, no config, short msgs");
         const auto* cr = row(m, "Cruise control"); CHECK(cr && cr->value == "set 65 mph");
         const auto* t23 = row(m, "Type 23 (raw)"); CHECK(t23 && t23->value == "0a 1b 12" && t23->level == 3);       // undecoded values are shown dim as hex, not hidden
