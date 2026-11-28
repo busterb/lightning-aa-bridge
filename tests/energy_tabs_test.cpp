@@ -26,6 +26,7 @@ static obd::Snapshot snap(bool plugged) {
     auto set = [&](obd::Field& f, double v) { f.v = v; f.at_ms = s.now_ms; f.ok = true; };
     set(s.soc, 54.0); set(s.energy_kwh, 62.0); set(s.t_pack, 24.0); set(s.lv_v, 13.9); set(s.pack_v, 395.0);
     if (plugged) { set(s.chg_state, obd::CHG_CHARGING); set(s.pack_a, -60.0); set(s.pack_kw, -23.7); set(s.soc_target, 80.0); set(s.evse_v, 240.0); set(s.evse_a, 48.0); set(s.pilot_duty, 80.0); set(s.chg_power_limit_kw, 150.0); set(s.chg_out_a, 58.0); }
+    if (!plugged) { set(s.chg_state, obd::CHG_NOT_READY); set(s.prox_status, 0); }                // a real adapter answers "not plugged in"
     return s;
 }
 static void feed(UiController& ui, bool plugged, int ms) { for (int t = 0; t < ms; t += 250) { ui.setEnergy(snap(plugged)); wait(250); } }
@@ -101,6 +102,8 @@ int main(int argc, char** argv) {
         tap(*ui, ID_ETAB0 + 1);
         ui->setEnergy(snap(false)); wait(200); Model m = ui->modelSnapshot();
         CHECK(m.energy_tab == 1 && m.energy_big_a == "Not plugged in" && m.energy_big_b == "54%" && m.energy_dot_tab == -1);
+        { obd::Snapshot u = snap(false); u.chg_state = obd::Field(); u.prox_status = obd::Field(); ui->setEnergy(u); wait(200); Model mu = ui->modelSnapshot();      // no charge data at all (no adapter): do not claim "not plugged in"
+          CHECK(mu.energy_big_a == "No charge data" && mu.energy_big_b == "54%" && mu.energy_link == "OBD: no charge data"); ui->setEnergy(snap(false)); wait(200); }
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720

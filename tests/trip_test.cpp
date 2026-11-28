@@ -52,6 +52,18 @@ int main() {
         CHECK(r.id.rfind("abcdef01-", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
         CHECK(r.soc_start == 60 && r.odo_start_km == 1000 && r.t_ext_start_c == 15);
     }
+    {   // ---- no OBD adapter: the truck's own sensor data (speed, battery energy) is enough for a trip; its energy reading gives the net kWh
+        TripLog::Cfg c; c.boot_id = "abcdef0123456789"; TripLog log(c); std::vector<Record> done; int64_t t = 5000000; vehicle::Snapshot v;
+        auto step = [&](double mps, double wh) { t += 1000; obd::Snapshot o; o.now_ms = t; v.now_ms = t; v.speed_mps.set(mps, t); v.batt_wh.set(wh, t); v.batt_cap_wh.set(93645, t); v.batt_pct.set(100.0 * wh / 93645, t); v.ext_temp_c.set(13.5, t);
+            log.tick(o, &v, 0); auto d = log.drain(); done.insert(done.end(), d.begin(), d.end()); };
+        for (int i = 0; i < 3; ++i) step(0, 89430);
+        for (int i = 0; i < 600; ++i) step(20, 89430 - i * 5.0);                                         // 12 km, 3 kWh out of the battery
+        CHECK(log.tripOpen());
+        for (int i = 0; i < 125; ++i) step(0, 86430);
+        CHECK(done.size() == 1);
+        const Record& r = done[0]; CHECK(near(r.dist_km, 12.0, 0.3) && near(r.soc_start, 95.5, 0.1) && near(r.kwh_rem_start, 89.43, 0.05) && near(r.kwh_out, 3.0, 0.1) && r.kwh_regen == 0 && near(r.t_ext_start_c, 13.5, 0.01));
+        CHECK(r.coverage < 0.1 && (r.flags & F_LOW_COVERAGE));                                          // no pack power: honest about it
+    }
     {   // ---- regen is counted separately; net = out - regen
         Sim s; In up = driving(60, 30.0), down = driving(60, -20.0);
         s.go(up, 100); s.go(down, 100); s.go(In(), 130);

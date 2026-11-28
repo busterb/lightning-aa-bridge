@@ -14,6 +14,7 @@
 #include <aap_protobuf/service/sensorsource/message/DrivingStatusData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/GpsSatellite.pb.h>
 #include "../src/vehicle/Decode.h"
+#include "../src/vehicle/Merge.h"
 namespace sm = aap_protobuf::service::sensorsource::message;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -34,7 +35,7 @@ int main() {
         b.add_night_mode_data()->set_night_mode(true);
         b.add_driving_status_data()->set_status(0);
         auto* g = b.add_gps_satellite_data(); g->set_number_in_use(7); g->set_number_in_view(11);
-        b.mutable_unknown_fields()->AddLengthDelimited(23, hex("0a1b120308e7181a0408d6ba05220408cddb05350681a53f"));
+        b.mutable_unknown_fields()->AddLengthDelimited(23, hex("0a1b120308e7181a0408d6ba05220408cddb05350681a53f3d00005841"));
         b.mutable_unknown_fields()->AddLengthDelimited(24, hex("0800"));
         vehicle::applyBatch(snap, b, T);
     }
@@ -46,7 +47,8 @@ int main() {
     CHECK(snap.fuel_level.v == 78 && snap.range_m.v == 312000 && snap.low_fuel.ok && !snap.low_fuel.v);
     CHECK(snap.gear.v == (int)sm::GEAR_PARK && snap.parking_brake.v && snap.night.v && snap.driving_status.ok && snap.driving_status.v == 0);
     CHECK(snap.sats_in_use.v == 7 && snap.sats_in_view.v == 11);
-    CHECK(snap.raw23.ok && snap.raw23.v.size() == 24 && snap.raw24.ok && snap.raw24.v.size() == 2);
+    CHECK(snap.raw23.ok && snap.raw23.v.size() == 29 && snap.raw24.ok && snap.raw24.v.size() == 2);
+    CHECK(snap.batt_wh.ok && snap.batt_wh.v == 89430 && snap.batt_cap_wh.v == 93645 && std::fabs(snap.batt_pct.v - 95.50) < 0.01 && std::fabs(snap.ext_temp_c.v - 13.5) < 1e-6 && std::fabs(snap.air_density.v - 1.293) < 0.001);   // the Lightning's energy model: Wh level, Wh capacity, outside C, air density
     CHECK(snap.lat.fresh(T + 1000, 2000) && !snap.lat.fresh(T + 5000, 2000));
     {   // merge: a later batch with only speed leaves everything else (and its timestamp) alone; the last of several samples wins; absent fields stay unset
         sm::SensorBatch b; b.add_speed_data()->set_speed_e3(1000); b.add_speed_data()->set_speed_e3(2000);
@@ -59,6 +61,14 @@ int main() {
     {   // a fresh snapshot stays empty for types never sent
         vehicle::Snapshot e; sm::SensorBatch b; b.add_gear_data()->set_gear(sm::GEAR_DRIVE); vehicle::applyBatch(e, b, 5);
         CHECK(e.gear.ok && !e.lat.ok && !e.fuel_level.ok && !e.raw23.ok);
+    }
+    {   // withVehicle: gaps in the OBD snapshot are filled from the truck's sensor data; fresh OBD values win
+        vehicle::Snapshot v; v.batt_wh.set(89430, 1000); v.batt_pct.set(95.5, 1000); v.ext_temp_c.set(13.5, 1000); v.speed_mps.set(3, 1000);
+        obd::Snapshot o; o.now_ms = 2000; const obd::Snapshot m = vehicle::withVehicle(o, &v);
+        CHECK(m.soc.ok && std::fabs(m.soc.v - 95.5) < 1e-9 && std::fabs(m.energy_kwh.v - 89.43) < 1e-9 && m.t_ext.v == 13.5 && m.vehicle_awake);
+        o.soc.v = 50; o.soc.at_ms = 1900; o.soc.ok = true; CHECK(vehicle::withVehicle(o, &v).soc.v == 50);             // OBD fresh: OBD wins
+        o.now_ms = 200000; o.soc.ok = false; const obd::Snapshot old = vehicle::withVehicle(o, &v); CHECK(!old.soc.ok && !old.vehicle_awake);   // truck data 199 s old: not used
+        CHECK(!vehicle::withVehicle(o, nullptr).soc.ok);
     }
     std::printf(fails ? "VEHICLE TEST FAILED (%d)\n" : "VEHICLE TEST PASSED (ALL PASSED)\n", fails);
     return fails ? 1 : 0;

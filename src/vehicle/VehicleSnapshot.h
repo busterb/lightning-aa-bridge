@@ -41,6 +41,9 @@ struct Snapshot {
     Val<uint64_t> gps_time;                 // the protocol's timestamp field if the truck fills it (the field is marked deprecated, so often absent)
     // type 21 GPS satellites
     Val<int> sats_in_use, sats_in_view;
+    // type 23 = the truck's EV energy model for Google Maps routing (EnergyModelControl, layout from aa-proxy-rs src/protos/ev.proto). Field 1 holds the live battery data:
+    // u3.u1 = battery energy (Wh), u4.u1 = battery capacity (Wh), u6 = reference air density (kg/m3), u7 = outside temperature (C); the rest is a consumption model.
+    Val<double> batt_wh, batt_cap_wh, batt_pct, ext_temp_c, air_density;     // batt_pct = batt_wh / batt_cap_wh * 100 (not necessarily the dash state of charge: unverified)
     // types the protobuf library has no schema for (23 and 24 on a Lightning: EV data, not decoded yet): the last raw payloads, shown as hex
     Val<std::string> raw23, raw24;
 };

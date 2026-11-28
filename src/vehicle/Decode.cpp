@@ -8,9 +8,35 @@
 #include <aap_protobuf/service/sensorsource/message/NightModeData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/DrivingStatusData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/GpsSatellite.pb.h>
+#include <google/protobuf/unknown_field_set.h>
+#include <cstring>
 
 namespace vehicle {
 namespace sm = aap_protobuf::service::sensorsource::message;
+
+namespace {
+using google::protobuf::UnknownField;
+using google::protobuf::UnknownFieldSet;
+// First field n of the wanted wire type, or null. The Ford energy model is not in our protobuf library, so it is read with the generic wire-format walker.
+const UnknownField* find(const UnknownFieldSet& s, int n, UnknownField::Type t) {
+    for (int i = 0; i < s.field_count(); ++i) if (s.field(i).number() == n && s.field(i).type() == t) return &s.field(i);
+    return nullptr;
+}
+bool child(const UnknownFieldSet& s, int n, UnknownFieldSet& out) { const UnknownField* f = find(s, n, UnknownField::TYPE_LENGTH_DELIMITED); return f && out.ParseFromString(f->length_delimited()); }
+bool varint(const UnknownFieldSet& s, int n, uint64_t& out) { const UnknownField* f = find(s, n, UnknownField::TYPE_VARINT); if (f) out = f->varint(); return f; }
+bool fixed32f(const UnknownFieldSet& s, int n, double& out) { const UnknownField* f = find(s, n, UnknownField::TYPE_FIXED32); if (!f) return false; const uint32_t b = f->fixed32(); float x; std::memcpy(&x, &b, 4); out = x; return true; }
+
+void applyEnergyModel(Snapshot& s, const std::string& raw, int64_t now) {
+    UnknownFieldSet top, u1, u3, u4, u2; uint64_t wh = 0, cap = 0; double rho = 0, temp = 0;
+    if (!top.ParseFromString(raw) || !child(top, 1, u1)) return;
+    const bool have_wh = child(u1, 3, u3) && varint(u3, 1, wh), have_cap = child(u1, 4, u4) && varint(u4, 1, cap);
+    if (have_wh) s.batt_wh.set((double)wh, now);
+    if (have_cap) s.batt_cap_wh.set((double)cap, now);
+    if (have_wh && have_cap && cap > 0) s.batt_pct.set(100.0 * (double)wh / (double)cap, now);
+    if (fixed32f(u1, 6, rho)) s.air_density.set(rho, now);
+    if (fixed32f(u1, 7, temp)) s.ext_temp_c.set(temp, now);
+}
+}  // namespace
 
 void applyBatch(Snapshot& s, const sm::SensorBatch& b, int64_t now) {
     s.now_ms = now;
@@ -50,7 +76,7 @@ void applyBatch(Snapshot& s, const sm::SensorBatch& b, int64_t now) {
     for (int u = 0; u < uf.field_count(); ++u) {
         const auto& f = uf.field(u);
         if (f.type() != google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED) continue;
-        if (f.number() == 23) { s.raw23.set(f.length_delimited(), now); }
+        if (f.number() == 23) { s.raw23.set(f.length_delimited(), now); applyEnergyModel(s, f.length_delimited(), now); }
         else if (f.number() == 24) { s.raw24.set(f.length_delimited(), now); }
     }
 }

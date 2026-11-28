@@ -12,6 +12,7 @@
 #include <array>
 #include "../compositor/UiBlend.h"
 #include "Placeholder.h"
+#include "../vehicle/Merge.h"
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -172,7 +173,7 @@ void UiController::evalSensorsLocked() {
 void UiController::setEnergy(const obd::Snapshot& s) { std::lock_guard<std::mutex> l(m_); obd_ = s; obd_have_ = true; }
 // Rows in priority order: what a smaller window would keep is at the top.
 void UiController::fillEnergyLocked(Model& m) const {
-    const obd::Snapshot& s = obd_; const int64_t now = s.now_ms;
+    const obd::Snapshot s = vehicle::withVehicle(obd_, veh_have_ ? &veh_ : nullptr); const int64_t now = s.now_ms;     // OBD values, gaps filled from the truck's own sensor data
     auto f1 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.1f", v); return std::string(b); };
     auto f0 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.0f", v); return std::string(b); };
     auto f2 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
@@ -189,13 +190,14 @@ void UiController::fillEnergyLocked(Model& m) const {
     if (tab == 3) { fillVehicleLocked(m); return; }
     if (tab == 2) { fillTripsLocked(m); return; }
     if (tab == 1 && !s.plugged()) {                                        // Charging tab, nothing plugged in
-        m.energy_big_a_label = "Charging"; m.energy_big_a = "Not plugged in";
+        const bool plug_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);   // without OBD data nobody knows: do not claim "not plugged in"
+        m.energy_big_a_label = "Charging"; m.energy_big_a = plug_known ? "Not plugged in" : "No charge data";
         m.energy_big_b_label = "Battery"; m.energy_big_b = s.soc.fresh(now, 5000) ? f0(s.soc.v) + "%" : "\xe2\x80\x94";
         row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
         row("Pack temperature", s.t_pack, 40000, f0(degF(s.t_pack.v)), "\xc2\xb0" "F");
         row("12 V battery", s.lv_v, 5000, f2(s.lv_v.v), "V", s.lv_v.fresh(now, 5000) && s.lv_v.v < 12.0 ? 2 : 0);
         row("Battery health", s.soh, 7200000, f1(s.soh.v), "%", s.soh.fresh(now, 7200000) && s.soh.v < 90 ? 2 : 0);
-        m.energy_link = "OBD: not plugged in";
+        m.energy_link = plug_known ? "OBD: not plugged in" : "OBD: no charge data";
         return;
     }
     if (tab == 1) {                                                        // plugged in: the charging screen (mi/kWh is meaningless parked)
@@ -397,6 +399,10 @@ void UiController::fillVehicleLocked(Model& m) const {
     row("Cruise control", v.cruise_engaged.fresh(now, fast), v.cruise_engaged.v ? (v.cruise_set_mps.ok ? "set " + fx("%.0f", v.cruise_set_mps.v * 2.236936) + " mph" : std::string("engaged")) : "off", "", v.cruise_engaged.v ? 1 : 0);
     row("Driving status", v.driving_status.fresh(now, 60000), drivingText(v.driving_status.v));
     row("Night mode", v.night.fresh(now, 60000), v.night.v ? "night" : "day");
+    row("Battery energy", v.batt_wh.fresh(now, 60000), fx("%.1f", v.batt_wh.v / 1000.0), "kWh");
+    row("Battery capacity", v.batt_cap_wh.fresh(now, 60000), fx("%.1f", v.batt_cap_wh.v / 1000.0), "kWh");
+    row("Battery level", v.batt_pct.fresh(now, 60000), fx("%.1f", v.batt_pct.v), "%");
+    row("Outside temperature", v.ext_temp_c.fresh(now, 60000), fx("%.0f", v.ext_temp_c.v * 9.0 / 5.0 + 32.0), "\xc2\xb0" "F");
     row("Range (truck)", v.range_m.fresh(now, 60000), fx("%.0f", v.range_m.v * 0.000621371), "mi");
     row("Low battery warning", v.low_fuel.fresh(now, 60000), v.low_fuel.v ? "YES" : "no", "", v.low_fuel.v ? 2 : 0);
     row("Position", v.lat.fresh(now, fast) && v.lon.fresh(now, fast), fx("%.5f", v.lat.v) + ", " + fx("%.5f", v.lon.v));

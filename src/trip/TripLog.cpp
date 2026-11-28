@@ -1,4 +1,5 @@
 #include "TripLog.h"
+#include "../vehicle/Merge.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -114,6 +115,9 @@ void TripLog::finish(Open& o, const obd::Snapshot*, int64_t wall_s, const char* 
             if (diff > 0 && std::fabs(diff - r.dist_km) / std::max(diff, r.dist_km) > 0.15) r.flags |= F_DIST_MISMATCH;
         }
         if (r.kwh_regen > r.kwh_out && r.kwh_regen > 0.1) r.flags |= F_SIGN_SUSPECT;              // "net energy gained while driving": the sign is probably backwards
+        if (r.coverage < 0.1 && r.kwh_rem_start >= 0 && r.kwh_rem_end >= 0) {                       // no pack power (no OBD adapter): the net energy is the change of the truck's own energy reading
+            const double net = r.kwh_rem_start - r.kwh_rem_end; r.kwh_out = std::max(0.0, net); r.kwh_regen = std::max(0.0, -net);
+        }
     } else {
         if (r.charge_s < 60) return;
         if (r.kwh_by_soc > 1.0 && r.kwh_pack < 0.2 * r.kwh_by_soc) r.flags |= F_SIGN_SUSPECT;     // the counter says energy went in, the integral says it did not
@@ -129,7 +133,8 @@ void TripLog::flush(int64_t wall_s) {
 }
 
 // ---- the 1 Hz tick -----------------------------------------------------------------------------------------------------------------------------------
-void TripLog::tick(const obd::Snapshot& s, const vehicle::Snapshot* v, int64_t wall_s) {
+void TripLog::tick(const obd::Snapshot& obd_s, const vehicle::Snapshot* v, int64_t wall_s) {
+    const obd::Snapshot s = vehicle::withVehicle(obd_s, v);              // no OBD adapter: battery, energy, outside temperature and "awake" come from the truck's own sensor data
     const int64_t now = s.now_ms;
     if (last_now_ != 0 && now <= last_now_) return;                      // the same snapshot again
     const int64_t dt = last_now_ ? now - last_now_ : 0;
