@@ -63,7 +63,11 @@ int main() {
         CHECK(near(r.duration_s(), 603, 6));                       // the end is the last movement, not the end of the parked wait
         CHECK(near(r.mi_per_kwh(), r.dist_km * 0.621371 / r.net_kwh(), 1e-9) && r.mi_per_kwh() > 2.4 && r.mi_per_kwh() < 2.7);
         CHECK(r.max_kph > 71 && r.max_kph < 73 && r.coverage > 0.95 && r.flags == 0);
-        CHECK(r.id.rfind("abcdef01-", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
+        {   // a service restart inside one boot: the new log must not reuse an id (trips.db refuses duplicates, the trip would be lost)
+            Sim s2; s2.t = 9000000; s2.go(In(), 3); s2.go(d, 1); s2.go(d, 600); s2.go(In(), 125);
+            CHECK(s2.done.size() == 1 && s2.done[0].id != r.id && s2.done[0].boot_id == r.boot_id);
+        }
+        CHECK(r.id.rfind("abcdef01-t", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
         CHECK(r.soc_start == 60 && r.odo_start_km == 1000 && r.t_ext_start_c == 15);
     }
     {   // ---- no OBD adapter: the truck's own sensor data (speed, battery energy) is enough for a trip; its energy reading gives the net kWh
