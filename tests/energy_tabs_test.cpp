@@ -35,6 +35,12 @@ int main(int argc, char** argv) {
     gst_init(&argc, &argv);
     const char* shots = getenv("ENERGY_TABS_SHOTS");
 
+    if (shots) {   // the Sync 4's narrow, tall window: the long tile text ("Not plugged in") must fit its tile (look at charging-narrow.ppm)
+        Menu mn(700, 720); Canvas c(700, 720);
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 1;
+        m.energy_big_a_label = "Charging"; m.energy_big_a = "Not plugged in"; m.energy_big_b_label = "Battery"; m.energy_big_b = "84%";
+        mn.render(c, m, 1000); dump(std::string(shots) + "/charging-narrow.ppm", c);
+    }
     {   // ---- Wh/mi graph: renders on the Energy tab at both sizes (look at the screenshots with ENERGY_TABS_SHOTS=dir)
         for (int W : {1280, 1920}) {
             const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H);
