@@ -10,3 +10,6 @@ Restart=always
 RestartSec=30
 Nice=10
 IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
