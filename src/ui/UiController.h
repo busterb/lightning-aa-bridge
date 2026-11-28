@@ -186,6 +186,7 @@ private:
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
     void fillVehicleLocked(Model& m) const;
+    void fillTruckLocked(Model& m, const obd::Snapshot& s) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
     std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
     trip::Consumption::View cons_;

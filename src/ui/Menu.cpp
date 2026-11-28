@@ -480,6 +480,29 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
             const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), kWarm); }
         y += box.h + S(14);
     }
+    if (m.truck_on) {                                                    // overhead truck, nose up, in a box on the right; the rows stay on the left
+        rows_cw = cw * 50 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(80) - y};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
+        const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;
+        auto R = [&](int x, int yy, int w, int h, int r, Color col) { c.fillRoundRect({x, yy, w, h}, r, col); };
+        const int ww = (int)(L * 0.06), wl = (int)(L * 0.15);                                                // wheels stick out a little at each side
+        for (int fy : {(int)(L * 0.17), (int)(L * 0.80)}) { R(bx - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); R(bx + Wd - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); }
+        R(bx, by, Wd, L, Wd / 6, kPillBorder);                                                               // body
+        R(bx + Wd / 12, by + (int)(L * 0.62), Wd - Wd / 6, (int)(L * 0.35), Wd / 20, kPaneBg);               // bed
+        R(bx + Wd / 9, by + (int)(L * 0.30), Wd - 2 * Wd / 9, (int)(L * 0.07), Wd / 14, kPaneBg);            // windshield
+        R(bx + Wd / 9, by + (int)(L * 0.51), Wd - 2 * Wd / 9, (int)(L * 0.06), Wd / 14, kPaneBg);            // rear glass
+        R(bx - Wd / 9, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim); R(bx + Wd, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim);   // mirrors
+        const Color lamp = m.truck_night == 1 ? kText : kOff; const int hw = std::max(S(14), Wd / 4), hh = std::max(S(8), (int)(L * 0.02));
+        R(bx + Wd / 14, by + (int)(L * 0.012), hw, hh, hh / 2, lamp); R(bx + Wd - Wd / 14 - hw, by + (int)(L * 0.012), hw, hh, hh / 2, lamp);          // headlamps follow night mode
+        const Color rev = m.truck_gear == 102 ? kText : kOff;
+        R(bx + Wd / 14 + hw / 2, by + L - (int)(L * 0.012) - hh, hw / 2, hh, hh / 2, rev); R(bx + Wd - Wd / 14 - hw, by + L - (int)(L * 0.012) - hh, hw / 2, hh, hh / 2, rev);   // reverse lamps
+        const Color port = m.truck_port == 2 ? kAccent : m.truck_port == 1 ? kText : kOff;                   // charge port: front left fender (driver side)
+        R(bx - S(3), by + (int)(L * 0.21), S(10), (int)(L * 0.05), S(3), port);
+        if (m.truck_gear >= 0) { const char* g = m.truck_gear == 101 ? "P" : m.truck_gear == 102 ? "R" : m.truck_gear == 100 ? "D" : "N"; c.textCentered({bx, by + (int)(L * 0.38), Wd, (int)(L * 0.12)}, g, S(44), kText); }
+        if (m.truck_brake == 1) c.textCentered({box.x, box.y + S(6), box.w, S(36)}, "PARKING BRAKE", S(22), kWarm);
+    }
     // rows: label left, value+unit right, in two columns when the width allows
     const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
     const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);

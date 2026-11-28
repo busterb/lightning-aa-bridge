@@ -66,6 +66,10 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    bool truck_on = false;                // Energy page > Truck tab: the overhead drawing; states are -1 unknown, else as noted
+    int truck_gear = -1;                  // 100 drive, 101 park, 102 reverse, 0 neutral
+    int truck_brake = -1, truck_night = -1;   // 0 off, 1 on
+    int truck_port = -1;                  // charge port: 0 empty, 1 plugged, 2 charging
     std::vector<float> wh_bars;           // Energy tab graph: Wh per mile, one bar per half mile, oldest first (empty = no graph)
     double wh_avg = 0;                    // the graph's average line (Wh/mi), 0 = none
     // Energy page > Trips tab. List mode: trip_rows (this page of the list, newest first, the live trip/charge on top) + paging. Detail mode: trip_detail with the stats
