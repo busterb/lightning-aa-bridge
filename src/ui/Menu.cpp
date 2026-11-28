@@ -514,21 +514,20 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     // Energy tab graph: one bar per half mile (newest on the right) from a zero line, use above it and regen below it, the 15 mile average as a line, a scale on the
     // left and a legend; empty until the first half mile is driven (and absent without pack power: see trip/Consumption.h)
     if (!m.wh_bars.empty() && m.energy_tab == 0 && H_ - y > S(400)) {
-        const Rect box{mg, y, cw, S(210)};
+        bool anyNeg = false; for (float b : m.wh_bars) if (b < 0) anyNeg = true;
+        std::vector<std::pair<std::string, Color>> legend = {{"15 mi average", kWarm}}; if (anyNeg) legend.push_back({"regen", kAccent});   // right to left
+        const Rect box{mg, y, cw, S(190)};
         c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
-        c.text(box.x + S(20), box.y + S(26), "Wh per mile, one bar per 0.5 mi, last 30 mi", S(20), kDim);
-        {   // legend, right-aligned on the title line
-            int lx = box.x + box.w - S(20);
-            auto leg = [&](const std::string& t, Color col) { const int tw = c.textWidth(t, S(18)); c.text(lx - tw, box.y + S(26), t, S(18), kDim);
-                c.fillRoundRect({lx - tw - S(26), box.y + S(19), S(18), S(14)}, S(3), col); lx -= tw + S(26) + S(24); };
-            leg("15 mi average", kWarm);
-            for (float b : m.wh_bars) if (b < 0) { leg("regen", kAccent); break; }
+        {   // no title (the page says what it is); a one-line legend, bars are Wh per mile, one per half mile
+            int lx = box.x + box.w - S(20); const int ly = box.y + S(26);
+            for (const auto& l : legend) { const int tw = c.textWidth(l.first, S(18)); c.text(lx - tw, ly, l.first, S(18), kDim);
+                c.fillRoundRect({lx - tw - S(26), ly - S(7), S(18), S(14)}, S(3), l.second); lx -= tw + S(26) + S(24); }
         }
         float top = 200, neg = 0; for (float b : m.wh_bars) { top = std::max(top, b); neg = std::max(neg, -b); }
         top = std::ceil(top / 100) * 100;                                                                       // the scale steps in 100s so it does not jump every second
         neg = neg > 0 ? std::ceil(std::max(neg, 100.f) / 100) * 100 : 0;
         const int gut = S(64);                                                                                   // left gutter for the scale
-        const Rect g{box.x + S(20) + gut, box.y + S(48), box.w - S(40) - gut, box.h - S(66)};
+        const int gy = S(44); const Rect g{box.x + S(20) + gut, box.y + gy, box.w - S(40) - gut, box.h - gy - S(18)};
         const double span = top + neg; const int y0 = g.y + (int)(g.h * top / span);                             // the zero line
         auto lab = [&](const std::string& t, int ly) { c.text(g.x - S(10) - c.textWidth(t, S(18)), ly, t, S(18), kDim); };
         lab(std::to_string((int)top), g.y + S(8)); lab("0", y0); if (neg > 0) lab("-" + std::to_string((int)neg), g.y + g.h - S(8));
