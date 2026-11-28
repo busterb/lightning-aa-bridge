@@ -1,0 +1,32 @@
+# Traccar + Caddy for a small Debian VPS: the truck posts positions to https://$TRACCAR_HOST/ (Traccar's OsmAnd protocol, port 5055 behind TLS).
+# The web UI (8082) is bound to 127.0.0.1 only: reach it with `ssh -L 8082:127.0.0.1:8082 <vps>` and open http://127.0.0.1:8082.
+# Setup: see README.md. Needs a .env file next to this one with TRACCAR_HOST=traccar.example.com
+services:
+  traccar:
+    image: traccar/traccar:6.17.0
+    restart: unless-stopped
+    # the image's own entrypoint is `java -XX:+ExitOnOutOfMemoryError`; this caps the heap so a 1 GB VPS keeps room for Caddy and the OS
+    command: ["-Xmx384m", "-jar", "tracker-server.jar", "conf/traccar.xml"]
+    ports:
+      - "127.0.0.1:8082:8082"
+    expose:
+      - "5055"
+    volumes:
+      - ./traccar.xml:/opt/traccar/conf/traccar.xml:ro
+      - traccar-data:/opt/traccar/data
+      - traccar-logs:/opt/traccar/logs
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"      # Let's Encrypt HTTP challenge and the redirect to https
+      - "443:443"
+    environment:
+      TRACCAR_HOST: ${TRACCAR_HOST:?set TRACCAR_HOST in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  traccar-data:
+  traccar-logs:
+  caddy-data:
