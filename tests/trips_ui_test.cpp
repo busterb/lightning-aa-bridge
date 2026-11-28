@@ -99,6 +99,9 @@ int main(int argc, char** argv) {
         CHECK(m.trip_track.size() >= 100 && m.trip_track.size() <= 310);                                    // thinned to ~300 points for drawing
         if (shots) for (int W : {1920, 1280}) for (int light = 0; light < 2; ++light) { Model sm = m; sm.light = light; sm.build = "aa-bridge test"; const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-detail-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c); }
         if (shots) { Model sm = m; sm.build = "aa-bridge test"; Menu mn(700, 720); Canvas c(700, 720); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-detail-narrow.ppm", c); }   // the Sync 4 window: labels and values must not overlap
+        if (shots) { Model nl; nl.mode = Mode::Energy; nl.energy_shown = true; nl.camera_enabled = false; nl.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; nl.energy_tab = 2; nl.energy_big_a_label = "Last trip"; nl.energy_big_a = "2.2 mi"; nl.energy_big_b_label = "mi/kWh"; nl.energy_big_b = "3.0"; nl.build = "aa-bridge test";
+          nl.trip_rows = {{"Charge  Now", "+0.7 kWh   peak 10 kW   83 \xe2\x86\x92 83%", 1, 1}, {"Charge  Nov 28 11:37", "+1.0 kWh   peak 10 kW   82 \xe2\x86\x92 83%", 1, 0}, {"Trip  Nov 28 10:52", "2.2 mi   3.0 mi/kWh   84 \xe2\x86\x92 83%", 0, 0}}; nl.trip_pages = 1;
+          Menu mn(700, 720); Canvas c(700, 720); mn.render(c, nl, 5000); dump(std::string(shots) + "/trips-list-narrow.ppm", c); }   // the Sync 4 window: titles and summaries must not overlap
         tap(*ui, ID_TRIP_BACK);
     }
     {   // a flagged trip shows its notes; a charge shows its own stats; a live item is detailed too

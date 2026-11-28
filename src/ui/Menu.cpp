@@ -476,16 +476,25 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     y += th + (det ? S(14) : S(18));
     if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
         const int trh = S(56);
+        bool twoLine = false;                                                                      // one layout for the whole list: two lines for every row if any row will not fit on one
+        for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) if (c.textWidth(m.trip_rows[i].title, S(24)) + S(24) + c.textWidth(m.trip_rows[i].summary, S(18)) > cw - S(20)) twoLine = true;
         for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) {
             const auto& tr = m.trip_rows[i]; const int ry = y + (int)i * trh;
             c.fillRoundRect({mg, ry + trh - std::max(1, S(1)) - S(4), cw, std::max(1, S(1))}, 0, kPillBorder);
             const Color tc = tr.level == 1 ? kAccent : kText, sc = tr.level == 2 ? kWarm : tr.level == 1 ? kAccent : kText;
             c.fillRoundRect({mg, ry + S(10), S(6), trh - S(28)}, S(3), tr.kind == 1 ? kAccent : kDim);          // the bar's colour tells a charge from a trip
-            std::string title = tr.title; int tpx = S(24);
-            c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
-            const int sw = c.textWidth(tr.summary, S(26)); int spx = S(26);
-            const int room = cw - S(20) - c.textWidth(title, tpx) - S(40); while (spx > S(16) && c.textWidth(tr.summary, spx) > room) spx -= S(2);
-            c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc); (void)sw;
+            const std::string& title = tr.title; const int avail = cw - S(20), gap = S(24);
+            int tpx = S(24), spx = S(26);
+            while (spx > S(18) && c.textWidth(title, tpx) + gap + c.textWidth(tr.summary, spx) > avail) spx -= S(2);
+            if (!twoLine) {                                                                       // fits side by side: title left, summary right
+                c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
+                c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc);
+            } else {                                                                              // a narrow window: the summary goes on a second line under the title
+                tpx = S(22); spx = S(19);
+                while (spx > S(14) && c.textWidth(tr.summary, spx) > avail) spx -= S(1);
+                c.text(mg + S(20), ry + S(17), title, tpx, tc);
+                c.text(mg + S(20), ry + S(40), tr.summary, spx, sc);
+            }
         }
         if (m.trip_rows.empty()) c.text(mg, y + S(30), "No trips or charges recorded yet", S(26), kDim);
         if (m.trip_pages > 1) { const std::string pg = "Page " + std::to_string(m.trip_page + 1) + " / " + std::to_string(m.trip_pages); c.text(mg, H_ - S(120) + S(26), pg, S(22), kDim); }

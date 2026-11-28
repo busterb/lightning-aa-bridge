@@ -1,0 +1,41 @@
+// Canvas::fillRoundRect fast path against the original per-pixel algorithm: random rectangles, radii (incl. 0 and bigger than the box), opaque and translucent colours, over a
+// random background, clipped at the canvas edges. Built by CMake as gfx-fill-test.
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include "../src/ui/Gfx.h"
+using namespace ui;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+static double sd(double px, double py, const Rect& r, double rad) {   // copy of the original
+    double cx = r.x + r.w / 2.0, cy = r.y + r.h / 2.0, qx = std::fabs(px - cx) - (r.w / 2.0 - rad), qy = std::fabs(py - cy) - (r.h / 2.0 - rad);
+    double ox = std::max(qx, 0.0), oy = std::max(qy, 0.0);
+    return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0) - rad;
+}
+static void ref(Canvas& cv, const Rect& r, double rad, Color c) {       // the original fillRoundRect, through the public blendPixel
+    rad = std::min(rad, std::min(r.w, r.h) / 2.0);
+    for (int y = std::max(0, r.y - 1); y < std::min(cv.h(), r.y + r.h + 1); ++y)
+        for (int x = std::max(0, r.x - 1); x < std::min(cv.w(), r.x + r.w + 1); ++x) cv.blendPixel(x, y, c, 0.5 - sd(x + 0.5, y + 0.5, r, rad));
+}
+int main() {
+    std::mt19937 g(12345);
+    auto R = [&](int a, int b) { return (int)(g() % (unsigned)(b - a + 1)) + a; };
+    long diffs = 0; int cases = 0;
+    for (int i = 0; i < 400; ++i) {
+        const int W = R(20, 120), H = R(20, 120);
+        Canvas a(W, H), b(W, H);
+        for (size_t k = 0; k < (size_t)W * H * 4; ++k) { uint8_t v = (uint8_t)g(); a.data()[k] = v; b.data()[k] = v; }
+        for (int n = 0; n < 4; ++n) {
+            Rect r{R(-20, W), R(-20, H), R(0, W + 20), R(0, H + 20)};
+            const double rad = (g() % 4 == 0) ? 0.0 : (double)R(0, 60) / (g() % 3 == 0 ? 2.0 : 1.0);
+            Color c{(uint8_t)g(), (uint8_t)g(), (uint8_t)g(), (g() % 2) ? (uint8_t)255 : (uint8_t)R(1, 254)};
+            a.fillRoundRect(r, rad, c); ref(b, r, rad, c); ++cases;
+        }
+        for (size_t k = 0; k < (size_t)W * H * 4; ++k) if (a.data()[k] != b.data()[k]) ++diffs;
+    }
+    std::printf("%d fills compared, %ld differing bytes\n", cases, diffs);
+    CHECK(diffs == 0);
+    std::printf(fails ? "GFX FILL TEST FAILED (%d)\n" : "GFX FILL TEST PASSED (ALL PASSED)\n", fails);
+    return fails ? 1 : 0;
+}

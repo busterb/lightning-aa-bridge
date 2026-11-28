@@ -700,11 +700,15 @@ void UiController::renderCalibLocked() {
 
 void UiController::renderOverlayLocked() {
     if (cfg_.calib) { renderCalibLocked(); return; }
-    struct Slow { UiController* u; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~Slow() {
+    struct Slow { UiController* u; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); double model_ms = 0, render_ms = 0; ~Slow() {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); const int64_t now = nowMs();
-        if (ms > 25 && now - u->slow_log_ms_ > 500) { u->slow_log_ms_ = now; std::cout << "[Ui] SLOW overlay refresh: " << (int)ms << " ms (render + convert, on the calling thread)" << std::endl; } } } slow{this};
+        if (ms > 25 && now - u->slow_log_ms_ > 500) { u->slow_log_ms_ = now; std::cout << "[Ui] SLOW overlay refresh: " << (int)ms << " ms (model " << (int)model_ms << ", draw " << (int)render_ms << ", hand-over " << (int)(ms - model_ms - render_ms) << "; on the calling thread)" << std::endl; } } } slow{this};
+    auto lap = [] { return std::chrono::steady_clock::now(); };
+    const auto l0 = lap();
     const Model m = modelLocked();
+    const auto l1 = lap(); slow.model_ms = std::chrono::duration<double, std::milli>(l1 - l0).count();
     menu_.render(canvas_, m, nowMs());
+    slow.render_ms = std::chrono::duration<double, std::milli>(lap() - l1).count();
     router_.setButtons(menu_.buttons());
     if (!menu_.needsPanel(m)) {                              // live Android Auto, pill collapsed/open: only the right-edge strip has content
         const Rect hr = handleRect(canvas_.w(), canvas_.h());

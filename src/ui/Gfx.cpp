@@ -38,13 +38,34 @@ static double sdRoundRect(double px, double py, const Rect& r, double rad) {
     return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0) - rad;
 }
 
+// Only the pixels near the outline need the signed distance (anti-aliasing); the interior is plain colour. The interior of a row is found analytically (a pixel with
+// d <= -0.75 has full coverage, so it is exactly what the per-pixel path would have written), the rest of the row goes through the per-pixel path unchanged. A page-sized
+// fill used to cost ~60 ms on the Pi 4 (a square root and three rounds for every pixel).
 void Canvas::fillRoundRect(const Rect& r, double rad, Color c) {
     rad = std::min(rad, std::min(r.w, r.h) / 2.0);
-    for (int y = std::max(0, r.y - 1); y < std::min(h_, r.y + r.h + 1); ++y)
-        for (int x = std::max(0, r.x - 1); x < std::min(w_, r.x + r.w + 1); ++x) {
-            double d = sdRoundRect(x + 0.5, y + 0.5, r, rad);
-            blendPixel(x, y, c, 0.5 - d);
+    const int ya = std::max(0, r.y - 1), yb = std::min(h_, r.y + r.h + 1), xa = std::max(0, r.x - 1), xb = std::min(w_, r.x + r.w + 1);
+    auto edge = [&](int y, int x0, int x1) { for (int x = x0; x < x1; ++x) blendPixel(x, y, c, 0.5 - sdRoundRect(x + 0.5, y + 0.5, r, rad)); };
+    const double s = rad - 0.75;                                            // inside the corner circle this far from its edge: full coverage
+    for (int y = ya; y < yb; ++y) {
+        const double cy = y + 0.5;
+        const double dy = cy < r.y + rad ? r.y + rad - cy : cy > r.y + r.h - rad ? cy - (r.y + r.h - rad) : 0.0;   // distance below / above the corner circles' centre line
+        double lo, hi;                                                      // interior x range (pixel centres in [lo, hi])
+        if (dy > 0) {
+            if (s <= 0 || s * s < dy * dy) { edge(y, xa, xb); continue; }   // a row that is all anti-aliased edge
+            const double k = std::sqrt(s * s - dy * dy);
+            lo = r.x + rad - k; hi = r.x + r.w - rad + k;
+        } else {
+            if (cy - r.y < 0.75 || r.y + r.h - cy < 0.75) { edge(y, xa, xb); continue; }   // the top / bottom edge rows
+            lo = r.x + 0.75; hi = r.x + r.w - 0.75;
         }
+        int x0 = std::max(xa, (int)std::ceil(lo - 0.5)), x1 = std::min(xb, (int)std::floor(hi - 0.5) + 1);   // pixel x has centre x + 0.5 in [lo, hi]
+        if (x1 <= x0) { edge(y, xa, xb); continue; }
+        edge(y, xa, x0);
+        uint8_t* row = &px_[((size_t)y * w_) * 4];
+        if (c.a == 255) for (int x = x0; x < x1; ++x) { uint8_t* q = row + (size_t)x * 4; q[0] = c.r; q[1] = c.g; q[2] = c.b; q[3] = 255; }   // opaque colour over anything = that colour
+        else for (int x = x0; x < x1; ++x) blendPixel(x, y, c, 1.0);
+        edge(y, x1, xb);
+    }
 }
 
 void Canvas::fillRoundCorners(const Rect& r, double rad, const uint8_t* art, const Rect& ar, Color fb) {
