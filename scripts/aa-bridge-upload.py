@@ -16,11 +16,13 @@ The URL must be https:// (plain http only for 127.0.0.1/localhost/::1, for testi
 bridge only while telemetry.conf has live_url=) to a Traccar server using its OsmAnd protocol (an HTTP POST of id, lat, lon, timestamp, speed in knots, bearing, altitude, batt = the truck's battery %,
 plus kwh as an attribute). Same gates as above (allowlisted SSID, https, pause=1, include_track=0), except that it also runs during a phone session: that is the point of it.
 telemetry.conf: live_url= (the OsmAnd endpoint, https) and live_id= (the Traccar device identifier: the only secret that protocol has, keep it long and random).
+The connection is kept open between positions (a new TLS handshake every 5 s costs mobile data) but never trusted: short timeouts, dropped after 30 s idle and whenever the
+SSID changes (a handoff kills it silently), and a request that fails on a REUSED connection is retried once on a fresh one.
 A row is deleted once the server answered 2xx; any other answer keeps it and stops (retry in 10 s). The Pi has no clock battery: a row's wall time is the one the bridge stored,
 or (same boot, clock now set) derived from its monotonic time; a row from an earlier boot with no wall time cannot be dated and is dropped.
 Tests redirect paths and nmcli: AA_TELEMETRY_CONF AA_MAIN_CONF AA_DB AA_STATUS_FILE AA_LOG AA_NMCLI (and AA_BOOT_ID AA_NOW AA_MONO for the live mode).
 """
-import json, os, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, os, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 CONF = os.environ.get("AA_TELEMETRY_CONF", "/etc/aa-bridge/telemetry.conf")
 MAIN_CONF = os.environ.get("AA_MAIN_CONF", "/etc/aa-bridge/aa-bridge.conf")
@@ -153,6 +155,55 @@ def once(msg):
         log(msg)
 
 
+class Link:
+    """One kept-open connection to the live endpoint. Aggressive on purpose: a phone hotspot hands the Pi over between towers and the old socket then dies without a FIN."""
+    TIMEOUT_S, IDLE_S = 8, 30
+
+    def __init__(self):
+        self.conn, self.key, self.used, self.ssid = None, None, 0.0, None
+
+    def close(self):
+        if self.conn:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+        self.conn = None
+
+    def post(self, url, cafile, body):
+        """POST and return the HTTP status (redirects are never followed). Raises OSError / HTTPException when there is no answer."""
+        u = urllib.parse.urlsplit(url)
+        key = (u.scheme, u.hostname, u.port, cafile)
+        if self.conn and (key != self.key or time.monotonic() - self.used > self.IDLE_S):
+            self.close()
+        path = (u.path or "/") + ("?" + u.query if u.query else "")
+        for _ in range(2):
+            fresh = self.conn is None
+            if fresh:
+                if u.scheme == "https":
+                    self.conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=self.TIMEOUT_S, context=ssl.create_default_context(cafile=cafile or None))
+                else:                                                   # plain http only for loopback tests (https_ok)
+                    self.conn = http.client.HTTPConnection(u.hostname, u.port, timeout=self.TIMEOUT_S)
+                self.key = key
+            try:
+                self.conn.request("POST", path, body, {"Content-Type": "application/x-www-form-urlencoded"})
+                resp = self.conn.getresponse()
+                resp.read()
+                self.used = time.monotonic()
+                if resp.will_close:
+                    self.close()
+                return resp.status
+            except (OSError, http.client.HTTPException):
+                self.close()
+                if fresh:
+                    raise
+                # a reused connection was dead (idle timeout, handoff): try again once on a new one; the worst case is a duplicate position, which Traccar tolerates
+        raise OSError("unreachable")
+
+
+link = Link()
+
+
 def live_pass():
     c = readconf(CONF)
     if not os.path.exists(CONF) or c.get("pause") == "1" or c.get("include_track") == "0":
@@ -172,12 +223,13 @@ def live_pass():
         return
     if ssid not in ssids:
         return once("live: connected to '%s', not in the allowlist: not sending" % ssid)
+    if ssid != link.ssid:                                           # a different network (or the first pass): whatever socket there was is dead or wrong
+        link.close(); link.ssid = ssid
     db = sqlite3.connect(dbfile, timeout=30)
     db.row_factory = sqlite3.Row
     rows = db.execute("SELECT * FROM points ORDER BY seq LIMIT 200").fetchall()
     if not rows:
         return
-    opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=c.get("cacert") or None)))
     boot, now_w, now_m = boot_id(), wall_clock(), float(os.environ.get("AA_MONO") or time.monotonic())
     done, dropped, stopped = [], 0, ""
     for r in rows:
@@ -192,13 +244,9 @@ def live_pass():
             if v is not None:
                 f[k] = fmt % v
         try:
-            req = urllib.request.Request(url, data=urllib.parse.urlencode(f).encode(), method="POST", headers={"Content-Type": "application/x-www-form-urlencoded"})
-            with opener.open(req, timeout=20) as resp:
-                code = resp.status
-        except urllib.error.HTTPError as e:
-            code = e.code
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            stopped = "no answer: %s" % getattr(e, "reason", e); break
+            code = link.post(url, c.get("cacert"), urllib.parse.urlencode(f).encode())
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            stopped = "no answer: %s" % e; break
         if not 200 <= code < 300:
             stopped = "HTTP %d" % code; break
         done.append(r["seq"])

@@ -241,9 +241,14 @@ class Live(Base):
         self.forms = []
         outer = self
 
+        self.conns, self.drop_after = [], 0
+
         class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"                     # keep-alive: the sender keeps one connection open
+
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                outer.conns.append(self.client_address[1])
                 outer.forms.append((self.headers.get("Content-Type"), dict(p.split("=", 1) for p in body.split("&"))))
                 code = Stub.answers.pop(0) if Stub.answers else 200
                 self.send_response(code)
@@ -251,6 +256,8 @@ class Live(Base):
                     self.send_header("Location", "http://127.0.0.1:1/elsewhere")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                if outer.drop_after and len(outer.forms) % outer.drop_after == 0:
+                    self.close_connection = True              # the server hangs up WITHOUT saying Connection: close (an idle timeout, a handoff)
 
             def log_message(self, *a):
                 pass
@@ -292,6 +299,18 @@ class Live(Base):
         self.assertEqual(f["id"], "truck-secret-id")
         self.assertEqual((f["timestamp"], f["speed"], f["batt"], f["kwh"], f["altitude"], f["bearing"]), ("1799999000", "40.0", "95.5", "89.43", "12.3", "90"))   # 74.08 km/h = 40 knots
         self.assertEqual(f["timestamp"], "1799999000"); self.assertEqual(self.forms[1][1]["timestamp"], "1799999005")        # oldest first
+
+    def test_one_connection_for_all_the_points(self):       # a TLS handshake per position would cost mobile data every 5 s
+        self.pt(4, wall=1799999000)
+        self.run_live()
+        self.assertEqual((self.left(), len(self.forms), len(set(self.conns))), (0, 4, 1))
+
+    def test_a_dead_kept_connection_is_retried_on_a_fresh_one(self):
+        self.pt(4, wall=1799999000)
+        self.drop_after = 2                                  # the server drops the connection after every 2nd request, silently
+        self.run_live()
+        self.assertEqual(self.left(), 0)                     # nothing is stranded by the stale socket
+        self.assertGreaterEqual(len(set(self.conns)), 2)
 
     def test_unknown_values_are_left_out(self):
         c = sqlite3.connect(self.db); c.execute("INSERT INTO points(boot_id,mono_ms,wall_s,lat,lon) VALUES('bootA',1,1799999000,37,-122)"); c.commit(); c.close()
