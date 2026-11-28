@@ -192,7 +192,7 @@ void UiController::fillEnergyLocked(Model& m) const {
     if (tab == 2) { fillTripsLocked(m); return; }
     if (tab == 1 && !s.plugged()) {                                        // Charging tab, nothing plugged in
         const bool plug_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);   // without OBD data nobody knows: do not claim "not plugged in"
-        m.energy_big_a_label = "Charging"; m.energy_big_a = plug_known ? "Not plugged in" : "No charge data";
+        m.energy_big_a_label = "Charging"; m.energy_big_a = plug_known ? "Not plugged in" : "No data";
         m.energy_big_b_label = "Battery"; m.energy_big_b = s.soc.fresh(now, 5000) ? f0(s.soc.v) + "%" : "\xe2\x80\x94";
         row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
         row("Pack temperature", s.t_pack, 40000, f0(degF(s.t_pack.v)), "\xc2\xb0" "F");

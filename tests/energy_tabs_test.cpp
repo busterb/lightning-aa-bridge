@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
         ui->setEnergy(snap(false)); wait(200); Model m = ui->modelSnapshot();
         CHECK(m.energy_tab == 1 && m.energy_big_a == "Not plugged in" && m.energy_big_b == "54%" && m.energy_dot_tab == -1);
         { obd::Snapshot u = snap(false); u.chg_state = obd::Field(); u.prox_status = obd::Field(); ui->setEnergy(u); wait(200); Model mu = ui->modelSnapshot();      // no charge data at all (no adapter): do not claim "not plugged in"
-          CHECK(mu.energy_big_a == "No charge data" && mu.energy_big_b == "54%" && mu.energy_link == "OBD: no charge data"); ui->setEnergy(snap(false)); wait(200); }
+          CHECK(mu.energy_big_a == "No data" && mu.energy_big_b == "54%" && mu.energy_link == "OBD: no charge data"); ui->setEnergy(snap(false)); wait(200); }
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720
