@@ -37,18 +37,16 @@ static In driving(double kph, double kw) { In i; i.speed = kph / 3.6; i.kw = kw;
 
 int main() {
     {   // Wh/mi history: 20 m/s (~44.7 mph) for 10 minutes at 80 kW = 12 km = 7.46 mi
-        trip::Consumption c; int64_t t = 1000; c.tick(t, 20, 80, NAN);
-        for (int i = 0; i < 600; ++i) { t += 1000; c.tick(t, 20, 80, NAN); }
+        trip::Consumption c; int64_t t = 1000; c.tick(t, 20, 80);
+        for (int i = 0; i < 600; ++i) { t += 1000; c.tick(t, 20, 80); }
         const auto v = c.view(); const double expect = 80000.0 / (20 * 3600 / 1609.344);        // Wh per mile = W / (mi per hour)
-        CHECK(v.bars.size() == 14 && near(v.inst, expect, 1) && near(v.avg5, expect, 1) && near(v.avg30, expect, 1));
-        for (int i = 0; i < 120; ++i) { t += 1000; c.tick(t, 0, 3, NAN); }                       // stopped with the heater on: not attributed
+        CHECK(v.have && v.bars.size() == 14 && near(v.inst, expect, 1) && near(v.avg5, expect, 1) && near(v.avg30, expect, 1));
+        for (int i = 0; i < 120; ++i) { t += 1000; c.tick(t, 0, 3); }                       // stopped with the heater on: not attributed
         CHECK(near(c.view().avg5, expect, 1) && std::isnan(c.view().inst));
-        trip::Consumption e; t = 1000; double kwh = 80; e.tick(t, 15, NAN, kwh);                 // no adapter: the battery energy drops 0.0123 kWh a second
-        for (int i = 0; i < 300; ++i) { t += 1000; kwh -= 0.0123; e.tick(t, 15, NAN, kwh); }
-        CHECK(near(e.view().avg15, 12.3 / (15 / 1609.344), 2));
-        e.tick(t + 1000, 15, NAN, kwh + 5);                                                       // a 5 kWh jump is a re-calibration, not driving
-        CHECK(near(e.view().avg15, 12.3 / (15 / 1609.344), 20));
-        trip::Consumption r; t = 1000; r.tick(t, 20, -30, NAN); for (int i = 0; i < 200; ++i) { t += 1000; r.tick(t, 20, -30, NAN); }
+        trip::Consumption e; t = 1000; e.tick(t, 15, NAN);                                      // no adapter: only the truck's energy sensor, which is never used
+        for (int i = 0; i < 300; ++i) { t += 1000; e.tick(t, 15, NAN); }
+        CHECK(!e.view().have && e.view().bars.empty() && std::isnan(e.view().inst) && std::isnan(e.view().avg15));
+        trip::Consumption r; t = 1000; r.tick(t, 20, -30); for (int i = 0; i < 200; ++i) { t += 1000; r.tick(t, 20, -30); }
         CHECK(r.view().inst < 0 && !r.view().bars.empty() && r.view().bars.back() < 0);          // regen shows as negative
     }
     {   // ---- a simple drive: distance, energy, efficiency, parked end

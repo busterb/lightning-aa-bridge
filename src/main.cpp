@@ -241,7 +241,7 @@ int main(int argc, char* argv[]) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
                 const obd::Snapshot ms = vehicle::withVehicle(snap, have_v ? &vs : nullptr); const int64_t n = ms.now_ms; const double nan = std::nan("");
                 const double spd = ms.speed_mps.fresh(n, 5000) ? ms.speed_mps.v : (have_v && vs.speed_mps.fresh(n, 5000)) ? vs.speed_mps.v : 0;
-                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan, ms.energy_kwh.fresh(n, 20000) ? ms.energy_kwh.v : nan);
+                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan);
                 uictl->setConsumption(cons.view());
                 if (tstore && have_v && n >= next_point_ms && vs.lat.fresh(n, 10000) && vs.lon.fresh(n, 10000)) {      // a position every 5 s for the live sender (stored only if live_url is configured)
                     next_point_ms = n + 5000;

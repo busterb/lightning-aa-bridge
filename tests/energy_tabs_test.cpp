@@ -80,6 +80,8 @@ int main(int argc, char** argv) {
     ui->start();
     ui->command("mode energy"); wait(300);
     CHECK(ui->mode() == Mode::Energy && ui->energyTab() == 0);
+    { ui->setEnergy(snap(false)); wait(200); const Model e0 = ui->modelSnapshot();     // OBD data but no pack-power history yet: the Wh/mi tile says so (it never uses the truck\'s energy sensor)
+      CHECK(e0.energy_big_b_label.find("Wh/mi") == 0 && e0.energy_big_b == "No data" && e0.wh_bars.empty()); }
     CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w == 0);   // four tabs even before any OBD data
     {   // Vehicle tab: values, units, stale handling, undecoded types
         vehicle::Snapshot v; v.now_ms = steadyMs();

@@ -232,7 +232,7 @@ void UiController::fillEnergyLocked(Model& m) const {
     m.energy_big_a_label = "Power";
     m.energy_big_a = s.pack_kw.fresh(now, 3000) ? (s.pack_kw.v <= -0.5 ? "+" + f1(-s.pack_kw.v) + " kW" : f1(s.pack_kw.v) + " kW") : "\xe2\x80\x94";   // "+" = regen into the pack
     m.energy_big_b_label = "Wh/mi (30 s)";
-    m.energy_big_b = !cons_.have || std::isnan(cons_.inst) ? "0" : cons_.inst < 0 ? "regen" : f0(cons_.inst);                   // 0 while stopped
+    m.energy_big_b = !cons_.have ? "No data" : std::isnan(cons_.inst) ? "0" : cons_.inst < 0 ? "regen" : f0(cons_.inst);                   // 0 while stopped
     if (!pane) { m.wh_bars = cons_.bars; m.wh_avg = std::isnan(cons_.avg15) ? 0 : cons_.avg15; }
     auto avgRow = [&](const char* label, double a) { Model::EnergyRow r; r.label = label; r.unit = "Wh/mi"; r.value = std::isnan(a) ? "" : f0(a); r.level = std::isnan(a) ? -1 : 0; m.energy_rows.push_back(r); };
     avgRow("Average, last 5 mi", cons_.avg5); avgRow("Average, last 15 mi", cons_.avg15); avgRow("Average, last 30 mi", cons_.avg30);
