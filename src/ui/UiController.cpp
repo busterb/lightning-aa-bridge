@@ -170,7 +170,17 @@ void UiController::evalSensorsLocked() {
         sensor_sink_(drv, night);
     }
 }
-void UiController::setEnergy(const obd::Snapshot& s) { std::lock_guard<std::mutex> l(m_); obd_ = s; obd_have_ = true; }
+void UiController::setEnergy(const obd::Snapshot& s) {
+    std::lock_guard<std::mutex> l(m_);
+    if (rate_ms_ == 0 || s.replies < rate_replies_) { rate_ms_ = s.now_ms; rate_replies_ = s.replies; }       // first snapshot, or the adapter restarted
+    else if (s.now_ms - rate_ms_ >= 2000) { obd_rate_ = (s.replies - rate_replies_) * 1000.0 / (double)(s.now_ms - rate_ms_); rate_ms_ = s.now_ms; rate_replies_ = s.replies; }
+    obd_ = s; obd_have_ = true;
+}
+std::string UiController::obdLinkLocked(const obd::Snapshot& s) const {
+    char b[64]; snprintf(b, sizeof b, "OBD: %.0f replies/s", obd_rate_);
+    return !obd_have_ ? "OBD: starting" : !s.port_present ? "OBD adapter: not found" : !s.adapter_ok ? "OBD adapter: " + s.port + " (no answer)"
+        : !s.vehicle_awake ? "OBD: vehicle not answering" : std::string(b) + (s.errors ? ", " + std::to_string(s.errors) + " errors" : "");
+}
 // Rows in priority order: what a smaller window would keep is at the top.
 void UiController::fillEnergyLocked(Model& m) const {
     const obd::Snapshot s = vehicle::withVehicle(obd_, veh_have_ ? &veh_ : nullptr); const int64_t now = s.now_ms;     // OBD values, gaps filled from the truck's own sensor data
@@ -197,7 +207,7 @@ void UiController::fillEnergyLocked(Model& m) const {
         row("Pack temperature", s.t_pack, 40000, f0(degF(s.t_pack.v)), "\xc2\xb0" "F");
         row("12 V battery", s.lv_v, 5000, f2(s.lv_v.v), "V", s.lv_v.fresh(now, 5000) && s.lv_v.v < 12.0 ? 2 : 0);
         row("Battery health", s.soh, 7200000, f1(s.soh.v), "%", s.soh.fresh(now, 7200000) && s.soh.v < 90 ? 2 : 0);
-        m.energy_link = plug_known ? "OBD: not plugged in" : "OBD: no charge data";
+        m.energy_link = obdLinkLocked(s);                                  // the tile already says "Not plugged in" / "No data"
         return;
     }
     if (tab == 1) {                                                        // plugged in: the charging screen (mi/kWh is meaningless parked)
@@ -225,7 +235,7 @@ void UiController::fillEnergyLocked(Model& m) const {
         row("12 V battery", s.lv_v, 5000, f2(s.lv_v.v) + " V  " + (s.lv_a.v > 0 ? "+" : "") + f0(s.lv_a.v) + " A", "", s.lv_v.fresh(now, 5000) && s.lv_v.v < 12.0 ? 2 : 0);
         row("Battery health", s.soh, 7200000, f1(s.soh.v), "%", s.soh.fresh(now, 7200000) && s.soh.v < 90 ? 2 : 0);
         row("Outside / cabin", s.t_ext, 120000, f0(degF(s.t_ext.v)) + " / " + f0(degF(s.t_int.v)), "\xc2\xb0" "F");
-        m.energy_link = "OBD: charging view, " + std::to_string(s.replies) + " replies";
+        m.energy_link = obdLinkLocked(s);
         return;
     }
     // big tiles
@@ -262,8 +272,7 @@ void UiController::fillEnergyLocked(Model& m) const {
     row("Outside / cabin", s.t_ext, 120000, f0(degF(s.t_ext.v)) + " / " + f0(degF(s.t_int.v)), "\xc2\xb0" "F");
     row("Odometer", s.odo_km, 40000, f0(s.odo_km.v * 0.621371), "mi");
     row("Speed source", s.speed_mps, 3000, s.speed_from_obd ? std::string("OBD") : "vehicle link", "");
-    m.energy_link = !obd_have_ ? "OBD: starting" : !s.port_present ? "OBD adapter: not found" : !s.adapter_ok ? "OBD adapter: " + s.port + " (no answer)"
-        : !s.vehicle_awake ? "OBD: vehicle not answering" : "OBD: " + std::to_string(s.replies) + " replies, " + std::to_string(s.errors) + " errors";
+    m.energy_link = obdLinkLocked(s);
 }
 void UiController::pushToast(const std::string& text, int level, int icon) {
     std::lock_guard<std::mutex> l(m_);
@@ -334,18 +343,18 @@ void UiController::fillTripsLocked(Model& m) const {
             if (r.kind == trip::Record::TRIP) {
                 m.energy_big_a = fmtd("%.1f", r.dist_km * 0.621371) + " mi"; m.energy_big_b_label = "Efficiency"; m.energy_big_b = r.mi_per_kwh() > 0 ? fmtd("%.1f", r.mi_per_kwh()) + " mi/kWh" : std::string(dash);
                 row("Duration", durText(r.duration_s()));
-                row("Average / top speed", (r.duration_s() > 0 ? fmtd("%.0f", r.dist_km * 0.621371 / (r.duration_s() / 3600.0)) : std::string("-")) + " / " + fmtd("%.0f", r.max_kph * 0.621371), "mph");
-                row("Energy used / regen", fmtd("%.2f", r.kwh_out) + " / " + fmtd("%.2f", r.kwh_regen), "kWh");
+                row("Avg / top speed", (r.duration_s() > 0 ? fmtd("%.0f", r.dist_km * 0.621371 / (r.duration_s() / 3600.0)) : std::string("-")) + " / " + fmtd("%.0f", r.max_kph * 0.621371), "mph");
+                row("Used / regen", fmtd("%.2f", r.kwh_out) + " / " + fmtd("%.2f", r.kwh_regen), "kWh");
                 row("Battery", fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end), "%");
-                if (r.kwh_rem_start >= 0) row("Energy remaining", fmtd("%.1f", r.kwh_rem_start) + " \xe2\x86\x92 " + fmtd("%.1f", r.kwh_rem_end), "kWh");
+                if (r.kwh_rem_start >= 0) row("Remaining", fmtd("%.1f", r.kwh_rem_start) + " \xe2\x86\x92 " + fmtd("%.1f", r.kwh_rem_end), "kWh");
                 if (r.t_ext_start_c > -900) row("Outside", fmtd("%.0f", r.t_ext_start_c * 9 / 5 + 32) + " \xe2\x86\x92 " + fmtd("%.0f", r.t_ext_end_c * 9 / 5 + 32), "\xc2\xb0" "F");
                 if (r.t_pack_max_c > -900) row("Pack max", fmtd("%.0f", r.t_pack_max_c * 9 / 5 + 32), "\xc2\xb0" "F");
             } else {
                 m.energy_big_a = "+" + fmtd("%.1f", r.kwh_pack) + " kWh"; m.energy_big_b_label = "Battery"; m.energy_big_b = fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end) + "%";
                 row("Duration", durText(r.charge_s));
-                row("Average / peak power", fmtd("%.1f", r.avg_kw) + " / " + fmtd("%.1f", r.peak_kw), "kW");
+                row("Avg / peak power", fmtd("%.1f", r.avg_kw) + " / " + fmtd("%.1f", r.peak_kw), "kW");
                 if (r.soc_target > 0) row("Target", fmtd("%.0f", r.soc_target), "%");
-                row("Energy by pack counter", fmtd("%.1f", r.kwh_by_soc), "kWh");
+                row("By pack counter", fmtd("%.1f", r.kwh_by_soc), "kWh");
                 if (r.evse_v_avg > 0) row("Charger", fmtd("%.0f", r.evse_v_avg) + " V, up to " + fmtd("%.0f", r.evse_a_max) + " A");
                 if (r.t_pack_start_c > -900) row("Pack temp", fmtd("%.0f", r.t_pack_start_c * 9 / 5 + 32) + " \xe2\x86\x92 " + fmtd("%.0f", r.t_pack_end_c * 9 / 5 + 32), "\xc2\xb0" "F");
                 if (r.precond_s > 30) row("Preconditioning", durText(r.precond_s));

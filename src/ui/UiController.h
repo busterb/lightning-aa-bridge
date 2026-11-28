@@ -191,7 +191,9 @@ private:
     std::function<void(bool)> precond_sink_;
     int precond_ = 0;                                   // transient
     vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
-    obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
+    obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;
+    double obd_rate_ = 0; uint32_t rate_replies_ = 0; int64_t rate_ms_ = 0;   // adapter replies per second (the status line shows the rate, a running total only grows)
+    std::string obdLinkLocked(const obd::Snapshot& s) const;                  // the adapter's status line, same on every Energy tab   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
     void fillVehicleLocked(Model& m, const obd::Snapshot& s) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record

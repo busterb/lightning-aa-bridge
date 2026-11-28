@@ -530,7 +530,9 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         const int gy = S(44); const Rect g{box.x + S(20) + gut, box.y + gy, box.w - S(40) - gut, box.h - gy - S(18)};
         const double span = top + neg; const int y0 = g.y + (int)(g.h * top / span);                             // the zero line
         auto lab = [&](const std::string& t, int ly) { c.text(g.x - S(10) - c.textWidth(t, S(18)), ly, t, S(18), kDim); };
-        lab(std::to_string((int)top), g.y + S(8)); lab("0", y0); if (neg > 0) lab("-" + std::to_string((int)neg), g.y + g.h - S(8));
+        const int top_ly = g.y + S(8), bot_ly = g.y + g.h - S(8);
+        if (y0 - top_ly >= S(24)) lab(std::to_string((int)top), top_ly);                                          // a label that would sit on the zero label is left out
+        lab("0", y0); if (neg > 0 && bot_ly - y0 >= S(24)) lab("-" + std::to_string((int)neg), bot_ly);
         const int n = (int)60, slot = g.w / n, bw = std::max(2, slot - std::max(1, S(2)));
         const int x0 = g.x + g.w - (int)m.wh_bars.size() * slot;
         for (size_t i = 0; i < m.wh_bars.size(); ++i) {
@@ -540,7 +542,10 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         }
         c.fillRoundRect({g.x, y0, g.w, std::max(1, S(1))}, 0, kDim);
         if (m.wh_avg > 0) { const int ly = y0 - (int)(std::min<double>(m.wh_avg, top) / span * g.h); c.fillRoundRect({g.x, ly, g.w, std::max(2, S(3))}, 0, kWarm);
-            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), kWarm); }
+            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); const int tw = c.textWidth(t, S(20)), tx = g.x + g.w - tw;
+            const Rect lb{tx - S(8), ly - S(38), tw + S(16), S(28)};                                            // a box behind the number: it sits over the white bars
+            c.fillRoundRect(lb, S(8), kPaneBg); c.strokeRoundRect(lb, S(8), std::max(1, S(2)), kWarm);
+            c.text(tx, ly - S(24), t, S(20), kWarm); }
         y += box.h + S(14);
     }
     if (m.truck_on) {                                                    // overhead truck, nose up, in a small box at the upper right; the rows keep the wide column on the left (one font size)
@@ -574,12 +579,14 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         if (rowy + rh > H_ - (m.trip_detail ? S(130) : S(56))) break;    // what does not fit is simply not shown (a detail keeps room for its Back button)
         const int x = mg + col * (colw + S(24));
         c.fillRoundRect({x, rowy + rh - std::max(1, S(1)), colw, std::max(1, S(1))}, 0, kPillBorder);
-        c.text(x, rowy + rh / 2, r.label, lpx, kDim);
         const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : r.level == 3 ? kDim : kText;     // 3 = raw / undecoded value
         const std::string v = r.level < 0 ? std::string("\xe2\x80\x94") : r.value;        // em dash for stale
         const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6);
-        int vpx = vpx0; const int lw = c.textWidth(r.label, lpx);
-        while (vpx > S(15) && lw + S(24) + uw + c.textWidth(v, vpx) > colw) vpx -= S(2);           // a long value shrinks until it fits beside its label instead of running over it
+        int vpx = vpx0, lp = lpx;
+        auto fits = [&] { return c.textWidth(r.label, lp) + S(24) + uw + c.textWidth(v, vpx) <= colw; };
+        while (!fits() && vpx > S(15)) vpx -= S(2);                                              // a long value shrinks until it fits beside its label instead of running over it...
+        while (!fits() && lp > S(14)) lp -= S(2);                                                // ...and then the label does, so the two never overlap in a narrow column
+        c.text(x, rowy + rh / 2, r.label, lp, kDim);
         const int vw = c.textWidth(v, vpx);
         c.text(x + colw - uw - vw, rowy + rh / 2, v, vpx, vc);
         if (uw) c.text(x + colw - uw + S(6), rowy + rh / 2 + S(3), r.unit, S(18), kDim);

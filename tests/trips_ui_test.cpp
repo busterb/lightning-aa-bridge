@@ -92,12 +92,13 @@ int main(int argc, char** argv) {
         tap(*ui, ID_TRIP_ROW0 + 2);                                                                         // recent[0] = trip 12 (it has the track)
         m = ui->modelSnapshot(); CHECK(m.trip_detail && m.energy_big_b_label == "Efficiency" && m.energy_big_a == "14.9 mi");
         CHECK(row(m, "Duration") && row(m, "Duration")->value == "26 min");
-        CHECK(row(m, "Energy used / regen") && row(m, "Energy used / regen")->value == "5.80 / 0.90" && row(m, "Average / top speed") && row(m, "Average / top speed")->value == "34 / 65");
-        CHECK(row(m, "Battery") && row(m, "Battery")->value == "68 \xe2\x86\x92 62" && row(m, "Energy remaining") && row(m, "Pack max"));
+        CHECK(row(m, "Used / regen") && row(m, "Used / regen")->value == "5.80 / 0.90" && row(m, "Avg / top speed") && row(m, "Avg / top speed")->value == "34 / 65");
+        CHECK(row(m, "Battery") && row(m, "Battery")->value == "68 \xe2\x86\x92 62" && row(m, "Remaining") && row(m, "Pack max"));
         CHECK(row(m, "Outside") && row(m, "Outside")->value == "41 \xe2\x86\x92 46" && row(m, "Ended") && row(m, "Ended")->value == "parked  \xc2\xb7  data 97%" && row(m, "Notes") == nullptr);
         CHECK(m.energy_rows.size() <= 9);                                                                  // all of them fit beside the map
         CHECK(m.trip_track.size() >= 100 && m.trip_track.size() <= 310);                                    // thinned to ~300 points for drawing
         if (shots) for (int W : {1920, 1280}) for (int light = 0; light < 2; ++light) { Model sm = m; sm.light = light; sm.build = "aa-bridge test"; const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-detail-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c); }
+        if (shots) { Model sm = m; sm.build = "aa-bridge test"; Menu mn(700, 720); Canvas c(700, 720); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-detail-narrow.ppm", c); }   // the Sync 4 window: labels and values must not overlap
         tap(*ui, ID_TRIP_BACK);
     }
     {   // a flagged trip shows its notes; a charge shows its own stats; a live item is detailed too
@@ -108,7 +109,7 @@ int main(int argc, char** argv) {
         CHECK(m.trip_detail && row(m, "Notes") && row(m, "Notes")->level == 2 && row(m, "Notes")->value.find("energy sign unverified") != std::string::npos && row(m, "Ended")->level == 2);                  // coverage < 50% (the flagged fixture has gaps) is highlighted
         tap(*ui, ID_TRIP_BACK);
         tap(*ui, ID_TRIP_ROW0 + 1); m = ui->modelSnapshot();                                                // the live charge
-        CHECK(m.trip_detail && m.energy_big_a.find("+31.2 kWh") == 0 && row(m, "Average / peak power") && row(m, "Average / peak power")->value == "30.5 / 48.2" && row(m, "Energy by pack counter") && row(m, "Target") && row(m, "Charger") && row(m, "Charger")->value == "241 V, up to 48 A");
+        CHECK(m.trip_detail && m.energy_big_a.find("+31.2 kWh") == 0 && row(m, "Avg / peak power") && row(m, "Avg / peak power")->value == "30.5 / 48.2" && row(m, "By pack counter") && row(m, "Target") && row(m, "Charger") && row(m, "Charger")->value == "241 V, up to 48 A");
         CHECK(row(m, "Ended") && row(m, "Ended")->value.find("in progress") == 0 && m.trip_track.empty());
         if (shots) for (int light = 0; light < 2; ++light) { Model sm = m; sm.light = light; sm.build = "aa-bridge test"; Menu mn(1920, 1080); Canvas c(1920, 1080); mn.render(c, sm, 5000); dump(std::string(shots) + "/charge-detail-1920" + (light ? "-light" : "-dark") + ".ppm", c); }
         tap(*ui, ID_TRIP_BACK);

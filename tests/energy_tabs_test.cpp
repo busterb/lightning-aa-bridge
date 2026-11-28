@@ -48,6 +48,13 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 30; ++i) m.wh_bars.push_back(i % 9 == 0 ? -120.f : 380.f + (i * 37) % 260); m.wh_avg = 470;
         mn.render(c, m, 1000); dump(std::string(shots) + "/whmi-narrow.ppm", c);
     }
+    if (shots) {   // one big spike and a little regen: the zero line is near the bottom, the scale labels must not sit on each other (whmi-spike.ppm)
+        Menu mn(700, 720); Canvas c(700, 720);
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 0;
+        m.energy_big_a_label = "Power"; m.energy_big_a = "42.1 kW"; m.energy_big_b_label = "Wh/mi (30 s)"; m.energy_big_b = "512";
+        for (int i = 0; i < 12; ++i) m.wh_bars.push_back(i == 3 ? 1100.f : i == 8 ? -60.f : 420.f); m.wh_avg = 424;
+        mn.render(c, m, 1000); dump(std::string(shots) + "/whmi-spike.ppm", c);
+    }
     {   // ---- Wh/mi graph: renders on the Energy tab at both sizes (look at the screenshots with ENERGY_TABS_SHOTS=dir)
         for (int W : {1280, 1920}) {
             const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H);
@@ -130,7 +137,7 @@ int main(int argc, char** argv) {
         ui->setEnergy(snap(false)); wait(200); Model m = ui->modelSnapshot();
         CHECK(m.energy_tab == 1 && m.energy_big_a == "Not plugged in" && m.energy_big_b == "54%" && m.energy_dot_tab == -1);
         { obd::Snapshot u = snap(false); u.chg_state = obd::Field(); u.prox_status = obd::Field(); ui->setEnergy(u); wait(200); Model mu = ui->modelSnapshot();      // no charge data at all (no adapter): do not claim "not plugged in"
-          CHECK(mu.energy_big_a == "No data" && mu.energy_big_b == "54%" && mu.energy_link == "OBD: no charge data"); ui->setEnergy(snap(false)); wait(200); }
+          CHECK(mu.energy_big_a == "No data" && mu.energy_big_b == "54%" && mu.energy_link.find("OBD: ") == 0 && mu.energy_link.find("replies/s") != std::string::npos && mu.energy_link.find("plugged") == std::string::npos); ui->setEnergy(snap(false)); wait(200); }
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720
