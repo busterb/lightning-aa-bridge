@@ -38,28 +38,33 @@ static double sdRoundRect(double px, double py, const Rect& r, double rad) {
     return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0) - rad;
 }
 
-// Only the pixels near the outline need the signed distance (anti-aliasing); the interior is plain colour. The interior of a row is found analytically (a pixel with
-// d <= -0.75 has full coverage, so it is exactly what the per-pixel path would have written), the rest of the row goes through the per-pixel path unchanged. A page-sized
-// fill used to cost ~60 ms on the Pi 4 (a square root and three rounds for every pixel).
+// Where, on row y, a rounded rectangle surely lies at least `margin` px inside its outline (signed distance <= -margin): the pixel range [x0, x1) clipped to [xa, xb).
+// False when the row has no such pixels. Pure geometry, so a caller can skip those pixels (stroke: they have zero coverage) or write them without the distance maths
+// (fill: they have full coverage); the pixels left over still go through the per-pixel path, so the output is identical to evaluating every pixel.
+static bool interiorSpan(double rx, double ry, double rw, double rh, double rad, double margin, int y, int xa, int xb, int& x0, int& x1) {
+    const double cy = y + 0.5, s = rad - margin;
+    const double dy = cy < ry + rad ? ry + rad - cy : cy > ry + rh - rad ? cy - (ry + rh - rad) : 0.0;   // distance from the corner circles' centre line
+    double lo, hi;
+    if (dy > 0) {
+        if (s <= 0 || s * s < dy * dy) return false;                       // a row that is all edge
+        const double k = std::sqrt(s * s - dy * dy);
+        lo = rx + rad - k; hi = rx + rw - rad + k;
+    } else {
+        if (cy - ry < margin || ry + rh - cy < margin) return false;       // the top / bottom edge rows
+        lo = rx + margin; hi = rx + rw - margin;
+    }
+    x0 = std::max(xa, (int)std::ceil(lo - 0.5)); x1 = std::min(xb, (int)std::floor(hi - 0.5) + 1);   // pixel x has its centre at x + 0.5
+    return x1 > x0;
+}
+
+// A page-sized fill used to cost ~60 ms on the Pi 4 (a square root and three rounds for every pixel); now only the outline band does.
 void Canvas::fillRoundRect(const Rect& r, double rad, Color c) {
     rad = std::min(rad, std::min(r.w, r.h) / 2.0);
     const int ya = std::max(0, r.y - 1), yb = std::min(h_, r.y + r.h + 1), xa = std::max(0, r.x - 1), xb = std::min(w_, r.x + r.w + 1);
     auto edge = [&](int y, int x0, int x1) { for (int x = x0; x < x1; ++x) blendPixel(x, y, c, 0.5 - sdRoundRect(x + 0.5, y + 0.5, r, rad)); };
-    const double s = rad - 0.75;                                            // inside the corner circle this far from its edge: full coverage
     for (int y = ya; y < yb; ++y) {
-        const double cy = y + 0.5;
-        const double dy = cy < r.y + rad ? r.y + rad - cy : cy > r.y + r.h - rad ? cy - (r.y + r.h - rad) : 0.0;   // distance below / above the corner circles' centre line
-        double lo, hi;                                                      // interior x range (pixel centres in [lo, hi])
-        if (dy > 0) {
-            if (s <= 0 || s * s < dy * dy) { edge(y, xa, xb); continue; }   // a row that is all anti-aliased edge
-            const double k = std::sqrt(s * s - dy * dy);
-            lo = r.x + rad - k; hi = r.x + r.w - rad + k;
-        } else {
-            if (cy - r.y < 0.75 || r.y + r.h - cy < 0.75) { edge(y, xa, xb); continue; }   // the top / bottom edge rows
-            lo = r.x + 0.75; hi = r.x + r.w - 0.75;
-        }
-        int x0 = std::max(xa, (int)std::ceil(lo - 0.5)), x1 = std::min(xb, (int)std::floor(hi - 0.5) + 1);   // pixel x has centre x + 0.5 in [lo, hi]
-        if (x1 <= x0) { edge(y, xa, xb); continue; }
+        int x0, x1;
+        if (!interiorSpan(r.x, r.y, r.w, r.h, rad, 0.75, y, xa, xb, x0, x1)) { edge(y, xa, xb); continue; }
         edge(y, xa, x0);
         uint8_t* row = &px_[((size_t)y * w_) * 4];
         if (c.a == 255) for (int x = x0; x < x1; ++x) { uint8_t* q = row + (size_t)x * 4; q[0] = c.r; q[1] = c.g; q[2] = c.b; q[3] = 255; }   // opaque colour over anything = that colour
@@ -85,11 +90,15 @@ void Canvas::fillRoundCorners(const Rect& r, double rad, const uint8_t* art, con
 
 void Canvas::strokeRoundRect(const Rect& r, double rad, double t, Color c) {
     rad = std::min(rad, std::min(r.w, r.h) / 2.0);
-    for (int y = std::max(0, r.y - 2); y < std::min(h_, r.y + r.h + 2); ++y)
-        for (int x = std::max(0, r.x - 2); x < std::min(w_, r.x + r.w + 2); ++x) {
-            double d = std::fabs(sdRoundRect(x + 0.5, y + 0.5, r, rad) + t / 2.0) - t / 2.0;   // ring centred inside the edge
-            blendPixel(x, y, c, 0.5 - d);
-        }
+    const int ya = std::max(0, r.y - 2), yb = std::min(h_, r.y + r.h + 2), xa = std::max(0, r.x - 2), xb = std::min(w_, r.x + r.w + 2);
+    auto ring = [&](int y, int x0, int x1) {
+        for (int x = x0; x < x1; ++x) { double d = std::fabs(sdRoundRect(x + 0.5, y + 0.5, r, rad) + t / 2.0) - t / 2.0; blendPixel(x, y, c, 0.5 - d); }   // ring centred inside the edge
+    };
+    for (int y = ya; y < yb; ++y) {
+        int x0, x1;                                                           // deeper inside than the ring is wide (+ margin) the coverage is 0: nothing to draw
+        if (rad < t || !interiorSpan(r.x + t, r.y + t, r.w - 2 * t, r.h - 2 * t, rad - t, 0.75, y, xa, xb, x0, x1)) { ring(y, xa, xb); continue; }
+        ring(y, xa, x0); ring(y, x1, xb);
+    }
 }
 
 void Canvas::fillTriangle(double x0, double y0, double x1, double y1, double x2, double y2, Color c) {

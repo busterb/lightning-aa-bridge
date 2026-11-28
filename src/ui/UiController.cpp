@@ -698,7 +698,20 @@ void UiController::renderCalibLocked() {
     last_overlay_push_ = nowMs();
 }
 
+uint64_t UiController::liveSigLocked() const {
+    const Model m = modelLocked(); std::string k; auto add = [&](const std::string& v) { k += v; k += '\x1f'; };
+    add(m.energy_big_a_label); add(m.energy_big_a); add(m.energy_big_b_label); add(m.energy_big_b); add(m.energy_link);
+    for (const auto& r : m.energy_rows) { add(r.label); add(r.value); add(r.unit); add(std::to_string(r.level)); }
+    add(std::to_string(m.energy_tab) + "," + std::to_string(m.energy_dot_tab) + "," + std::to_string(m.truck_on) + "," + std::to_string(m.truck_gear) + "," + std::to_string(m.truck_brake) + "," + std::to_string(m.truck_night) + "," + std::to_string(m.truck_port) + "," + std::to_string((int)m.mode) + "," + std::to_string(m.light));
+    k.append((const char*)m.wh_bars.data(), m.wh_bars.size() * sizeof(float)); add(std::to_string(m.wh_avg));
+    for (const auto& r : m.trip_rows) { add(r.title); add(r.summary); add(std::to_string(r.kind * 10 + r.level)); }
+    add(std::to_string(m.trip_page) + "," + std::to_string(m.trip_pages) + "," + std::to_string(m.trip_detail) + "," + std::to_string(m.trip_track.size()));
+    add(std::to_string(m.toast_on) + m.toast_text + std::to_string(m.toast_level) + std::to_string(m.toast_icon));
+    return std::hash<std::string>()(k);
+}
+
 void UiController::renderOverlayLocked() {
+    ++overlay_renders_;
     if (cfg_.calib) { renderCalibLocked(); return; }
     struct Slow { UiController* u; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); double model_ms = 0, render_ms = 0; ~Slow() {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); const int64_t now = nowMs();
@@ -1237,7 +1250,10 @@ void UiController::loop() {
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;
         } else if (pipd_ != PipDrag::Dragging) pipd_dirty_ = false;
-        if ((mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split) && pipd_ != PipDrag::Dragging && !split_drag_)) && (obd_have_ || trip_view_.have) && now - energy_render_ms_ >= 1000) { energy_render_ms_ = now; changed = true; }   // live page: 1 Hz refresh
+        if ((mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split) && pipd_ != PipDrag::Dragging && !split_drag_)) && (obd_have_ || trip_view_.have) && now - energy_render_ms_ >= 1000) {   // live page: 1 Hz refresh, but only when something it shows has changed
+            energy_render_ms_ = now; const uint64_t sig = liveSigLocked();
+            if (sig != live_sig_ || pipd_ == PipDrag::Dragging) { live_sig_ = sig; changed = true; }
+        }
         if (changed && menu_.screen() == Screen::Hidden && !Menu::fullPage(mode_)) std::cout << "[Ui] pill sleep" << std::endl;
         if (changed) { renderOverlayLocked(); writeStatusLocked(); }
         else if (!comp_->uiBlender() && now - last_overlay_push_ > 1000) { repushOverlayLocked(); last_overlay_push_ = now; }                  // 1 Hz keepalive keeps the live compositor pad fed (no re-render)

@@ -18,6 +18,13 @@ static void ref(Canvas& cv, const Rect& r, double rad, Color c) {       // the o
     for (int y = std::max(0, r.y - 1); y < std::min(cv.h(), r.y + r.h + 1); ++y)
         for (int x = std::max(0, r.x - 1); x < std::min(cv.w(), r.x + r.w + 1); ++x) cv.blendPixel(x, y, c, 0.5 - sd(x + 0.5, y + 0.5, r, rad));
 }
+static void refStroke(Canvas& cv, const Rect& r, double rad, double t, Color c) {   // the original strokeRoundRect
+    rad = std::min(rad, std::min(r.w, r.h) / 2.0);
+    for (int y = std::max(0, r.y - 2); y < std::min(cv.h(), r.y + r.h + 2); ++y)
+        for (int x = std::max(0, r.x - 2); x < std::min(cv.w(), r.x + r.w + 2); ++x) {
+            double d = std::fabs(sd(x + 0.5, y + 0.5, r, rad) + t / 2.0) - t / 2.0; cv.blendPixel(x, y, c, 0.5 - d);
+        }
+}
 int main() {
     std::mt19937 g(12345);
     auto R = [&](int a, int b) { return (int)(g() % (unsigned)(b - a + 1)) + a; };
@@ -36,6 +43,21 @@ int main() {
     }
     std::printf("%d fills compared, %ld differing bytes\n", cases, diffs);
     CHECK(diffs == 0);
+    long sdiffs = 0; int scases = 0;
+    for (int i = 0; i < 400; ++i) {
+        const int W = R(20, 140), H = R(20, 140);
+        Canvas a(W, H), b(W, H);
+        for (size_t k = 0; k < (size_t)W * H * 4; ++k) { uint8_t v = (uint8_t)g(); a.data()[k] = v; b.data()[k] = v; }
+        for (int n = 0; n < 4; ++n) {
+            Rect r{R(-20, W), R(-20, H), R(0, W + 20), R(0, H + 20)};
+            const double rad = (g() % 4 == 0) ? 0.0 : (double)R(0, 60) / (g() % 3 == 0 ? 2.0 : 1.0), t = (double)R(1, 12) / (g() % 2 ? 1.0 : 3.0);
+            Color c{(uint8_t)g(), (uint8_t)g(), (uint8_t)g(), (g() % 2) ? (uint8_t)255 : (uint8_t)R(1, 254)};
+            a.strokeRoundRect(r, rad, t, c); refStroke(b, r, rad, t, c); ++scases;
+        }
+        for (size_t k = 0; k < (size_t)W * H * 4; ++k) if (a.data()[k] != b.data()[k]) ++sdiffs;
+    }
+    std::printf("%d strokes compared, %ld differing bytes\n", scases, sdiffs);
+    CHECK(sdiffs == 0);
     std::printf(fails ? "GFX FILL TEST FAILED (%d)\n" : "GFX FILL TEST PASSED (ALL PASSED)\n", fails);
     return fails ? 1 : 0;
 }

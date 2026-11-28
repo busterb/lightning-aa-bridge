@@ -103,6 +103,14 @@ int main(int argc, char** argv) {
     { ui->setEnergy(snap(false)); wait(200); const Model e0 = ui->modelSnapshot();     // OBD data but no pack-power history yet: the Wh/mi tile says so (it never uses the truck\'s energy sensor)
       CHECK(e0.energy_big_b_label.find("Wh/mi") == 0 && e0.energy_big_b == "No data" && e0.wh_bars.empty()); }
     CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w == 0);   // four tabs even before any OBD data
+    {   // the 1 Hz live refresh redraws only when what the page shows has changed (a drawing costs ~65 ms of the UI thread on the Pi)
+        for (int i = 0; i < 3; ++i) { ui->setEnergy(snap(false)); wait(700); }
+        const unsigned r0 = ui->overlayRenders();
+        for (int i = 0; i < 6; ++i) { ui->setEnergy(snap(false)); wait(700); }                  // fresh snapshots, identical values: ~4 s
+        CHECK(ui->overlayRenders() - r0 <= 1);
+        obd::Snapshot ch = snap(false); ch.soc.v = 61.5; ui->setEnergy(ch); const unsigned r1 = ui->overlayRenders(); wait(1800);   // a value changed: it is drawn
+        CHECK(ui->overlayRenders() > r1);
+    }
     {   // Vehicle tab: values, units, stale handling, undecoded types
         vehicle::Snapshot v; v.now_ms = steadyMs();
         auto set = [&](auto& f, auto x, int64_t age = 0) { f.set(x, v.now_ms - age); };

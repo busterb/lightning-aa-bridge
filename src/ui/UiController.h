@@ -126,7 +126,8 @@ public:
     Rect cameraRect() const { std::lock_guard<std::mutex> l(m_); return layout_.camera.rect; }
     Prefs prefs() const { std::lock_guard<std::mutex> l(m_); return prefs_; }
     int energyTab() const { std::lock_guard<std::mutex> l(m_); return energy_tab_; }       // selected tab of the full Energy page (tests, diagnostics)
-    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }   // what the overlay is drawn from (tests, screenshots)
+    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }
+    unsigned overlayRenders() const { std::lock_guard<std::mutex> l(m_); return overlay_renders_; }   // how many times the overlay was drawn (tests: a static page must not be redrawn every second)   // what the overlay is drawn from (tests, screenshots)
 
     // On-screen pairing of a Bluetooth OBD-II adapter (Settings > OBD adapter). The pairer does the BlueZ work; the handler receives the poller's port
     // ("bt:AA:BB:..." or "" for auto) now and whenever the choice changes. Both are optional (without a pairer the Settings row opens an empty page).
@@ -193,7 +194,9 @@ private:
     vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;
     double obd_rate_ = 0; uint32_t rate_replies_ = 0; int64_t rate_ms_ = 0;   // adapter replies per second (the status line shows the rate, a running total only grows)
-    std::string obdLinkLocked(const obd::Snapshot& s) const;                  // the adapter's status line, same on every Energy tab   // last vehicle-data snapshot (Energy page)
+    std::string obdLinkLocked(const obd::Snapshot& s) const;
+    uint64_t liveSigLocked() const;                                           // hash of everything the live Energy page draws: the 1 Hz refresh is skipped while it is unchanged
+    uint64_t live_sig_ = 0; unsigned overlay_renders_ = 0;                  // the adapter's status line, same on every Energy tab   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
     void fillVehicleLocked(Model& m, const obd::Snapshot& s) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
