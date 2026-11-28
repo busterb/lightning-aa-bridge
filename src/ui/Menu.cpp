@@ -1,6 +1,7 @@
 #include "Menu.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <tuple>
 #include "Placeholder.h"
 #include "IconData.h"
@@ -163,7 +164,7 @@ void Menu::buildRows(const Model& m, bool settings) {
     add(settings ? ID_CLOSE : ID_BACK, {card_.x + S(16), hy, hs, hs}, "", 0, false, true, ICON_CLOSE, ST_BUTTON);
     if (settings) add(ID_DEBUG, {card_.x + card_.w - S(16) - S(140), hy + S(4), S(140), hs - S(8)}, "Debug", S(24), false, true, ICON_NONE, ST_BUTTON);
     const Prefs& p = m.prefs;
-    const bool big = settings || screen_ == Screen::ObdPair;
+    const bool big = settings || screen_ == Screen::ObdPair || screen_ == Screen::Wifi;
     const int sh = big ? S(50) : S(44), spx = S(22), segGap = S(6), labelW = big ? S(330) : S(180);   // Debug: shorter labels and buttons so all five rows + the readout fit   // Debug labels are short: narrower column so the override rows fit beside them
     int y = card_.y + S(14) + hs + S(18);
     auto section = [&](const char* t) { sections_.push_back({{ix, y, iw, S(22)}, t}); y += big ? S(30) : S(27); };
@@ -209,6 +210,9 @@ void Menu::buildRows(const Model& m, bool settings) {
         if (m.energy_shown)
             row("OBD adapter", m.obd_fixed ? "Set by obd_port in the config file" : !m.obd_current.empty() ? "Bluetooth adapter " + m.obd_current : "Pair a Bluetooth OBD-II adapter (OBDLink LX and similar)",
                 {{ID_OBD_OPEN, m.obd_current.empty() ? "Pair" : "Change", false, !m.obd_fixed}});
+        if (m.wifi_available)
+            row("Wi-Fi", m.wifi_current.empty() ? "The Pi's own connection (for example the truck's hotspot). Not connected." : "The Pi's own connection (for example the truck's hotspot). Connected to " + m.wifi_current,
+                {{ID_WIFI_OPEN, m.wifi_current.empty() ? "Connect" : "Change", false, true}});
         {   // phone audio (music, navigation voice, calls) through the truck's speakers; a saved choice, applied at the next start
             const bool on = m.audio_pref >= 0 ? m.audio_pref == 1 : m.audio_active;
             std::vector<std::tuple<int, std::string, bool, bool>> segs = {{ID_AUDIO_ON, "On", on, true}, {ID_AUDIO_OFF, "Off", !on, true}};
@@ -217,6 +221,50 @@ void Menu::buildRows(const Model& m, bool settings) {
         }
         row("Appearance", "Auto follows the vehicle's day and night mode", {{ID_THEME_AUTO, "Auto", p.theme == 0, true}, {ID_THEME_DARK, "Dark", p.theme == 1, true}, {ID_THEME_LIGHT, "Light", p.theme == 2, true}});
         foot_left_ = m.status; foot_right_ = m.build;
+    } else if (screen_ == Screen::Wifi) {
+        const bool busy = m.wifi_connecting;
+        row("Wi-Fi network", m.wifi_current.empty() ? "Not connected. Tap Connect next to a network." : "Connected to " + m.wifi_current + ".",
+            {{ID_WIFI_SCAN, m.wifi_scanning ? "Scanning" : "Scan", m.wifi_scanning, !busy && !m.wifi_scanning}});
+        for (size_t i = 0; i < m.wifi_nets.size() && i < 5; ++i) {
+            const auto& n = m.wifi_nets[i];
+            std::string hint = std::string(n.secured ? "Secured" : "Open") + (n.saved ? "   Saved" : "") + "   Signal " + std::to_string(n.signal) + "%";
+            std::vector<std::tuple<int, std::string, bool, bool>> segs;
+            if (n.saved && !n.active) segs.push_back({ID_WIFI_FORGET0 + (int)i, "Forget", false, !busy});          // never offered for the connection in use: it could cut the Pi off
+            segs.push_back({ID_WIFI_NET0 + (int)i, n.active ? "Connected" : "Connect", n.active, !busy && !n.active});
+            row(n.ssid, hint, segs);
+        }
+        foot_left_ = m.wifi_msg; foot_right_ = m.build;
+    } else if (screen_ == Screen::WifiKey) {
+        // The password keyboard: three layers (lower, upper, symbols), every printable ASCII character is reachable.
+        const int gap = S(8), kh = S(66), kw = (iw - 9 * gap) / 10;
+        key_field_ = {ix, y, iw, S(64)}; y += S(64) + S(14);
+        static const char* L0[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        static const char* L1[] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+        static const char* L2[] = {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"};
+        const char** L = m.wifi_layer == 2 ? L2 : m.wifi_layer == 1 ? L1 : L0;
+        auto key = [&](int x, int ky, int w, const std::string& s) { add(ID_KEY0 + (unsigned char)s[0], {x, ky, w, kh}, s, S(30), false, true, ICON_NONE, ST_SEGMENT); };
+        for (int r = 0; r < 3; ++r) {
+            const int n = (int)std::strlen(L[r]), x0 = ix + (iw - (n * kw + (n - 1) * gap)) / 2;
+            for (int k = 0; k < n; ++k) key(x0 + k * (kw + gap), y, kw, std::string(1, L[r][k]));
+            y += kh + gap;
+        }
+        {   // row 4: Shift (not on the symbol layer), the letters, Backspace
+            const int wide = kw * 3 / 2, n = (int)std::strlen(L[3]), tw = (m.wifi_layer == 2 ? 0 : wide + gap) + n * kw + (n - 1) * gap + gap + wide;
+            int x = ix + (iw - tw) / 2;
+            if (m.wifi_layer != 2) { add(ID_KEY_SHIFT, {x, y, wide, kh}, "Shift", S(22), m.wifi_layer == 1, true, ICON_NONE, ST_SEGMENT); x += wide + gap; }
+            for (int k = 0; k < n; ++k) { key(x, y, kw, std::string(1, L[3][k])); x += kw + gap; }
+            add(ID_KEY_BKSP, {x, y, wide, kh}, "Delete", S(22), false, true, ICON_NONE, ST_SEGMENT);
+            y += kh + gap;
+        }
+        {   // row 5: ?123 / abc, Show, Space, Connect
+            const int wide = kw * 3 / 2, go = kw * 5 / 2, sp = iw - 2 * wide - go - 3 * gap;
+            int x = ix;
+            add(ID_KEY_SYM, {x, y, wide, kh}, m.wifi_layer == 2 ? "abc" : "?123", S(22), m.wifi_layer == 2, true, ICON_NONE, ST_SEGMENT); x += wide + gap;
+            add(ID_KEY_SHOW, {x, y, wide, kh}, m.wifi_show ? "Hide" : "Show", S(22), m.wifi_show, true, ICON_NONE, ST_SEGMENT); x += wide + gap;
+            add(ID_KEY0 + ' ', {x, y, sp, kh}, "space", S(22), false, true, ICON_NONE, ST_SEGMENT); x += sp + gap;
+            add(ID_KEY_GO, {x, y, go, kh}, "Connect", S(26), m.wifi_pw_ok, m.wifi_pw_ok, ICON_NONE, ST_SEGMENT);
+        }
+        foot_left_ = m.wifi_pw_ok ? "" : "A Wi-Fi password has at least 8 characters."; foot_right_ = m.build;
     } else if (screen_ == Screen::ObdPair) {
         const bool have = !m.obd_current.empty();
         row("OBD-II adapter", have ? "Using " + m.obd_current + ". Press the button on the adapter and scan to change it." : "None paired yet. Press the button on the adapter, then tap Scan.",
@@ -660,7 +708,12 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
     }
     if (rowsPage()) {
         c.fillRoundRect(card_, S(30), kPanel);
-        c.text(card_.x + S(90), card_.y + S(14) + S(28), screen_ == Screen::Settings ? "Settings" : screen_ == Screen::ObdPair ? "OBD adapter" : "Debug", S(36), kText);
+        c.text(card_.x + S(90), card_.y + S(14) + S(28), screen_ == Screen::Settings ? "Settings" : screen_ == Screen::ObdPair ? "OBD adapter" : screen_ == Screen::Wifi ? "Wi-Fi" : screen_ == Screen::WifiKey ? "Wi-Fi password" : "Debug", S(36), kText);
+        if (screen_ == Screen::WifiKey) {
+            c.fillRoundRect(key_field_, S(14), P_->readout);
+            const std::string t = m.wifi_pw_text.empty() ? "Password for " + m.wifi_target : m.wifi_pw_text;
+            c.text(key_field_.x + S(18), key_field_.y + key_field_.h / 2, t, S(28), m.wifi_pw_text.empty() ? kDim : kText);
+        }
         const int ix = card_.x + S(30), iw = card_.w - 2 * S(30);
         for (size_t i = 0; i < rows_.size(); ++i) {
             const RowSpec& r = rows_[i];
@@ -740,6 +793,8 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_CLOSE: screen_ = Screen::Hidden; break;
     case ID_BACK:
         if (screen_ == Screen::ObdPair) { screen_ = Screen::Settings; it.kind = Intent::CloseObdPair; break; }
+        if (screen_ == Screen::WifiKey) { screen_ = Screen::Wifi; it.kind = Intent::WifiKeyCancel; break; }
+        if (screen_ == Screen::Wifi) { screen_ = Screen::Settings; it.kind = Intent::CloseWifi; break; }
         screen_ = (screen_ == Screen::Debug) ? Screen::Settings : Screen::Hidden; break;
     case ID_TRIP_ROW0: case ID_TRIP_ROW0 + 1: case ID_TRIP_ROW0 + 2: case ID_TRIP_ROW0 + 3: case ID_TRIP_ROW0 + 4: case ID_TRIP_ROW5: it.kind = Intent::OpenTrip; it.i = id - ID_TRIP_ROW0; break;
     case ID_TRIP_PREV: it.kind = Intent::SetTripPage; it.i = std::max(0, m.trip_page - 1); break;
@@ -752,6 +807,15 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
     case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;
     case ID_OBD_DEV0: case ID_OBD_DEV0 + 1: case ID_OBD_DEV0 + 2: case ID_OBD_DEV0 + 3: case ID_OBD_DEV0 + 4: it.kind = Intent::ObdPick; it.i = id - ID_OBD_DEV0; break;
+    case ID_WIFI_OPEN: screen_ = Screen::Wifi; it.kind = Intent::OpenWifi; break;
+    case ID_WIFI_SCAN: it.kind = Intent::WifiScan; break;
+    case ID_WIFI_NET0: case ID_WIFI_NET0 + 1: case ID_WIFI_NET0 + 2: case ID_WIFI_NET0 + 3: case ID_WIFI_NET0 + 4: it.kind = Intent::WifiPick; it.i = id - ID_WIFI_NET0; break;
+    case ID_WIFI_FORGET0: case ID_WIFI_FORGET0 + 1: case ID_WIFI_FORGET0 + 2: case ID_WIFI_FORGET0 + 3: case ID_WIFI_FORGET0 + 4: it.kind = Intent::WifiForget; it.i = id - ID_WIFI_FORGET0; break;
+    case ID_KEY_BKSP: it.kind = Intent::WifiBksp; break;
+    case ID_KEY_SHIFT: it.kind = Intent::WifiShift; break;
+    case ID_KEY_SYM: it.kind = Intent::WifiSym; break;
+    case ID_KEY_SHOW: it.kind = Intent::WifiShow; break;
+    case ID_KEY_GO: it.kind = Intent::WifiGo; break;
     case ID_DEBUG: screen_ = Screen::Debug; it.kind = Intent::OpenDebug; break;
     case ID_MODE_AA: setMode(Mode::FullAA); break;
     case ID_MODE_CAM: setMode(Mode::FullCam); break;
@@ -814,7 +878,9 @@ Intent Menu::activate(int id, const Model& m) {
         it.roi.clamp();
         screen_ = zone_from_settings_ ? Screen::Settings : Screen::Hidden; zone_has_ = false;
         break; }
-    default: break;
+    default:
+        if (id >= ID_KEY0 + 32 && id <= ID_KEY0 + 126 && screen_ == Screen::WifiKey) { it.kind = Intent::WifiType; it.i = id - ID_KEY0; }
+        break;
     }
     return it;
 }

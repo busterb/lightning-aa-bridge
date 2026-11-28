@@ -12,6 +12,7 @@
 #include "headunit/HeadUnit.h"
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
+#include "headunit/NmWifi.h"
 #include "AudioPref.h"
 #include "trip/Consumption.h"
 #include "trip/EventDetector.h"
@@ -160,6 +161,7 @@ int main(int argc, char* argv[]) {
             const std::string tmp = path + ".tmp"; { std::ofstream f(tmp); f << x << " " << y << " " << w << " " << h << "\n"; } std::rename(tmp.c_str(), path.c_str()); });
     }
     device->setGeometryCallback([&uictl](int w, int h) { uictl->setTouchGeometry(w, h); });
+    uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)
         obd::Poller::Options oo; oo.port = config.obd_port; oo.baud = config.obd_baud; oo.log_raw = config.obd_log_raw;

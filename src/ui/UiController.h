@@ -30,6 +30,7 @@
 #include <thread>
 #include <vector>
 #include "ObdPairer.h"
+#include "WifiConnector.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -132,6 +133,10 @@ public:
     void setObdPairer(std::shared_ptr<ObdPairer> p) { std::lock_guard<std::mutex> l(m_); pairer_ = std::move(p); }
     void setObdAdapterHandler(std::function<void(const std::string&)> f) { std::lock_guard<std::mutex> l(m_); obd_cb_ = std::move(f); notifyObdAdapterLocked(); }
 
+    // On-screen Wi-Fi for the Pi's own uplink (Settings > Wi-Fi): scan, pick, type the password on the screen keyboard. NetworkManager keeps the profile and the
+    // password; nothing is stored here and the password is wiped when the keyboard closes. Optional: without a connector the Settings row is absent.
+    void setWifi(std::shared_ptr<WifiConnector> w) { std::lock_guard<std::mutex> l(m_); wifi_ = std::move(w); }
+
     static bool loadPrefs(const std::string& path, Prefs& p);
     static bool savePrefs(const std::string& path, const Prefs& p);
 
@@ -153,6 +158,9 @@ private:
     void notifyObdAdapterLocked();
     std::shared_ptr<ObdPairer> pairer_; std::function<void(const std::string&)> obd_cb_;
     unsigned obd_serial_ = 0; mutable ObdPairState obd_shown_;   // obd_shown_: the device list as last drawn (a tap picks from what the user saw)
+    bool wifiTickLocked();                                     // Wi-Fi progress -> redraw; wipes a password left behind when the keyboard is gone
+    std::shared_ptr<WifiConnector> wifi_; unsigned wifi_serial_ = 0; mutable WifiState wifi_shown_;   // wifi_shown_: the network list as last drawn (a tap picks from what the user saw)
+    std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     void applyIntentLocked(const Intent& it);
     void handleUiTouchLocked(const Routed& r);
     void panLocked(int ox, int oy, int action);

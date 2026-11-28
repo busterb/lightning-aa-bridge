@@ -534,6 +534,16 @@ Model UiController::modelLocked() const {
         if (!pairer_) m.obd_msg = "Bluetooth is not available";
         for (const auto& d : obd_shown_.devices) m.obd_devs.push_back({d.name, d.addr, d.rssi, d.obd_like});
     }
+    m.wifi_available = (bool)wifi_;
+    if (wifi_ && (menu_.screen() == Screen::Wifi || menu_.screen() == Screen::Settings)) {
+        wifi_shown_ = wifi_->state();
+        m.wifi_current = wifi_shown_.current; m.wifi_scanning = wifi_shown_.phase == WifiState::Scanning; m.wifi_connecting = wifi_shown_.phase == WifiState::Connecting; m.wifi_msg = wifi_shown_.message;
+        for (const auto& n : wifi_shown_.nets) m.wifi_nets.push_back({n.ssid, n.signal, n.secured, n.saved, n.active});
+    }
+    if (menu_.screen() == Screen::WifiKey) {
+        m.wifi_target = wifi_target_; m.wifi_layer = wifi_layer_; m.wifi_show = wifi_show_; m.wifi_pw_ok = wifi_pw_.size() >= 8;
+        m.wifi_pw_text = wifi_show_ ? wifi_pw_ : std::string(wifi_pw_.size(), '*');
+    }
     if (menu_.screen() == Screen::Debug) {                                           // third readout line (only read while the page is up)
         std::ostringstream s; s << "Camera " << cfg_.camera_width << "x" << cfg_.camera_height << "   ";
         std::ifstream t("/sys/class/thermal/thermal_zone0/temp"); long mc = -1; if (t >> mc) s << "CPU " << (mc + 500) / 1000 << " C   ";
@@ -838,7 +848,7 @@ bool UiController::pinchLocked(const TouchFrame& f) {
         return true;
     }
     // start (full-screen camera): second finger down while the first one is on the camera picture -> pinch zoom
-    if (raw == 5 && pts.size() >= 2 && (mode_ == Mode::FullCam || mode_ == Mode::Split) && !zone_edit_ && camera_ && menu_.screen() != Screen::Settings && menu_.screen() != Screen::Debug && menu_.screen() != Screen::ObdPair
+    if (raw == 5 && pts.size() >= 2 && (mode_ == Mode::FullCam || mode_ == Mode::Split) && !zone_edit_ && camera_ && menu_.screen() != Screen::Settings && menu_.screen() != Screen::Debug && menu_.screen() != Screen::ObdPair && menu_.screen() != Screen::Wifi && menu_.screen() != Screen::WifiKey
         && router_.currentTarget() == Target::Camera) {
         double d = dist(pts[0], pts[1]);
         if (d < 12) return false;
@@ -962,6 +972,15 @@ bool UiController::obdPairTickLocked() {
     return menu_.screen() == Screen::ObdPair || menu_.screen() == Screen::Settings;
 }
 
+bool UiController::wifiTickLocked() {
+    if (menu_.screen() != Screen::WifiKey && !wifi_pw_.empty()) { std::fill(wifi_pw_.begin(), wifi_pw_.end(), '\0'); wifi_pw_.clear(); }   // the keyboard was left some other way
+    if (!wifi_) return false;
+    const WifiState st = wifi_->state();
+    if (st.serial == wifi_serial_) return false;
+    wifi_serial_ = st.serial;
+    return menu_.screen() == Screen::Wifi || menu_.screen() == Screen::Settings;
+}
+
 void UiController::applyIntentLocked(const Intent& it) {
     bool save = false;
     switch (it.kind) {
@@ -1021,6 +1040,35 @@ void UiController::applyIntentLocked(const Intent& it) {
             std::cout << "[Ui] OBD adapter: forgetting " << prefs_.obd_addr << std::endl;
             if (pairer_) pairer_->forget(prefs_.obd_addr);
             prefs_.obd_addr.clear(); save = true; notifyObdAdapterLocked();
+        }
+        break;
+    case Intent::OpenWifi: case Intent::WifiScan: if (wifi_) wifi_->scan(); break;
+    case Intent::WifiPick:
+        if (wifi_ && it.i >= 0 && (size_t)it.i < wifi_shown_.nets.size()) {
+            const WifiNet& n = wifi_shown_.nets[(size_t)it.i];
+            if (n.active) break;
+            wifi_target_ = n.ssid;
+            if (n.secured && !n.saved) { wifi_pw_.clear(); wifi_layer_ = 0; wifi_show_ = false; menu_.setScreen(Screen::WifiKey); }   // a saved profile already has its password
+            else { std::cout << "[Ui] Wi-Fi: connecting to " << n.ssid << std::endl; wifi_->connect(n.ssid, ""); }
+        }
+        break;
+    case Intent::WifiForget:
+        if (wifi_ && it.i >= 0 && (size_t)it.i < wifi_shown_.nets.size() && !wifi_shown_.nets[(size_t)it.i].active) {
+            std::cout << "[Ui] Wi-Fi: forgetting " << wifi_shown_.nets[(size_t)it.i].ssid << std::endl;
+            wifi_->forget(wifi_shown_.nets[(size_t)it.i].ssid);
+        }
+        break;
+    case Intent::WifiType: if (it.i >= 32 && it.i <= 126 && wifi_pw_.size() < 63) { wifi_pw_ += (char)it.i; if (wifi_layer_ == 1) wifi_layer_ = 0; } break;   // WPA passphrases are at most 63 characters; Shift is one-shot
+    case Intent::WifiBksp: if (!wifi_pw_.empty()) wifi_pw_.pop_back(); break;
+    case Intent::WifiShift: wifi_layer_ = wifi_layer_ == 1 ? 0 : 1; break;
+    case Intent::WifiSym: wifi_layer_ = wifi_layer_ == 2 ? 0 : 2; break;
+    case Intent::WifiShow: wifi_show_ = !wifi_show_; break;
+    case Intent::WifiKeyCancel: std::fill(wifi_pw_.begin(), wifi_pw_.end(), '\0'); wifi_pw_.clear(); break;
+    case Intent::WifiGo:
+        if (wifi_ && wifi_pw_.size() >= 8) {
+            std::cout << "[Ui] Wi-Fi: connecting to " << wifi_target_ << " (with a password)" << std::endl;
+            wifi_->connect(wifi_target_, wifi_pw_);
+            std::fill(wifi_pw_.begin(), wifi_pw_.end(), '\0'); wifi_pw_.clear(); menu_.setScreen(Screen::Wifi);
         }
         break;
     default: break;
@@ -1187,6 +1235,7 @@ void UiController::loop() {
         if (zoom_dirty_ && now - zoom_apply_ms_ >= 60) { zoom_apply_ms_ = now; zoom_dirty_ = false; applyLayoutOnlyLocked(); if (split_drag_) { split_render_ms_ = now; renderOverlayLocked(); } }   // a coalesced divider step must also move the divider
         bool changed = menu_.tick(now);
         if (obdPairTickLocked()) changed = true;
+        if (wifiTickLocked()) changed = true;
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
@@ -1209,7 +1258,7 @@ void UiController::writeStatusLocked() {
     const Prefs& p = prefs_;
     f << "{\"mode\":\"" << modeName(mode_) << "\",\"start_mode\":\"" << modeName(p.start_mode) << "\",\"phone\":" << (phone_ ? "true" : "false")
       << ",\"camera\":" << (camera_ ? "true" : "false") << ",\"moving\":" << (moving_ ? "true" : "false")
-      << ",\"menu\":\"" << (menu_.screen() == Screen::Hidden ? "hidden" : menu_.screen() == Screen::Home ? "home" : menu_.screen() == Screen::Settings ? "settings" : menu_.screen() == Screen::Debug ? "debug" : menu_.screen() == Screen::ObdPair ? "obd" : "zone") << "\""
+      << ",\"menu\":\"" << (menu_.screen() == Screen::Hidden ? "hidden" : menu_.screen() == Screen::Home ? "home" : menu_.screen() == Screen::Settings ? "settings" : menu_.screen() == Screen::Debug ? "debug" : menu_.screen() == Screen::ObdPair ? "obd" : menu_.screen() == Screen::Wifi ? "wifi" : menu_.screen() == Screen::WifiKey ? "wifikey" : "zone") << "\""
       << ",\"touch\":[" << touch_w_ << "," << touch_h_ << "],\"pip_corner\":\"" << cornerName(p.pip_corner) << "\",\"pip_size\":\"" << sizeName(p.pip_size)
       << "\",\"split_ratio\":" << p.split_ratio << ",\"auto_cam_reverse\":" << (p.auto_cam_reverse ? "true" : "false")
       << ",\"roi\":[" << p.roi.x << "," << p.roi.y << "," << p.roi.w << "," << p.roi.h << "]}\n";

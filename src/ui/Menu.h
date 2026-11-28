@@ -41,10 +41,14 @@ enum Id : int {
     ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
     ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
+    ID_WIFI_OPEN = 180, ID_WIFI_SCAN,                                   // Settings: Wi-Fi page (the Pi's own uplink)
+    ID_WIFI_NET0 = 230, ID_WIFI_FORGET0 = 240,                          // ... +4: Connect / Forget for the networks found by the scan
+    ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
+    ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
 };
 
-enum class Screen { Hidden, Home, Settings, Debug, ZoneEdit, ObdPair };   // Home = the pill, opened (it also stays open on its own in the full-screen camera)
+enum class Screen { Hidden, Home, Settings, Debug, ZoneEdit, ObdPair, Wifi, WifiKey };   // Home = the pill, opened (it also stays open on its own in the full-screen camera)
 
 struct Model {
     Mode mode = Mode::FullCam;
@@ -95,6 +99,18 @@ struct Model {
     bool obd_scanning = false, obd_pairing = false;
     std::vector<ObdDev> obd_devs;         // devices found by the scan (the page shows the first five)
     std::string obd_msg;                  // footer line of the OBD page
+    // Settings > Wi-Fi (the Pi's own uplink) and its password keyboard
+    struct WifiRow { std::string ssid; int signal = 0; bool secured = false, saved = false, active = false; };
+    std::string wifi_current;             // network the dongle is connected to ("" = none)
+    bool wifi_available = false;          // a connector is present
+    bool wifi_scanning = false, wifi_connecting = false;
+    std::vector<WifiRow> wifi_nets;       // found by the scan (the page shows the first five)
+    std::string wifi_msg;                 // footer line of the Wi-Fi page
+    std::string wifi_target;              // keyboard: the network the password is for
+    std::string wifi_pw_text;             // keyboard: what the field shows (dots, or the text when "Show" is on)
+    bool wifi_pw_ok = false;              // keyboard: long enough to try (WPA needs 8 characters)
+    int wifi_layer = 0;                   // keyboard: 0 lower case, 1 upper case, 2 symbols
+    bool wifi_show = false;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
@@ -109,8 +125,9 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
-    int i = 0;                            // mode / corner / size enum value, or bool
+                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
+    int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi
 };
@@ -148,7 +165,7 @@ public:
     void openSettings() { screen_ = Screen::Settings; }
     void hide() { screen_ = Screen::Hidden; pressed_ = ID_NONE; }
     void setScreen(Screen s) { screen_ = s; }
-    bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair; }   // the opaque card pages with rows
+    bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair || screen_ == Screen::Wifi || screen_ == Screen::WifiKey; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
@@ -175,6 +192,7 @@ private:
     bool armed(int id) const { return arm_id_ == id && now_ - arm_t_ < 3000; }
     bool last_awake_ = false;
     Mode mode_ = Mode::FullCam;                                 // from the last build (tick() needs to know if the pill is persistent)
+    Rect key_field_;                                            // Wi-Fi password field
     Rect card_, pill_; std::vector<Rect> pill_divs_;   // group dividers inside the strip
     std::vector<Widget> widgets_;
     std::vector<std::pair<Rect, std::string>> labels_;
