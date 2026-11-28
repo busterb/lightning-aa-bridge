@@ -1,11 +1,11 @@
 [Unit]
-Description=aa-bridge telemetry upload (spooled trips, charges, tracks and events)
-# Does nothing unless /etc/aa-bridge/telemetry.conf exists; the script itself checks the allowlisted network, the backoff and the Android Auto session.
+Description=aa-bridge telemetry upload (spooled trips and charges)
+# Does nothing unless /etc/aa-bridge/telemetry.conf exists; the script itself checks the allowlisted network and the Android Auto session; a failed run is simply retried by the timer.
 ConditionPathExists=/etc/aa-bridge/telemetry.conf
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/aa-bridge-upload.sh
+ExecStart=/usr/local/bin/aa-bridge-upload
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=420

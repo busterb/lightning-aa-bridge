@@ -92,7 +92,7 @@ struct Config {
     int  charge_switch_s       = 5;       // plugged in for this long -> the open Energy page switches to Charging (once per plug-in)
     int  unplug_clear_s        = 60;      // unplugged for this long -> the next plug-in may switch again (the charge-port sensor is only polled every 60 s while unplugged)
     int  sensor_raw_log        = 12;      // log the first N payloads of sensor types the protobuf library cannot decode (23, 24), in full: raise it for a drive/charge capture
-    int  spool_max_mb          = 50;      // spool cap; the oldest GPS tracks are dropped first
+    int  spool_max_mb          = 50;      // spool cap; the oldest files are dropped first
     // Truck-silence watchdog: Sync 4 can stop talking while the USB link stays "configured" (truck 29: engine start, 104 s of silence, never recovered). After this many seconds
     // without ANY frame from the truck the session ends and the USB gadget is re-attached (as if the cable were unplugged and replugged). 0 = off.
     int truck_silence_s        = 15;      // after the truck has been heard from (it pings once a second)

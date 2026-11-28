@@ -16,7 +16,7 @@ T "bluetoothd SAP drop-in installed" 'grep -q -- --noplugin=sap $R/etc/systemd/s
 T "keys 0600, certs 0644, config 0600" '[ $(mode $R/etc/aa-bridge/md_key.pem) = 600 ] && [ $(mode $R/etc/aa-bridge/hu_key.pem) = 600 ] && [ $(mode $R/etc/aa-bridge/md_cert.pem) = 644 ] && [ $(mode $R/etc/aa-bridge/aa-bridge.conf) = 600 ]'
 T "NetworkManager leaves only wlan0 unmanaged" 'grep -q "interface-name:wlan0\$" $R/etc/NetworkManager/conf.d/aa-bridge-unmanaged.conf && ! grep -q wlan1 $R/etc/NetworkManager/conf.d/aa-bridge-unmanaged.conf'
 # telemetry
-T "upload script is executable (755)" '[ $(mode $R/usr/local/bin/aa-bridge-upload.sh) = 755 ]'
+T "upload script is executable (755)" '[ $(mode $R/usr/local/bin/aa-bridge-upload) = 755 ]'
 T "upload service and timer installed, timer enabled" '[ -f $R/etc/systemd/system/aa-bridge-upload.service ] && [ -f $R/etc/systemd/system/aa-bridge-upload.timer ] && [ -L $R/etc/systemd/system/timers.target.wants/aa-bridge-upload.timer ]'
 T "NetworkManager dispatcher hook installed (755, in dispatcher.d)" '[ -x $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload ] && [ $(mode $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload) = 755 ]'
 T "telemetry.conf is NOT created (only the example): nothing is recorded or sent by default" '[ ! -e $R/etc/aa-bridge/telemetry.conf ] && [ -f $R/etc/aa-bridge/telemetry.conf.example ]'

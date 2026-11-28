@@ -231,7 +231,6 @@ int main(int argc, char* argv[]) {
             for (const trip::Event& e : events.tick(snap)) {
                 std::cout << "[Event] " << trip::eventName(e.type) << ": " << e.text << std::endl;
                 if (config.toast_enable) uictl->pushToast(e.text, e.severity, e.icon);
-                if (spool) { trip::Spool* sp = spool.get(); const int64_t w = wallNow(); const std::string b = boot_id; writer.post([sp, e, w, b] { sp->enqueueEvent(e, w, b); }); }
             }
             if (tlog) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();

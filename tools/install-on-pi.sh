@@ -52,7 +52,7 @@ if [ -n "$HU" ]; then [ -f "$HU/hu_cert.pem" ] && [ -f "$HU/hu_key.pem" ] || { e
 elif [ ! -f "$ROOT/etc/aa-bridge/hu_cert.pem" ]; then echo "first install: --hu-cert-dir (hu_cert.pem + hu_key.pem) is required"; exit 2; fi
 [ -z "$RT" ] || { [ -d "$RT/lib" ] && [ -d "$RT/gst" ] || { echo "--runtime-dir needs lib/ and gst/"; exit 2; }; }
 for f in scripts/aa-bridge-setup.sh scripts/aa-bridge-snapshot.sh scripts/aa-bridge-health.sh scripts/aa-bridge-apwatch.sh systemd/aa-bridge.service systemd/aa-bridge-btmon.service \
-         systemd/journald.conf.d/persist.conf systemd/bluetooth/aa-bridge-nosap.conf scripts/aa-bridge-upload.sh systemd/aa-bridge-upload.service systemd/aa-bridge-upload.timer \
+         systemd/journald.conf.d/persist.conf systemd/bluetooth/aa-bridge-nosap.conf scripts/aa-bridge-upload.py systemd/aa-bridge-upload.service systemd/aa-bridge-upload.timer \
          systemd/NetworkManager/dispatcher.d/90-aa-bridge-upload systemd/telemetry.conf.example; do
   [ -f "$HERE/$f" ] || { echo "missing $HERE/$f (run this from a checkout of the repository)"; exit 2; }
 done
@@ -62,7 +62,7 @@ inst() { install -D -m"$3" "$1" "$ROOT$2"; }
 
 step "packages"
 if [ -z "$ROOT" ]; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill
+  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3
   systemctl disable --now hostapd dnsmasq 2>&1 || true
   systemctl mask hostapd 2>&1 || true
 fi
@@ -92,8 +92,8 @@ inst "$HERE/systemd/aa-bridge.service" /etc/systemd/system/aa-bridge.service 644
 inst "$HERE/systemd/aa-bridge-btmon.service" /etc/systemd/system/aa-bridge-btmon.service 644
 inst "$HERE/systemd/journald.conf.d/persist.conf" /etc/systemd/journald.conf.d/persist.conf 644
 inst "$HERE/systemd/bluetooth/aa-bridge-nosap.conf" /etc/systemd/system/bluetooth.service.d/aa-bridge-nosap.conf 644
-# telemetry upload: a script, a timer and a NetworkManager hook. The config is installed ONLY as an example: nothing is recorded or sent until the user creates telemetry.conf.
-inst "$HERE/scripts/aa-bridge-upload.sh" /usr/local/bin/aa-bridge-upload.sh 755
+# telemetry upload: a Python script (stdlib only), a timer and a NetworkManager hook. The config is installed ONLY as an example: nothing is recorded or sent until the user creates telemetry.conf.
+rm -f "$ROOT/usr/local/bin/aa-bridge-upload.sh"; inst "$HERE/scripts/aa-bridge-upload.py" /usr/local/bin/aa-bridge-upload 755
 inst "$HERE/systemd/aa-bridge-upload.service" /etc/systemd/system/aa-bridge-upload.service 644
 inst "$HERE/systemd/aa-bridge-upload.timer" /etc/systemd/system/aa-bridge-upload.timer 644
 inst "$HERE/systemd/NetworkManager/dispatcher.d/90-aa-bridge-upload" /etc/NetworkManager/dispatcher.d/90-aa-bridge-upload 755
