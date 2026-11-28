@@ -36,6 +36,7 @@ public:
     void touchFrame(const TouchFrame& f) { std::lock_guard<std::mutex> lk(m_); if (cur_) cur_->sendTouchFrame(f); }
     void touch(int x, int y, int a) { std::lock_guard<std::mutex> lk(m_); if (cur_) cur_->sendTouch(x, y, a); }
     void setPresence(PresenceCallback cb) { presence_ = std::move(cb); }
+    void setIdle(bool i) { idle_ = i; }
     void setNav(std::shared_ptr<NavRelay> r) { nav_ = std::move(r); }
     void setMedia(std::shared_ptr<RawRelay> r) { media_ = std::move(r); }
     void setAv(std::shared_ptr<AvRelay> r) { av_ = std::move(r); }
@@ -69,6 +70,7 @@ private:
             { std::lock_guard<std::mutex> lk(m_); s->onUiConfigReply = ui_reply_; s->setVehicleSensorTypes(veh_sensors_); s->setVehicleSensorCaps(veh_fuel_, veh_ev_); s->setVideoParams(vp_); if (ww_ > 0) s->setVisibleWindow(wx_, wy_, ww_, wh_); s->setPhoneSensors(drv_, night_); }
             s->setFrameSink([this](const uint8_t* d, size_t n, uint64_t pts) { comp_->pushPhoneFrame(d, n, pts); });
             s->setQueueDepth([this] { return comp_->phoneQueueBytes(); }, 100000);
+            s->setIdleProbe([this] { return idle_.load(); });
             if (nav_) {
                 std::weak_ptr<HuSession> ws = s; auto r = nav_;
                 s->onNavMessage = [r](uint16_t id, const std::string& b) { r->fromPhone(id, b); };
@@ -118,6 +120,7 @@ private:
     std::mutex m_;
     std::shared_ptr<HuSession> cur_;
     PresenceCallback presence_;
+    std::atomic<bool> idle_{false};                         // no truck attached: the phone is slowed to ~1 fps
     std::shared_ptr<NavRelay> nav_; std::shared_ptr<RawRelay> media_;
     std::shared_ptr<AvRelay> av_;
     std::vector<int> veh_sensors_, veh_fuel_, veh_ev_;
@@ -140,6 +143,7 @@ void HeadUnit::relayVehicleSensors(const std::string& raw) { impl_->relaySensors
 void HeadUnit::setAvRelay(std::shared_ptr<AvRelay> r) { impl_->setAv(std::move(r)); }
 void HeadUnit::setNavRelay(std::shared_ptr<NavRelay> r) { impl_->setNav(std::move(r)); }
 void HeadUnit::setMediaRelay(std::shared_ptr<RawRelay> r) { impl_->setMedia(std::move(r)); }
+void HeadUnit::setTruckAttached(bool a) { impl_->setIdle(!a); }
 void HeadUnit::setVisibleWindow(int x, int y, int w, int h) { impl_->setWindow(x, y, w, h); }
 void HeadUnit::setVideoParams(const VideoParams& v) { impl_->setVp(v); }
 void HeadUnit::setPhoneSensors(int d, bool n) { impl_->setSensors(d, n); }

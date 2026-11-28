@@ -597,7 +597,16 @@ void HuSession::flushAcks() {
     std::lock_guard<std::mutex> lk(ack_m_);
     if (ack_ts_.size() > ack_backlog_max_) ack_backlog_max_ = ack_ts_.size();
     const int64_t now = probeNowMs();
+    const bool idle = idle_ && idle_();
     while (!ack_ts_.empty()) {
+        if (idle) {                                           // one ACK per kIdleAckMs, whatever the decoder queue says
+            if (now - idle_ack_ms_ < kIdleAckMs) break;
+            idle_ack_ms_ = now;
+            ack_ts_.pop_front();
+            med::source::message::Ack ack; ack.set_session_id(session_id_); ack.set_ack(1);
+            enqueue(CH_VIDEO, true, 0x8004, ack.SerializeAsString());
+            continue;
+        }
         const bool ok = !queue_depth_ || queue_depth_() <= ack_limit_;
         const bool stale = now - ack_ts_.front() > 1500;      // never deadlock the phone
         if (!ok && !stale) break;

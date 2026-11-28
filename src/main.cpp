@@ -150,6 +150,10 @@ int main(int argc, char* argv[]) {
     uictl->setUiConfigSender([&headunit](int l, int r, int t, int b) { headunit->sendUiConfig(l, r, t, b); });
     headunit->setUiConfigReplyCallback([&uictl] { uictl->reshapeReply(); });
     device->setVideoParamsCallback([&headunit](const VideoParams& v) { headunit->setVideoParams(v); });
+    // No truck attached (bench, truck off): slow the phone and the encoder to ~1 fps; full rate returns the moment the truck's session starts.
+    auto truckAttached = [&headunit, compositor](bool a) { headunit->setTruckAttached(a); compositor->setIdleOutput(!a); std::cout << "[aa-bridge] truck " << (a ? "attached: full video rate" : "not attached: video throttled to ~1 fps") << std::endl; };
+    truckAttached(false);
+    device->setAttachCallback(truckAttached);
     device->setVisibleWindowCallback([&uictl, &headunit](int x, int y, int w, int h) { uictl->setVisibleWindow(x, y, w, h); headunit->setVisibleWindow(x, y, w, h); });
     // The vehicle's window is remembered across restarts: a phone that connects before the vehicle has announced it (Sync's USB link flapping at
     // start-up, ui51a) is then advertised and laid out for the real window instead of the whole frame.

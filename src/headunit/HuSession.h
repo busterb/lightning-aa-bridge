@@ -51,6 +51,9 @@ public:
     void setVideoGeometry(int w, int h) { vw_ = w; vh_ = h; }               // codec frame we advertise (default config.video_*)
     // The part of the codec frame we actually display (what the truck shows). Advertised to the phone as AAP margins + ui_config, and the
     // touchscreen size becomes the window size: the phone lays its UI out inside the window, and touches arrive in window pixels (as on Sync 4).
+    // Truck not attached (the bridge is on a bench, or the truck is off): nobody sees the picture, so the phone is slowed to kIdleFps by releasing one video ACK a second.
+    // Every frame is still delivered in order (the picture stays decodable) but the phone encodes, sends and we decode ~1 fps instead of 30.
+    void setIdleProbe(std::function<bool()> f) { idle_ = std::move(f); }
     void setVideoParams(const VideoParams& v) { vp_ = v; }          // the truck's density / viewing distance etc., passed on to the phone
     void setVisibleWindow(int x, int y, int w, int h) { win_x_ = x; win_y_ = y; win_w_ = w; win_h_ = h; }
 
@@ -145,6 +148,7 @@ private:
     void touchFlusherLoop();
     void flushAcks();
     std::function<size_t()> queue_depth_; size_t ack_limit_ = 100000;
+    std::function<bool()> idle_; int64_t idle_ack_ms_ = 0; static constexpr int kIdleAckMs = 1000;
     std::mutex ack_m_; std::deque<int64_t> ack_ts_; uint64_t acks_forced_ = 0; size_t ack_backlog_max_ = 0;
     FrameSink frame_sink_;
 
