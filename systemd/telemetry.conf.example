@@ -3,6 +3,7 @@
 #
 # Trips (with their GPS track) and charge sessions are queued in /var/lib/aa-bridge/trips.db and sent to your server when the USB Wi-Fi adapter (iface) is connected to
 # a network named in ssids. The bridge itself never touches the network. Protocol and a reference receiver: tools/telemetry-receiver/.
+# url and token are for the trip/charge receiver. With only the live position below, trips are still queued but never sent (the uploader logs "needs url= and token=").
 url=https://example.com/aa-bridge
 token=
 # Networks the upload may use (comma separated, exact names). Empty means never.
