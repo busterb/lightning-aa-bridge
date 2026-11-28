@@ -11,6 +11,11 @@ iface=wlan1
 # 1 = also record and upload the GPS track of each trip; 0 = no location data is ever written
 include_track=1
 pause=0
+# Live position (optional): send a position every 5 s to a Traccar server (OsmAnd protocol). Only when live_url is set does the bridge store positions at all.
+# live_url is the OsmAnd endpoint (https; put Traccar behind a TLS reverse proxy). live_id is the Traccar device identifier: that protocol has no password, so the id is the
+# only secret. Make it long and random, and create the device in Traccar with the same id. Needs ssids= and include_track=1 as well; works during a phone session.
+#live_url=https://traccar.example.com/
+#live_id=
 # Upload even while the phone is connected over Android Auto (default: wait until it is not)
 #upload_during_session=1
 # A private CA certificate for a self-signed server (TLS verification is never turned off)

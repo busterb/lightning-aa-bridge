@@ -203,7 +203,7 @@ int main(int argc, char* argv[]) {
     ThreadCpuReporter cpu_report; cpu_report.start(5);
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 
-    int tick = 0, ckpt_tick = 0; trip::Consumption cons;
+    int tick = 0, ckpt_tick = 0; trip::Consumption cons; int64_t next_point_ms = 0;
     trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
     // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
     auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
@@ -237,6 +237,15 @@ int main(int argc, char* argv[]) {
                 const double spd = ms.speed_mps.fresh(n, 5000) ? ms.speed_mps.v : (have_v && vs.speed_mps.fresh(n, 5000)) ? vs.speed_mps.v : 0;
                 cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan, ms.energy_kwh.fresh(n, 20000) ? ms.energy_kwh.v : nan);
                 uictl->setConsumption(cons.view());
+                if (tstore && have_v && n >= next_point_ms && vs.lat.fresh(n, 10000) && vs.lon.fresh(n, 10000)) {      // a position every 5 s for the live sender (stored only if live_url is configured)
+                    next_point_ms = n + 5000;
+                    trip::LivePoint lp; lp.mono_ms = n; lp.wall_s = wallNow(); lp.lat = vs.lat.v; lp.lon = vs.lon.v; lp.kph = spd * 3.6;
+                    if (vs.alt_m.fresh(n, 10000)) lp.alt_m = vs.alt_m.v;
+                    if (vs.bearing_deg.fresh(n, 10000)) lp.bearing = vs.bearing_deg.v;
+                    if (ms.soc.fresh(n, 10000)) lp.soc = ms.soc.v;
+                    if (ms.energy_kwh.fresh(n, 20000)) lp.kwh = ms.energy_kwh.v;
+                    trip::TripStore* st = tstore.get(); const std::string bid = boot_id; writer.post([st, bid, lp] { st->appendPoint(bid, lp); });
+                }
             }
             if (tlog) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
