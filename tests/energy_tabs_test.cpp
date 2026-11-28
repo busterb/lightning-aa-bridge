@@ -35,6 +35,17 @@ int main(int argc, char** argv) {
     gst_init(&argc, &argv);
     const char* shots = getenv("ENERGY_TABS_SHOTS");
 
+    {   // ---- Wh/mi graph: renders on the Energy tab at both sizes (look at the screenshots with ENERGY_TABS_SHOTS=dir)
+        for (int W : {1280, 1920}) {
+            const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H);
+            Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 0;
+            m.energy_big_a_label = "Power"; m.energy_big_a = "42.1 kW"; m.energy_big_b_label = "Wh/mi (30 s)"; m.energy_big_b = "512";
+            for (int i = 0; i < 44; ++i) m.wh_bars.push_back(i % 9 == 0 ? -120.f : 380.f + (i * 37) % 260); m.wh_avg = 470;
+            for (const char* l : {"Average, last 5 mi", "Average, last 15 mi", "Battery", "Energy remaining"}) { Model::EnergyRow r; r.label = l; r.value = "470"; r.unit = "Wh/mi"; m.energy_rows.push_back(r); }
+            mn.render(c, m, 1000);
+            if (shots) dump(std::string(shots) + "/whmi-" + std::to_string(W) + ".ppm", c);
+        }
+    }
     // ---- Menu: tab strip geometry and intents (no controller)
     for (int W : {1280, 1920}) {
         const int H = W * 9 / 16;

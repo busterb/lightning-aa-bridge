@@ -32,6 +32,7 @@
 #include "ObdPairer.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
+#include "../trip/Consumption.h"
 #include <utility>
 #include "../TouchFrame.h"
 #include "../Config.h"
@@ -71,6 +72,7 @@ public:
     void setPreconditionState(bool on);
     // Vehicle data (OBD-II poller) for the Energy page: a fresh snapshot ~1/s. Only re-renders while the page is shown.
     void setEnergy(const obd::Snapshot& s);
+    void setConsumption(const trip::Consumption::View& v) { std::lock_guard<std::mutex> l(m_); cons_ = v; }   // 1 Hz from main: the Wh/mi history (Energy tab)
     void setTripView(const trip::TripView& v) { std::lock_guard<std::mutex> l(m_); trip_view_ = v; }   // 1 Hz from main: the live trip/charge and the newest finished records (Trips tab)
     void setTrackLookup(std::function<bool(const std::string&, std::vector<trip::Point>&)> f) { std::lock_guard<std::mutex> l(m_); track_lookup_ = std::move(f); }   // GPS track of a record finished since boot (detail map)
     void pushToast(const std::string& text, int level = 0, int icon = 0);   // an event toast on the Android Auto screen: queued (max 4), de-duplicated, shown toast_ms (faults toast_fault_ms) with toast_gap_ms between them; never opens the pill
@@ -186,6 +188,7 @@ private:
     void fillVehicleLocked(Model& m) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
     std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
+    trip::Consumption::View cons_;
     trip::TripView trip_view_; int trip_page_ = 0; bool trip_sel_ = false; std::string trip_sel_id_;
     std::function<bool(const std::string&, std::vector<trip::Point>&)> track_lookup_;                    // the Vehicle tab: everything on the sensor channel
     bool energyTabTickLocked(int64_t now);

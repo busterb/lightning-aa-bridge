@@ -463,6 +463,23 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         c.fillRoundRect({(int)s0.first - S(9), (int)s0.second - S(9), S(18), S(18)}, S(9), kText);
         c.fillRoundRect({(int)s1.first - S(9), (int)s1.second - S(9), S(18), S(18)}, S(9), kWarm);
     }
+    // Energy tab graph: one bar per half mile (newest on the right), the 15 mile average as a line; empty until the first half mile is driven
+    if (!m.wh_bars.empty() && m.energy_tab == 0 && H_ - y > S(400)) {
+        const Rect box{mg, y, cw, S(210)};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        c.text(box.x + S(20), box.y + S(26), "Last 30 mi, Wh per mile", S(20), kDim);
+        const Rect g{box.x + S(20), box.y + S(48), box.w - S(40), box.h - S(66)};
+        float top = 200; for (float b : m.wh_bars) top = std::max(top, b); top = std::ceil(top / 100) * 100;          // the scale steps in 100s so it does not jump every second
+        const int n = (int)60, slot = g.w / n, bw = std::max(2, slot - std::max(1, S(2)));
+        const int x0 = g.x + g.w - (int)m.wh_bars.size() * slot;
+        for (size_t i = 0; i < m.wh_bars.size(); ++i) {
+            const float b = m.wh_bars[i]; const int bh = (int)(std::min<float>(std::fabs(b), top) / top * g.h);
+            c.fillRoundRect({x0 + (int)i * slot, g.y + g.h - bh, bw, std::max(1, bh)}, 0, b < 0 ? kAccent : kText);   // regen bars in the accent colour
+        }
+        if (m.wh_avg > 0) { const int ly = g.y + g.h - (int)(std::min<double>(m.wh_avg, top) / top * g.h); c.fillRoundRect({g.x, ly, g.w, std::max(2, S(3))}, 0, kWarm);
+            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), kWarm); }
+        y += box.h + S(14);
+    }
     // rows: label left, value+unit right, in two columns when the width allows
     const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
     const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);

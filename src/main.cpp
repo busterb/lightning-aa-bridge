@@ -13,7 +13,9 @@
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
 #include "AudioPref.h"
+#include "trip/Consumption.h"
 #include "trip/EventDetector.h"
+#include "vehicle/Merge.h"
 #include "trip/TripLog.h"
 #include "trip/TripStore.h"
 #include "trip/TripView.h"
@@ -201,7 +203,7 @@ int main(int argc, char* argv[]) {
     ThreadCpuReporter cpu_report; cpu_report.start(5);
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 
-    int tick = 0, ckpt_tick = 0;
+    int tick = 0, ckpt_tick = 0; trip::Consumption cons;
     trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
     // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
     auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
@@ -228,6 +230,13 @@ int main(int argc, char* argv[]) {
             for (const trip::Event& e : events.tick(snap)) {
                 std::cout << "[Event] " << trip::eventName(e.type) << ": " << e.text << std::endl;
                 if (config.toast_enable) uictl->pushToast(e.text, e.severity, e.icon);
+            }
+            {
+                const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
+                const obd::Snapshot ms = vehicle::withVehicle(snap, have_v ? &vs : nullptr); const int64_t n = ms.now_ms; const double nan = std::nan("");
+                const double spd = ms.speed_mps.fresh(n, 5000) ? ms.speed_mps.v : (have_v && vs.speed_mps.fresh(n, 5000)) ? vs.speed_mps.v : 0;
+                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan, ms.energy_kwh.fresh(n, 20000) ? ms.energy_kwh.v : nan);
+                uictl->setConsumption(cons.view());
             }
             if (tlog) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
