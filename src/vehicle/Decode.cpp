@@ -8,7 +8,6 @@
 #include <aap_protobuf/service/sensorsource/message/NightModeData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/DrivingStatusData.pb.h>
 #include <aap_protobuf/service/sensorsource/message/GpsSatellite.pb.h>
-#include "Type23.h"
 
 namespace vehicle {
 namespace sm = aap_protobuf::service::sensorsource::message;
@@ -46,13 +45,13 @@ void applyBatch(Snapshot& s, const sm::SensorBatch& b, int64_t now) {
         if (d.has_number_in_use()) s.sats_in_use.set(d.number_in_use(), now);
         if (d.has_number_in_view()) s.sats_in_view.set(d.number_in_view(), now);
     }
-    // sensor data our protobuf library has no schema for (types 23 and 24 on a Lightning): keep the bytes and what the walker finds
+    // sensor data our protobuf library has no schema for (types 23 and 24 on a Lightning): keep the bytes
     const auto& uf = b.unknown_fields();
     for (int u = 0; u < uf.field_count(); ++u) {
         const auto& f = uf.field(u);
         if (f.type() != google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED) continue;
-        if (f.number() == 23) { s.raw23.set(f.length_delimited(), now); s.items23 = walkProtobuf(f.length_delimited()); }
-        else if (f.number() == 24) { s.raw24.set(f.length_delimited(), now); s.items24 = walkProtobuf(f.length_delimited()); }
+        if (f.number() == 23) { s.raw23.set(f.length_delimited(), now); }
+        else if (f.number() == 24) { s.raw24.set(f.length_delimited(), now); }
     }
 }
 

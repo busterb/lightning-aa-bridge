@@ -21,7 +21,7 @@ T "upload service and timer installed, timer enabled" '[ -f $R/etc/systemd/syste
 T "NetworkManager dispatcher hook installed (755, in dispatcher.d)" '[ -x $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload ] && [ $(mode $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload) = 755 ]'
 T "telemetry.conf is NOT created (only the example): nothing is recorded or sent by default" '[ ! -e $R/etc/aa-bridge/telemetry.conf ] && [ -f $R/etc/aa-bridge/telemetry.conf.example ]'
 T "the example has an empty token and a placeholder URL (no real server, no secret)" 'grep -q "^token=\$" $R/etc/aa-bridge/telemetry.conf.example && grep -q "^url=https://example.com" $R/etc/aa-bridge/telemetry.conf.example'
-T "spool directories exist, not world-readable (750)" '[ -d $R/var/lib/aa-bridge/spool/bad ] && [ $(mode $R/var/lib/aa-bridge/spool) = 750 ]'
+T "the trip database directory exists, not world-readable (750)" '[ -d $R/var/lib/aa-bridge ] && [ $(mode $R/var/lib/aa-bridge) = 750 ]'
 T "the installer says telemetry is off until configured" 'grep -q "nothing is recorded or uploaded until you create" $D/out1.txt'
 # idempotent, and it never touches a telemetry.conf the user made
 printf 'url=https://mine.example/x\ntoken=KEEPME\nssids=uno\n' > $R/etc/aa-bridge/telemetry.conf

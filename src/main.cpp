@@ -17,7 +17,6 @@
 #include "trip/TripLog.h"
 #include "trip/TripStore.h"
 #include "trip/TripView.h"
-#include "trip/Spool.h"
 #include "trip/AsyncWriter.h"
 #include <ctime>
 #include "ui/UiController.h"
@@ -206,18 +205,16 @@ int main(int argc, char* argv[]) {
     trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
     // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
     auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
-    std::unique_ptr<trip::TripStore> tstore; std::unique_ptr<trip::TripLog> tlog; std::unique_ptr<trip::Spool> spool; std::string boot_id;
+    std::unique_ptr<trip::TripStore> tstore; std::unique_ptr<trip::TripLog> tlog; std::string boot_id;
     trip::AsyncWriter writer;                                           // file writes happen here, never on the main loop. Declared AFTER the store: locals are destroyed in reverse order, so the writer finishes its queue while the store still exists
     if (config.obd_enable) {
-        tstore = std::make_unique<trip::TripStore>(config.trip_log_dir, config.trip_log_max_kb);
+        tstore = std::make_unique<trip::TripStore>(config.trip_log_dir, config.telemetry_conf);   // queues records for upload only when the user created telemetry.conf
         if (!tstore->init()) std::cout << "[Trip] log directory " << config.trip_log_dir << " is not usable: trips are shown but not saved" << std::endl;
-        trip::TripLog::Cfg tc; tc.park_s = config.trip_park_s; tc.min_trip_m = config.trip_min_m; tc.pack_sign = config.ev_pack_sign; tc.track_interval_s = config.track_interval_s;
+        trip::TripLog::Cfg tc; tc.park_s = config.trip_park_s; tc.pack_sign = config.ev_pack_sign;
         { std::ifstream bf("/proc/sys/kernel/random/boot_id"); std::string b; std::getline(bf, b); b.erase(std::remove(b.begin(), b.end(), '-'), b.end()); tc.boot_id = b.empty() ? "unknownboot" : b; }
         tlog = std::make_unique<trip::TripLog>(tc); boot_id = tc.boot_id;
-        spool = std::make_unique<trip::Spool>(config.trip_log_dir, config.spool_max_mb, config.telemetry_conf);   // telemetry spool: writes nothing unless the user created telemetry.conf
-        if (!spool->init()) std::cout << "[Trip] telemetry spool directory is not usable" << std::endl;
         if (tlog->restore(tstore->readCheckpoint())) {                  // a trip or charge was open when the power went: keep what we know of it
-            for (const trip::Record& r : tlog->drain()) { std::cout << "[Trip] recovered after a power loss: " << (r.kind == trip::Record::TRIP ? "trip " : "charge ") << r.id << std::endl; tstore->append(r); spool->enqueue(r); }
+            for (const trip::Record& r : tlog->drain()) { std::cout << "[Trip] recovered after a power loss: " << (r.kind == trip::Record::TRIP ? "trip " : "charge ") << r.id << std::endl; tstore->append(r); }
         }
         tstore->writeCheckpoint("");
         uictl->setTrackLookup([&tstore](const std::string& id, std::vector<trip::Point>& out) { return tstore && tstore->track(id, out); });
@@ -238,7 +235,7 @@ int main(int argc, char* argv[]) {
                 const std::vector<trip::Record> fin = tlog->drain();
                 for (const trip::Record& r : fin) {
                     std::cout << "[Trip] finished " << (r.kind == trip::Record::TRIP ? "trip " : "charge ") << r.id << " (" << r.end_reason << ") " << (r.kind == trip::Record::TRIP ? std::to_string(r.dist_km) + " km " : std::to_string(r.kwh_pack) + " kWh ") << "flags " << r.flags << std::endl;
-                    trip::TripStore* st = tstore.get(); trip::Spool* sp = spool.get(); writer.post([st, sp, r] { st->append(r); sp->enqueue(r); });
+                    trip::TripStore* st = tstore.get(); writer.post([st, r] { st->append(r); });
                 }
                 if (!fin.empty() || ++ckpt_tick >= 30) { ckpt_tick = 0; trip::TripStore* st = tstore.get(); const std::string ck = tlog->checkpoint(); writer.post([st, ck] { st->writeCheckpoint(ck); }); }   // every 30 s and after each record
                 trip::TripView tv; tv.have = true; tv.trip_open = tlog->tripOpen(); tv.charge_open = tlog->chargeOpen();
@@ -251,7 +248,7 @@ int main(int argc, char* argv[]) {
     }
     if (tlog) {                                                          // clean shutdown: finish what is open and write it before the writer drains
         tlog->flush(wallNow());
-        for (const trip::Record& r : tlog->drain()) { trip::TripStore* st = tstore.get(); trip::Spool* sp = spool.get(); writer.post([st, sp, r] { st->append(r); sp->enqueue(r); }); }
+        for (const trip::Record& r : tlog->drain()) { trip::TripStore* st = tstore.get(); writer.post([st, r] { st->append(r); }); }
         trip::TripStore* st = tstore.get(); writer.post([st] { st->writeCheckpoint(""); });
     }
 

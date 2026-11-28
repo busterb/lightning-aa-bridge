@@ -1,6 +1,7 @@
-// trip::TripStore: CSV rows (header, version, locale-independent numbers), parse round trip, seq across reopen, newest-first cache, rotation, torn last line,
-// foreign/old column layouts, the atomic checkpoint, and an unusable directory.
-#include <clocale>
+// trip::TripStore (SQLite): record round trip (unknown values stay unknown), seq across reopen, newest-first cache, the telemetry gates (no telemetry.conf -> not queued,
+// pause=1 -> not queued, include_track=0 -> queued without GPS points), tracks from memory and from the database, the queued-track cap, the checkpoint, a corrupt
+// file, and an unusable directory. With a directory argument it also leaves a ready database there for tests/upload_test.py (the real schema).
+#include <sqlite3.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,95 +14,89 @@ using namespace trip;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 static bool near(double a, double b, double tol) { return std::fabs(a - b) <= tol; }
-static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+static void put(const std::string& p, const std::string& s) { std::ofstream f(p, std::ios::binary); f << s; }
 static bool exists(const std::string& p) { struct stat st; return ::stat(p.c_str(), &st) == 0; }
-static int lines(const std::string& s) { int n = 0; for (char c : s) if (c == '\n') ++n; return n; }
+// One value out of the database, as text ("NULL" for NULL), so the test sees what the uploader will see.
+static std::string q(const std::string& db, const std::string& sql) {
+    sqlite3* h = nullptr; std::string out = "ERR"; if (sqlite3_open_v2(db.c_str(), &h, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) return out;
+    sqlite3_stmt* st = nullptr; if (sqlite3_prepare_v2(h, sql.c_str(), -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) { const unsigned char* t = sqlite3_column_text(st, 0); out = t ? (const char*)t : "NULL"; }
+    sqlite3_finalize(st); sqlite3_close(h); return out;
+}
 
-static Record mkTrip(int i) {
+static Record mkTrip(int i, int points = 0) {
     Record r; r.kind = Record::TRIP; r.id = "abcd1234-" + std::to_string(i); r.boot_id = "abcd1234ffff0000";
     r.start_mono_ms = 100000 + i * 1000; r.end_mono_ms = r.start_mono_ms + 600000; r.start_wall_s = 1700000000 + i; r.end_wall_s = r.start_wall_s + 600;
     r.dist_km = 12.3456 + i; r.kwh_out = 4.5678; r.kwh_regen = 0.9; r.soc_start = 80.5; r.soc_end = 72.25; r.kwh_rem_start = 100.5; r.kwh_rem_end = 93.7;
     r.odo_start_km = 12345; r.odo_end_km = 12357; r.t_ext_start_c = 15.5; r.t_ext_end_c = 17; r.t_pack_max_c = 31.4; r.coverage = 0.97; r.max_kph = 104.3; r.flags = 4;
     r.end_reason = "parked";
+    for (int k = 0; k < points; ++k) { Point p; p.t_s = k * 2; p.lat = 37.0 + k * 1e-5; p.lon = -122.0 - k * 1e-5; p.alt_m = 12.3; p.kph = 50.5; p.hdg = 90; r.track.push_back(p); }
     return r;
 }
 static Record mkCharge(int i) {
     Record r; r.kind = Record::CHARGE; r.id = "abcd1234-c" + std::to_string(i); r.boot_id = "abcd1234ffff0000";
     r.start_mono_ms = 5000; r.end_mono_ms = 5000 + 3600000; r.kwh_pack = 31.234; r.kwh_by_soc = 30.9; r.peak_kw = 48.2; r.avg_kw = 31.2; r.charge_s = 3600; r.soc_start = 20; r.soc_end = 80;
-    r.soc_target = 80; r.evse_v_avg = 241; r.evse_a_max = 48; r.t_pack_start_c = 18; r.t_pack_end_c = 29.5; r.end_reason = "complete"; r.coverage = 0.99;
+    r.soc_target = 80; r.evse_v_avg = 240; r.evse_a_max = 32; r.t_pack_start_c = 20; r.t_pack_end_c = 27; r.coverage = 1; r.end_reason = "complete";
     return r;
 }
 
-int main() {
-    char tmpl[] = "/tmp/tripstore-test-XXXXXX"; const std::string base = mkdtemp(tmpl);
-    const std::string dir = base + "/a/b/log";                                                    // nested: init creates all of it
-    {
-        TripStore s(dir, 1024); CHECK(!s.ready() && s.init() && s.ready());
-        CHECK(exists(dir) && s.recent(5).empty() && s.readCheckpoint().empty());
-        setlocale(LC_ALL, "de_DE.UTF-8");                                                          // decimal comma, if installed: the file must not care
-        CHECK(s.append(mkTrip(1)) && s.append(mkCharge(1)) && s.append(mkTrip(2)));
-        const std::string t = slurp(dir + "/trips.csv"), c = slurp(dir + "/charges.csv");
-        CHECK(lines(t) == 3 && lines(c) == 2);                                                      // header + 2 trips, header + 1 charge
-        CHECK(t.rfind("v,seq,id,boot_id,", 0) == 0 && t.find(",dist_km,kwh_out,kwh_regen,max_kph\n") != std::string::npos);
-        CHECK(t.find("13.346") != std::string::npos && t.find("12,345") == std::string::npos);      // '.' decimals, no thousands separators
-        CHECK(c.find("31.234") != std::string::npos);
-        setlocale(LC_ALL, "C");
-        auto v = s.recent(10); CHECK(v.size() == 3 && v[0].id == "abcd1234-2" && v[1].id == "abcd1234-c1" && v[2].id == "abcd1234-1");   // newest first, trips and charges together
-        CHECK(v[0].seq == 3 && v[1].seq == 2 && v[2].seq == 1);
-        CHECK(s.recent(2).size() == 2);
+int main(int argc, char** argv) {
+    char tmpl[] = "/tmp/tripstore-test-XXXXXX"; const std::string base = mkdtemp(tmpl); const std::string conf = base + "/telemetry.conf";
+    {   // ---- records round trip, seq, newest first, the cache limit
+        const std::string d = base + "/a";
+        {
+            TripStore s(d, conf, 3); CHECK(s.init() && s.ready() && exists(d + "/trips.db"));
+            CHECK(s.append(mkTrip(1)) && s.append(mkCharge(1)));
+            Record unk = mkTrip(2); unk.soc_start = -1; unk.t_ext_start_c = -999; unk.start_wall_s = 0; unk.end_wall_s = 0; unk.flags = F_POWER_LOSS | F_SIGN_SUSPECT; s.append(unk);
+            s.append(mkTrip(3)); auto v = s.recent(10); CHECK(v.size() == 3 && v[0].id == "abcd1234-3" && v[2].id == "abcd1234-c1" && v[0].seq == 4);   // cache keeps 3, newest first
+            CHECK(s.recent(2).size() == 2);
+        }
+        TripStore s(d, conf, 40); CHECK(s.init());
+        auto v = s.recent(10); CHECK(v.size() == 4 && v[0].id == "abcd1234-3" && v[3].id == "abcd1234-1");                 // reopened: all four, newest first
+        const Record& t = v[3]; CHECK(t.kind == Record::TRIP && near(t.dist_km, 13.3456, 1e-9) && near(t.soc_start, 80.5, 1e-9) && near(t.kwh_rem_end, 93.7, 1e-9) && t.start_wall_s == 1700000001 && t.flags == 4 && t.end_reason == "parked");
+        CHECK(near(t.duration_s(), 600, 1e-9) && t.boot_id == "abcd1234ffff0000" && t.seq == 1);
+        const Record& u = v[1]; CHECK(u.id == "abcd1234-2" && u.soc_start == -1 && u.t_ext_start_c == -999 && u.start_wall_s == 0 && u.flags == (F_POWER_LOSS | F_SIGN_SUSPECT));   // unknown stays unknown
+        CHECK(q(d + "/trips.db", "SELECT soc_start FROM records WHERE id='abcd1234-2'") == "NULL" && q(d + "/trips.db", "SELECT wall_start FROM records WHERE id='abcd1234-2'") == "NULL");
+        const Record& c = v[2]; CHECK(c.kind == Record::CHARGE && near(c.kwh_pack, 31.234, 1e-9) && near(c.soc_target, 80, 1e-9) && near(c.evse_v_avg, 240, 1e-9) && c.end_reason == "complete");
+        s.append(mkTrip(9)); CHECK(s.recent(1)[0].seq == 5);                                                                 // seq continues across the reopen
+        CHECK(!s.append(mkTrip(9)) && s.recent(1)[0].seq == 6);                                                              // a duplicate id is refused by the database, the record is still shown
     }
-    {   // lists are light (no tracks) unless asked; track(id) finds a track finished since this boot
-        const std::string d3 = base + "/trk"; TripStore s(d3, 1024); CHECK(s.init());
-        Record t = mkTrip(5); for (int k = 0; k < 5; ++k) { Point p; p.t_s = k * 2; p.lat = 37 + k * 0.001; p.lon = -122; t.track.push_back(p); }
-        CHECK(s.append(t) && s.recent(1)[0].track.empty() && s.recent(1, true)[0].track.size() == 5);
-        std::vector<Point> pts; CHECK(s.track("abcd1234-5", pts) && pts.size() == 5 && !s.track("nope", pts));
-        TripStore again(d3, 1024); CHECK(again.init() && !again.track("abcd1234-5", pts) && again.recent(1)[0].id == "abcd1234-5");   // after a restart the CSV row is there, the track is not
+    {   // ---- telemetry gates and tracks
+        const std::string d = base + "/b"; TripStore s(d, conf, 40); CHECK(s.init());
+        s.append(mkTrip(1, 10));                                                                                               // no telemetry.conf
+        CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-1'") == "NULL" && q(d + "/trips.db", "SELECT count(*) FROM track") == "0");
+        std::vector<Point> tr; CHECK(s.track("abcd1234-1", tr) && tr.size() == 10);                                            // the Trips tab still has the track (memory only)
+        put(conf, "url=https://example.invalid/x\ntoken=SECRET\n");
+        const TelemetryFlags f = readTelemetryFlags(conf); CHECK(f.enabled && !f.paused && f.include_track);
+        s.append(mkTrip(2, 10));
+        CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-2'") == "0" && q(d + "/trips.db", "SELECT count(*) FROM track WHERE seq=2") == "10" && q(d + "/trips.db", "SELECT track_points FROM records WHERE id='abcd1234-2'") == "10");
+        std::ifstream dbf(d + "/trips.db", std::ios::binary); const std::string raw((std::istreambuf_iterator<char>(dbf)), std::istreambuf_iterator<char>());
+        CHECK(raw.find("SECRET") == std::string::npos && raw.find("example.invalid") == std::string::npos);                 // the token never reaches the database
+        put(conf, "url=x\ninclude_track=0\n"); s.append(mkTrip(3, 10));
+        CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-3'") == "0" && q(d + "/trips.db", "SELECT count(*) FROM track WHERE seq=3") == "0");     // queued, but no GPS at all
+        put(conf, "url=x\npause=1\n"); s.append(mkTrip(4, 10)); CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-4'") == "NULL");
+        put(conf, "# a comment\n  pause = 0 \r\n  include_track = 1\r\n"); s.append(mkCharge(5)); CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-c5'") == "0");   // whitespace and CRLF tolerated
+        TripStore again(d, conf, 40); CHECK(again.init());
+        CHECK(again.track("abcd1234-2", tr) && tr.size() == 10 && near(tr[3].lat, 37.00003, 1e-9) && tr[3].t_s == 6 && !again.track("abcd1234-3", tr));   // after a restart the queued track comes from the database
     }
-    {   // reopen: seq continues, rows parse back to the same numbers
-        TripStore s(dir, 1024); CHECK(s.init());
-        auto v = s.recent(10); CHECK(v.size() == 3 && v[0].seq == 3 && v[0].kind == Record::TRIP && v[1].kind == Record::CHARGE);
-        CHECK(near(v[0].dist_km, 14.346, 1e-3) && near(v[0].kwh_out, 4.568, 1e-3) && near(v[0].kwh_regen, 0.9, 1e-3) && v[0].soc_start == 80.5 && v[0].flags == 4 && v[0].end_reason == "parked");
-        CHECK(near(v[0].duration_s(), 600, 0.5) && v[0].start_wall_s == 1700000002 && v[0].end_wall_s == 1700000602 && near(v[0].odo_end_km, 12357, 0.1) && near(v[0].coverage, 0.97, 0.01));
-        CHECK(near(v[1].kwh_pack, 31.234, 1e-3) && near(v[1].peak_kw, 48.2, 0.05) && near(v[1].charge_s, 3600, 0.5) && near(v[1].soc_target, 80, 0.01) && v[1].end_reason == "complete");
-        CHECK(s.append(mkTrip(3)) && s.recent(1)[0].seq == 4);
+    {   // ---- the queued-track cap: the oldest track goes first, the records stay
+        const std::string d = base + "/c"; put(conf, "url=x\n"); TripStore s(d, conf, 40); CHECK(s.init());
+        s.append(mkTrip(1, 200000)); s.append(mkTrip(2, 200000)); s.append(mkTrip(3, 200000));
+        CHECK(q(d + "/trips.db", "SELECT count(*) FROM track WHERE seq=1") == "0" && q(d + "/trips.db", "SELECT count(*) FROM track WHERE seq=3") == "200000" && q(d + "/trips.db", "SELECT count(*) FROM records") == "3");
     }
-    {   // a torn last line (power cut mid-append) is skipped; a later append still works and the seq keeps counting
-        { std::ofstream f(dir + "/trips.csv", std::ios::app); f << "1,99,torn-row,abcd,17000"; }          // no newline, too few columns
-        TripStore s(dir, 1024); CHECK(s.init()); auto v = s.recent(10);
-        CHECK(v.size() == 4 && v[0].id == "abcd1234-3");
-        CHECK(s.append(mkTrip(4)));                                                                        // appended after the torn bytes: that one line is lost, the next survive
-        TripStore s2(dir, 1024); CHECK(s2.init() && s2.recent(10).size() >= 4);
+    {   // ---- the checkpoint
+        const std::string d = base + "/d"; { TripStore s(d, conf, 40); CHECK(s.init() && s.readCheckpoint().empty()); CHECK(s.writeCheckpoint("a=1\nb=2\n") && s.readCheckpoint() == "a=1\nb=2\n"); CHECK(s.writeCheckpoint("c=3\n") && s.readCheckpoint() == "c=3\n"); }
+        TripStore s(d, conf, 40); CHECK(s.init() && s.readCheckpoint() == "c=3\n"); CHECK(s.writeCheckpoint("") && s.readCheckpoint().empty());
     }
-    {   // header-driven: reordered/extra/missing columns
-        Record out; const std::string head = "v,id,extra,dist_km,seq\n";
-        CHECK(TripStore::parseRow(Record::TRIP, head, "1,idx,whatever,7.5,42\n", out) && out.id == "idx" && near(out.dist_km, 7.5, 1e-9) && out.seq == 42);
-        CHECK(!TripStore::parseRow(Record::TRIP, head, "1,idx,7.5\n", out));                           // wrong column count
-        CHECK(!TripStore::parseRow(Record::TRIP, head, "1,,x,7.5,42\n", out));                          // no id
-        CHECK(!TripStore::parseRow(Record::TRIP, "unknown,columns\n", "a,b\n", out));
-        Record bad = mkTrip(9); bad.id = "has,comma\nnewline"; std::string row = TripStore::row(bad); CHECK(lines(row) == 1);       // commas/newlines in text cannot break the file
-        Record back; CHECK(TripStore::parseRow(Record::TRIP, TripStore::header(Record::TRIP), row, back) && back.id == "has comma newline");
+    {   // ---- a corrupt file is set aside, a fresh one started; an unusable directory is reported
+        const std::string d = base + "/e"; mkdir(d.c_str(), 0755); put(d + "/trips.db", std::string(5000, 'x'));
+        TripStore s(d, conf, 40); CHECK(s.init() && exists(d + "/trips.db.bad") && s.append(mkTrip(1)) && s.recent(5).size() == 1);
+        CHECK(!TripStore("/proc/nonexistent/x", conf, 40).init());
+        TripStore n("/proc/nonexistent/x", conf, 40); CHECK(!n.init() && !n.ready() && !n.append(mkTrip(1)) && n.recent(5).size() == 1);                      // not saved, still shown
     }
-    {   // rotation: past max_kb the file is renamed to .1 and a fresh one (with a header) starts; the cache and seq are unaffected
-        const std::string d2 = base + "/rot"; TripStore s(d2, 16);
-        CHECK(s.init()); for (int i = 0; i < 400; ++i) CHECK(s.append(mkTrip(i)) || true);
-        CHECK(exists(d2 + "/trips.csv.1") && exists(d2 + "/trips.csv"));
-        CHECK(slurp(d2 + "/trips.csv").rfind("v,seq,", 0) == 0 && slurp(d2 + "/trips.csv.1").rfind("v,seq,", 0) == 0);
-        struct stat st; ::stat((d2 + "/trips.csv").c_str(), &st); CHECK(st.st_size < 17 * 1024 + 400);   // never far past the limit
-        CHECK(s.recent(1)[0].seq == 400);
-        TripStore r(d2, 16, 1000); CHECK(r.init() && r.recent(1)[0].seq == 400 && r.recent(1000).size() > 50);   // reading back spans both files
-    }
-    {   // checkpoint: atomic, readable, replaced, cleared
-        TripStore s(dir, 1024); CHECK(s.init());
-        CHECK(s.writeCheckpoint("[record]\nkind=trip\n[end]\n") && s.readCheckpoint() == "[record]\nkind=trip\n[end]\n" && !exists(dir + "/inprogress.ckpt.tmp"));
-        CHECK(s.writeCheckpoint("second") && s.readCheckpoint() == "second");
-        CHECK(s.writeCheckpoint("") && s.readCheckpoint().empty() && !exists(dir + "/inprogress.ckpt"));
-        CHECK(s.writeCheckpoint(""));                                                                  // clearing nothing is fine
-    }
-    {   // unusable directory: init false, nothing throws, records still cached for the screen
-        TripStore s("/proc/nonexistent/x/y", 64); CHECK(!s.init() && !s.ready());
-        CHECK(!s.append(mkTrip(1)) && s.recent(5).size() == 1 && !s.writeCheckpoint("x"));
-        const std::string rof = base + "/ro"; ::mkdir(rof.c_str(), 0555);
-        if (::geteuid() != 0) { TripStore t(rof + "/sub", 64); CHECK(!t.init()); }                    // root can write anywhere: only meaningful as a user
+    if (argc > 1) {   // ---- a database for the uploader test: the real schema, queued rows, one with a track
+        const std::string d = argv[1]; system(("rm -rf '" + d + "' && mkdir -p '" + d + "'").c_str()); put(d + "/telemetry.conf", "url=https://example.invalid\ntoken=T\n");
+        TripStore s(d, d + "/telemetry.conf", 40); CHECK(s.init());
+        Record unk = mkTrip(2); unk.soc_start = -1; unk.start_wall_s = 0; s.append(mkTrip(1, 5)); s.append(unk); s.append(mkCharge(1));
     }
     std::printf(fails ? "TRIPSTORE TEST FAILED (%d)\n" : "TRIPSTORE TEST PASSED (ALL PASSED)\n", fails);
     return fails ? 1 : 0;

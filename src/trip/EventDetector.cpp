@@ -14,9 +14,7 @@ const char* eventName(EventType t) {
 
 EventConfig EventConfig::from(const Config& c) {
     EventConfig e;
-    e.pack_temp_hi_c = c.ev_pack_temp_hi_c; e.pack_temp_rearm_c = c.ev_pack_temp_rearm_c;
-    e.lv_low_v = c.ev_lv_low_v; e.lv_rearm_v = c.ev_lv_rearm_v; e.lv_hold_s = c.ev_lv_hold_s;
-    e.batt_levels = parseLevels(c.ev_batt_levels); e.precond = c.ev_precond_toast; e.mask = c.ev_events_mask;
+    e.pack_temp_hi_c = c.ev_pack_temp_hi_c; e.lv_low_v = c.ev_lv_low_v; e.batt_levels = parseLevels(c.ev_batt_levels);
     return e;
 }
 
@@ -42,8 +40,6 @@ std::vector<Event> EventDetector::tick(const obd::Snapshot& s) {
     std::vector<Event> out;
     const int64_t now = s.now_ms;
     auto emit = [&](EventType t, int sev, int icon, std::string text, double value) {
-        if (cfg_.mask != -1 && !(cfg_.mask & (1 << t))) return;                 // -1 = every event; any other value is a bit mask (a mask with high bits set is negative too)
-        if ((t == EV_PRECOND_STARTED || t == EV_PRECOND_DONE) && !cfg_.precond) return;
         Event e; e.type = t; e.severity = sev; e.icon = icon; e.text = std::move(text); e.value = value; e.mono_ms = now; out.push_back(std::move(e));
     };
     auto fmt = [](const char* f, double a) { char b[96]; std::snprintf(b, sizeof b, f, a); return std::string(b); };

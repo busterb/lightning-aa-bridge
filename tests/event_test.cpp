@@ -1,4 +1,4 @@
-// trip::EventDetector: debounce, hysteresis, first-sample baseline, stale fields, the per-event mask. Pure logic, one synthetic OBD snapshot per second.
+// trip::EventDetector: debounce, hysteresis, first-sample baseline, stale fields. Pure logic, one synthetic OBD snapshot per second.
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -110,12 +110,6 @@ int main() {
     }
     {   // stale charge state: nothing about plugging fires, and nothing breaks when it comes back
         Run r; In in; r.go(in, 3); in.state_ok = false; in.chg = obd::CHG_CHARGING; r.go(in, 60); CHECK(r.ev.empty());
-    }
-    {   // the per-event mask and the precondition switch
-        EventConfig c; c.mask = ~((1 << EV_PLUGGED) | (1 << EV_UNPLUGGED)); Run r(c); In in; r.go(in, 3); in.chg = obd::CHG_CHARGING; in.pack_kw = -10; r.go(in, 30);
-        CHECK(r.n(EV_PLUGGED) == 0 && r.n(EV_CHARGE_STARTED) == 1);
-        EventConfig z; z.mask = 0; Run n(z); In i2; n.go(i2, 3); i2.chg = obd::CHG_CHARGING; i2.pack_kw = -10; n.go(i2, 30); CHECK(n.ev.empty());
-        EventConfig p; p.precond = false; Run q(p); In i3; q.go(i3, 3); i3.thermal = obd::THM_HEAT; q.go(i3, 60); CHECK(q.n(EV_PRECOND_STARTED) == 0);
     }
     {   // reset() forgets the baseline
         Run r; In in; in.chg = obd::CHG_CHARGING; in.pack_kw = -10; r.go(in, 20); r.d.reset(); in.chg = obd::CHG_NOT_READY; r.go(in, 30); CHECK(r.ev.empty());

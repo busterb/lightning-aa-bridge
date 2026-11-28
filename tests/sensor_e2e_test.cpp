@@ -68,7 +68,6 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> l(snap_m);
         CHECK(std::fabs(lastSnap.lat.v - 37.7749) < 1e-6 && std::fabs(lastSnap.lon.v + 122.4194) < 1e-6 && lastSnap.sats_in_use.v == 7 && lastSnap.sats_in_view.v == 11 && lastSnap.fuel_level.v == 78 && lastSnap.range_m.v == 312000, "snapshot values are decoded and scaled");
         CHECK(lastSnap.speed_mps.ok && lastSnap.gear.ok && lastSnap.parking_brake.ok, "readings from earlier batches are still in the merged snapshot");
-        CHECK(!lastSnap.items23.empty() && lastSnap.items23[0].path == "1.1" && lastSnap.items23[0].i == 231, "the undecoded type 23 payload was walked");
     }
     truck.stop(); piTruck.stop(); piPhone.stop(); phone.stop(); t1.join(); t2.join(); t3.join(); t4.join();
     printf(fails ? "SENSOR E2E FAILED\n" : "SENSOR E2E ALL PASSED\n"); return fails ? 1 : 0;

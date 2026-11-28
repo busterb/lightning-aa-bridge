@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(SQLite3 REQUIRED)
 find_package(Protobuf REQUIRED)
 
 pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0)
@@ -88,13 +89,13 @@ add_executable(aa-bridge
     src/device/VideoSource.cpp
     src/trip/EventDetector.cpp
     src/trip/TripStore.cpp
-    src/trip/Spool.cpp
     src/compositor/CameraSource.cpp
     ${AA_UI_SOURCES}
 )
 
 target_link_libraries(aa-bridge
     AASDK::aasdk
+    SQLite::SQLite3
     OpenSSL::SSL
     OpenSSL::Crypto
     ${Protobuf_LIBRARIES}
@@ -214,12 +215,10 @@ target_link_libraries(toast-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${G
 add_executable(trip-test tests/trip_test.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
 target_link_libraries(trip-test pthread util)
 add_executable(tripstore-test tests/tripstore_test.cpp src/trip/TripStore.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
-target_link_libraries(tripstore-test pthread util)
+target_link_libraries(tripstore-test SQLite::SQLite3 pthread util)
 add_executable(trips-ui-test tests/trips_ui_test.cpp ${AA_UI_SOURCES})
 target_include_directories(trips-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(trips-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
-add_executable(spool-test tests/spool_test.cpp src/trip/Spool.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
-target_link_libraries(spool-test pthread util)
 add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)

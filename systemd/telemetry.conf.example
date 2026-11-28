@@ -1,7 +1,7 @@
 # aa-bridge telemetry. Copy to /etc/aa-bridge/telemetry.conf and chmod 600 (it holds the token).
 # NOTHING is recorded for upload until that file exists. Delete it, or set pause=1, to stop at any time.
 #
-# Trips (with their GPS track) and charge sessions are written to /var/lib/aa-bridge/spool and sent to your server when the USB Wi-Fi adapter (iface) is connected to
+# Trips (with their GPS track) and charge sessions are queued in /var/lib/aa-bridge/trips.db and sent to your server when the USB Wi-Fi adapter (iface) is connected to
 # a network named in ssids. The bridge itself never touches the network. Protocol and a reference receiver: tools/telemetry-receiver/.
 url=https://example.com/aa-bridge
 token=

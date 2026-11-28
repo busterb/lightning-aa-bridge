@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev \
     libprotobuf-dev protobuf-compiler libboost-all-dev libbluetooth-dev libglib2.0-dev libusb-1.0-0-dev \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
-    python3 libabsl-dev && rm -rf /var/lib/apt/lists/*
+    python3 libabsl-dev libsqlite3-dev && rm -rf /var/lib/apt/lists/*
 # aasdk: the OpenCarDev fork ships aap_protobuf and installs a CMake package (AASDK::aasdk, AAPProto::aap_protobuf)
 RUN git clone --depth 1 https://github.com/opencardev/aasdk.git /opt/aasdk-src \
  && cmake -S /opt/aasdk-src -B /opt/aasdk-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \

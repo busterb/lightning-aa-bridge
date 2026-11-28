@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""scripts/aa-bridge-upload.py against loopback servers (a scripted stub for HTTP answers, the real tools/telemetry-receiver for a round trip) and a stub nmcli.
+"""scripts/aa-bridge-upload.py against loopback servers (a scripted stub for HTTP answers, the real tools/telemetry-receiver for a round trip), a stub nmcli and a
+trips.db. AA_FIXTURE_DB=<dir written by `tripstore-test <dir>`> also runs it against the database the C++ code really writes (catches schema drift).
 usage: python3 tests/upload_test.py   (prints "UPLOAD ALL PASSED")"""
-import json, os, shutil, stat, subprocess, sys, tempfile, threading, unittest
+import json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +10,14 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "telemetry-receiver"))
 import receiver
 UP = os.path.join(ROOT, "scripts", "aa-bridge-upload.py")
 TOKEN = "SUPERSECRETTOKEN123"
+
+
+NUM = ["coverage", "soc_start", "soc_end", "kwh_remaining_start", "kwh_remaining_end", "odo_start_km", "odo_end_km", "t_ext_start_c", "t_ext_end_c", "distance_km", "kwh_out",
+       "kwh_regen", "max_kph", "t_pack_max_c", "kwh_pack", "kwh_by_counter", "peak_kw", "avg_kw", "charge_s", "precond_s", "soc_target", "evse_v_avg", "evse_a_max",
+       "t_pack_start_c", "t_pack_end_c"]
+SCHEMA = ("CREATE TABLE records(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, boot_id TEXT, start_mono_ms INTEGER, end_mono_ms INTEGER,"
+          "wall_start INTEGER, wall_end INTEGER, wall_est INTEGER, flags INTEGER, end_reason TEXT, track_points INTEGER, " + ", ".join(n + " REAL" for n in NUM) + ", up INTEGER);"
+          "CREATE TABLE track(seq INTEGER NOT NULL, i INTEGER NOT NULL, t_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, heading REAL, PRIMARY KEY(seq, i)) WITHOUT ROWID;")
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -37,8 +46,8 @@ def serve(handler):
 class Upload(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
-        self.spool = os.path.join(self.d, "spool")
-        os.makedirs(self.spool)
+        self.db = os.path.join(self.d, "trips.db")
+        sqlite3.connect(self.db).executescript(SCHEMA)
         self.nm_line, self.nm_ssid = "wlan1:connected:home", "uno"
         nmcli = os.path.join(self.d, "nmcli")
         with open(nmcli, "w") as f:
@@ -61,24 +70,34 @@ class Upload(unittest.TestCase):
     def conf(self, url=None, extra="", ssids="uno, Guest Net", token=TOKEN):
         open(os.path.join(self.d, "telemetry.conf"), "w").write("url=%s\ntoken=%s\nssids=%s\n%s\n" % (url or self.url, token, ssids, extra))
 
-    def mk(self, *names):
-        for i, n in enumerate(names):
-            p = os.path.join(self.spool, n + ".json")
-            open(p, "w").write(json.dumps({"v": 1, "id": n, "kind": "trip"}) + "\n")
-            os.utime(p, (1000 + i, 1000 + i))                 # distinct mtimes: a deterministic oldest-first order
+    def mk(self, *names, points=0, up=0):
+        c = sqlite3.connect(self.db)
+        for n in names:
+            kind = "charge" if n.startswith("c") else "trip"
+            c.execute("INSERT INTO records(id,kind,boot_id,start_mono_ms,end_mono_ms,wall_start,flags,end_reason,track_points,distance_km,soc_start,kwh_pack,up) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (n, kind, "boot1", 5000, 605000, None, 2, "parked", points, 12.5, None, 31.2, up))
+            seq = c.execute("SELECT seq FROM records WHERE id=?", (n,)).fetchone()[0]
+            for i in range(points):
+                c.execute("INSERT INTO track VALUES(?,?,?,?,?,?,?,?)", (seq, i, i * 2, 37.0 + i * 1e-5, -122.0, 12.34, 50.55, 90))
+        c.commit()
+        c.close()
 
     def run_up(self, **env):
-        e = dict(os.environ, AA_TELEMETRY_CONF=os.path.join(self.d, "telemetry.conf"), AA_SPOOL_DIR=self.d, AA_STATUS_FILE=os.path.join(self.d, "status.json"),
+        e = dict(os.environ, AA_TELEMETRY_CONF=os.path.join(self.d, "telemetry.conf"), AA_DB=self.db, AA_STATUS_FILE=os.path.join(self.d, "status.json"),
                  AA_LOG=os.path.join(self.d, "up.log"), AA_NMCLI=os.path.join(self.d, "nmcli"), AA_MAIN_CONF=os.path.join(self.d, "none.conf"), **env)
         subprocess.run([sys.executable, UP], env=e, check=True, timeout=60)
         return open(e["AA_LOG"]).read() if os.path.exists(e["AA_LOG"]) else ""
 
-    def left(self):
-        return sorted(n[:-5] for n in os.listdir(self.spool) if n.endswith(".json"))
+    def state(self):
+        """{id: up} and the number of track rows left."""
+        c = sqlite3.connect(self.db)
+        r = dict(c.execute("SELECT id, up FROM records").fetchall())
+        n = c.execute("SELECT count(*) FROM track").fetchone()[0]
+        c.close()
+        return r, n
 
-    def bad(self):
-        p = os.path.join(self.spool, "bad")
-        return sorted(os.listdir(p)) if os.path.isdir(p) else []
+    def pending(self):
+        return sorted(k for k, v in self.state()[0].items() if v == 0)
 
     # ---- nothing happens unless everything is in place
     def test_gates(self):
@@ -102,50 +121,61 @@ class Upload(unittest.TestCase):
         open(os.path.join(self.d, "status.json"), "w").write('{"mode":"aa","phone":true}')
         self.run_up()
         self.assertEqual(Stub.seen, [])                        # not one request in any of those cases
-        self.assertEqual(self.left(), ["a"])
+        self.assertEqual(self.pending(), ["a"])
         self.conf(extra="upload_during_session=1")
         self.run_up()
         self.assertEqual(len(Stub.seen), 1)
 
-    # ---- happy path: order, headers, deletion, no token in the log, no redirect following
-    def test_send_and_delete(self):
-        self.mk("t2", "t1", "c1")
+    # ---- happy path: order, headers, status, the track goes with the trip, no token in the log
+    def test_send_and_mark(self):
+        self.mk("t2", points=3)
+        self.mk("t1", "c1")
         log = self.run_up()
-        self.assertEqual(self.left(), [])
-        self.assertEqual([s[2] for s in Stub.seen], ["t2", "t1", "c1"])          # oldest mtime first
+        states, tracks = self.state()
+        self.assertEqual(states, {"t2": 1, "t1": 1, "c1": 1})
+        self.assertEqual(tracks, 0)                              # the GPS points are deleted once the server has them
+        self.assertEqual([s[2] for s in Stub.seen], ["t2", "t1", "c1"])          # oldest first
         self.assertTrue(all(s[0] == "/v1/ingest" and s[1] == "Bearer " + TOKEN for s in Stub.seen))
         self.assertNotIn("SUPERSECRET", log)
         self.assertIn("sent 3", log)
+        self.run_up()
+        self.assertEqual(len(Stub.seen), 3)                      # nothing queued: no request
 
     def test_answers(self):
-        self.mk("a", "b", "c", "d")
+        self.mk("a", "b", "c", "d", points=2)
         Stub.answers = [409, 400, 422, 200]
         self.run_up()
-        self.assertEqual(self.left(), [])                       # 409 deleted, 200 deleted
-        self.assertEqual(self.bad(), ["b.json", "c.json"])      # 400 and 422: this document is bad
+        self.assertEqual(self.state(), ({"a": 1, "b": 2, "c": 2, "d": 1}, 0))     # 409 and 200: sent; 400 and 422: this document is bad, never retried
 
-    def test_wrong_url_or_token_strands_nothing(self):          # the old script moved everything to bad/ on a 404
+    def test_wrong_url_or_token_strands_nothing(self):          # the old script moved everything away on a 404
         for code in (401, 403, 404, 405, 413, 415, 429, 500, 503, 302):
             Stub.answers, Stub.seen = [code], []
-            self.mk("a", "b")
+            self.mk("a", "b", points=2)
             log = self.run_up()
-            self.assertEqual(self.left(), ["a", "b"], code)
-            self.assertEqual(self.bad(), [], code)
-            self.assertEqual(len(Stub.seen), 1, code)           # the run stops at the first failure (and a redirect is not followed)
+            self.assertEqual(self.pending(), ["a", "b"], code)
+            self.assertEqual(self.state()[1], 4, code)           # the tracks stay too
+            self.assertEqual(len(Stub.seen), 1, code)            # the run stops at the first failure (and a redirect is not followed)
             self.assertIn("stopped: HTTP %d" % code, log)
-            for n in self.left():
-                os.remove(os.path.join(self.spool, n + ".json"))
+            c = sqlite3.connect(self.db)
+            c.executescript("DELETE FROM records; DELETE FROM track;")
+            c.close()
 
     def test_no_answer_and_tls(self):
         self.mk("a")
         self.conf(url="https://127.0.0.1:%d" % self.stub.server_port)           # TLS to a plain-HTTP port: the handshake fails, verification is never skipped
         log = self.run_up()
-        self.assertEqual(self.left(), ["a"])
+        self.assertEqual(self.pending(), ["a"])
         self.assertEqual(Stub.seen, [])
         self.assertNotIn("SUPERSECRET", log)
         self.conf(url="http://127.0.0.1:1")                                       # nothing listening
         self.assertIn("stopped: no answer", self.run_up())
-        self.assertEqual(self.left(), ["a"])
+        self.assertEqual(self.pending(), ["a"])
+
+    def test_not_queued_rows_are_never_sent(self):              # up IS NULL: recorded while telemetry was off
+        self.mk("a", up=None)
+        self.mk("b", up=1)
+        self.run_up()
+        self.assertEqual(Stub.seen, [])
 
     # ---- the real reference receiver, over loopback
     def test_round_trip(self):
@@ -154,23 +184,46 @@ class Upload(unittest.TestCase):
         try:
             url = "http://127.0.0.1:%d" % srv.server_port
             self.conf(url=url, token="averysecrettoken0123456789")
-            self.mk("b1-1", "b1-c1")
-            open(os.path.join(self.spool, "garbage.json"), "w").write("not json at all\n")
+            self.mk("b1-1", "c1", points=4)
             self.run_up()
-            self.assertTrue(os.path.exists(os.path.join(data, "trip", "b1-1.json")))
-            self.assertEqual(self.left(), [])
-            self.assertEqual(self.bad(), ["garbage.json"])
-            self.mk("b1-1")                                       # same id again: 409, deleted, stored once
-            open(os.path.join(self.spool, "b1-1.json"), "w").write('{"v":1,"id":"b1-1","kind":"trip","data":{"x":99}}')
+            got = json.load(open(os.path.join(data, "trip", "b1-1.json")))
+            self.assertEqual((got["v"], got["kind"], got["wall_start"], got["truncated"], got["sign_suspect"], got["duration_s"], got["data"]["distance_km"], got["data"]["soc_start"]),
+                             (1, "trip", None, True, False, 600, 12.5, None))
+            self.assertEqual(len(got["data"]["track"]["points"]), 4)
+            self.assertEqual(got["data"]["track"]["points"][1], [2, 37.00001, -122.0, 12.3, 50.5, 90])
+            self.assertEqual(json.load(open(os.path.join(data, "charge", "c1.json")))["data"]["kwh_pack"], 31.2)
+            self.assertEqual(self.pending(), [])
+            c = sqlite3.connect(self.db)                        # a crash between the POST and the status update: the next run sends it again and the server says 409
+            c.execute("UPDATE records SET up=0 WHERE id='b1-1'")
+            c.commit()
+            c.close()
             self.run_up()
-            self.assertEqual(self.left(), [])
-            self.assertNotIn("99", open(os.path.join(data, "trip", "b1-1.json")).read())
+            self.assertEqual(self.state()[0]["b1-1"], 1)
             self.conf(url=url, token="wrongtokenwrongtoken")
             self.mk("b2-1")
             log = self.run_up()
-            self.assertEqual(self.left(), ["b2-1"])
+            self.assertEqual(self.pending(), ["b2-1"])
             self.assertFalse(os.path.exists(os.path.join(data, "trip", "b2-1.json")))
             self.assertNotIn("wrongtoken", log)
+        finally:
+            srv.shutdown()
+
+    @unittest.skipUnless(os.environ.get("AA_FIXTURE_DB"), "needs the database written by tripstore-test")
+    def test_database_written_by_the_bridge(self):
+        fx = os.environ["AA_FIXTURE_DB"]
+        shutil.copy(os.path.join(fx, "trips.db"), self.db)
+        data = os.path.join(self.d, "received")
+        srv = serve(receiver.make_handler(b"averysecrettoken0123456789", data))
+        try:
+            self.conf(url="http://127.0.0.1:%d" % srv.server_port, token="averysecrettoken0123456789")
+            self.run_up()
+            self.assertEqual(self.pending(), [])
+            self.assertEqual(sorted(os.listdir(os.path.join(data, "trip"))), ["abcd1234-1.json", "abcd1234-2.json"])
+            t1 = json.load(open(os.path.join(data, "trip", "abcd1234-1.json")))
+            self.assertEqual((t1["boot_id"], t1["wall_start"], t1["duration_s"], t1["data"]["distance_km"], len(t1["data"]["track"]["points"])), ("abcd1234ffff0000", 1700000001, 600, 13.3456, 5))
+            self.assertIsNone(json.load(open(os.path.join(data, "trip", "abcd1234-2.json")))["data"]["soc_start"])           # unknown stays null
+            c1 = json.load(open(os.path.join(data, "charge", "abcd1234-c1.json")))
+            self.assertEqual((c1["data"]["kwh_pack"], c1["data"]["soc_target"], c1["data"]["evse_v_avg"], c1["end_reason"]), (31.234, 80.0, 240.0, "complete"))
         finally:
             srv.shutdown()
 

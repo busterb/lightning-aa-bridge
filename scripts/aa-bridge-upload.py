@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""aa-bridge-upload -- send the spooled trip/charge JSON files to the user's server. Separate from the bridge on purpose: the bridge has no network code,
+"""aa-bridge-upload -- send the queued trip and charge records (trips.db) to the user's server. Separate from the bridge on purpose: the bridge has no network code,
 the Pi is powered off with the truck at any moment, and an upload that fails must never touch Android Auto.
 
 Runs from a systemd timer and from the NetworkManager dispatcher (when the USB Wi-Fi adapter connects). It does nothing unless ALL of these hold:
   * /etc/aa-bridge/telemetry.conf exists, has url= and token=, and does not say pause=1
   * the adapter (iface=, default wlan1) is connected to an SSID listed in ssids= (an allowlist: empty/missing means "never")
   * no Android Auto session is running (the phone is connected), unless upload_during_session=1
-Per file, oldest first: POST <url>/v1/ingest with Authorization: Bearer <token> and Idempotency-Key: <the record id>.
-  2xx or 409 (already stored) -> delete the file.  400 or 422 (the server says THIS document is bad) -> move it to spool/bad/ and carry on.
+Per record (trips.db rows with up=0, oldest first): POST <url>/v1/ingest with Authorization: Bearer <token> and Idempotency-Key: <the record id>.
+  2xx or 409 (already stored) -> up=1 and the GPS track rows are deleted.  400 or 422 (the server says THIS document is bad) -> up=2 (kept, never retried) and carry on.
   Anything else (401, 404, 5xx, redirects, no network, TLS failure ...) -> keep every file and stop; the next timer run retries.
   A wrong URL or token therefore never strands data. TLS verification is never disabled, redirects are never followed (the token would go along).
 The URL must be https:// (plain http only for 127.0.0.1/localhost/::1, for testing). The token is never logged.
-Tests redirect paths and nmcli: AA_TELEMETRY_CONF AA_MAIN_CONF AA_SPOOL_DIR AA_STATUS_FILE AA_LOG AA_NMCLI.
+Tests redirect paths and nmcli: AA_TELEMETRY_CONF AA_MAIN_CONF AA_DB AA_STATUS_FILE AA_LOG AA_NMCLI.
 """
-import glob, json, os, shutil, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 CONF = os.environ.get("AA_TELEMETRY_CONF", "/etc/aa-bridge/telemetry.conf")
 MAIN_CONF = os.environ.get("AA_MAIN_CONF", "/etc/aa-bridge/aa-bridge.conf")
@@ -74,17 +74,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def send(opener, url, token, path):
+COMMON = ["coverage", "soc_start", "soc_end", "kwh_remaining_start", "kwh_remaining_end", "odo_start_km", "odo_end_km", "t_ext_start_c", "t_ext_end_c"]
+FIELDS = {"trip": COMMON + ["distance_km", "kwh_out", "kwh_regen", "max_kph", "t_pack_max_c", "track_points"],
+          "charge": COMMON + ["kwh_pack", "kwh_by_counter", "peak_kw", "avg_kw", "charge_s", "precond_s", "soc_target", "evse_v_avg", "evse_a_max", "t_pack_start_c", "t_pack_end_c"]}
+
+
+def document(db, r, device, with_track):
+    """The protocol-v1 JSON for one trips.db row. SI units; NULL (unknown) stays null, never a made-up number."""
+    data = {k: r[k] for k in FIELDS[r["kind"]]}
+    if r["kind"] == "trip" and with_track:
+        pts = db.execute("SELECT t_s,lat,lon,alt_m,kph,heading FROM track WHERE seq=? ORDER BY i", (r["seq"],)).fetchall()
+        if pts:
+            data["track"] = {"columns": ["t_s", "lat", "lon", "alt_m", "kph", "heading"],
+                             "points": [[p[0], round(p[1], 7), round(p[2], 7), round(p[3], 1), round(p[4], 1), round(p[5])] for p in pts]}
+    return {"v": 1, "id": r["id"], "kind": r["kind"], "device": device, "boot_id": r["boot_id"], "seq": r["seq"], "units": "si",
+            "start_mono_s": r["start_mono_ms"] // 1000, "duration_s": round((r["end_mono_ms"] - r["start_mono_ms"]) / 1000),
+            "wall_start": r["wall_start"], "wall_end": r["wall_end"], "wall_est": bool(r["wall_est"]), "truncated": bool(r["flags"] & 2),
+            "sign_suspect": bool(r["flags"] & 1), "flags": r["flags"], "end_reason": r["end_reason"], "data": data}
+
+
+def send(opener, url, token, doc):
     """Returns the HTTP status, or None when there was no answer (network, TLS, timeout)."""
-    with open(path, "rb") as f:
-        body = f.read()
-    try:
-        doc = json.loads(body)
-        rid = doc["id"] if isinstance(doc, dict) and isinstance(doc.get("id"), str) else None
-    except ValueError:
-        rid = None
-    req = urllib.request.Request(url + "/v1/ingest", data=body, method="POST", headers={
-        "Authorization": "Bearer " + token, "Idempotency-Key": rid or os.path.basename(path)[:-5], "Content-Type": "application/json"})
+    req = urllib.request.Request(url + "/v1/ingest", data=json.dumps(doc).encode(), method="POST", headers={
+        "Authorization": "Bearer " + token, "Idempotency-Key": doc["id"], "Content-Type": "application/json"})
     try:
         with opener.open(req, timeout=30) as r:
             return r.status
@@ -111,10 +123,13 @@ def main():
     if not ssids:
         return log("ssids= is empty: no network is allowed (set it to the home network name)")
 
-    spool = os.environ.get("AA_SPOOL_DIR") or readconf(MAIN_CONF).get("trip_log_dir") or "/var/lib/aa-bridge"
-    spool = os.path.join(spool, "spool")
-    files = sorted(glob.glob(os.path.join(spool, "*.json")), key=os.path.getmtime)
-    if not files:
+    dbfile = os.environ.get("AA_DB") or os.path.join(readconf(MAIN_CONF).get("trip_log_dir") or "/var/lib/aa-bridge", "trips.db")
+    if not os.path.exists(dbfile):                                  # connect() would create it
+        return
+    db = sqlite3.connect(dbfile, timeout=30)
+    db.row_factory = sqlite3.Row
+    rows = db.execute("SELECT * FROM records WHERE up = 0 ORDER BY seq").fetchall()
+    if not rows:
         return
 
     ssid = current_ssid(c.get("iface", "wlan1"))
@@ -129,19 +144,20 @@ def main():
     opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ctx))
     sent = bad = 0
     stopped = ""
-    for f in files:
-        code = send(opener, url, token, f)
+    for r in rows:
+        code = send(opener, url, token, document(db, r, c.get("device", "aa-bridge"), c.get("include_track") != "0"))
         if code is not None and (200 <= code < 300 or code == 409):
-            os.unlink(f)
-            sent += 1
+            up = 1
         elif code in (400, 422):
-            os.makedirs(os.path.join(spool, "bad"), exist_ok=True)
-            shutil.move(f, os.path.join(spool, "bad", os.path.basename(f)))
-            bad += 1
-            log("HTTP %d: moved %s to bad/" % (code, os.path.basename(f)))
+            up = 2
+            log("HTTP %d: rejected %s" % (code, r["id"]))
         else:
-            stopped = "HTTP %d on %s" % (code, os.path.basename(f)) if code else "no answer"
+            stopped = "HTTP %d on %s" % (code, r["id"]) if code else "no answer"
             break
+        with db:                                                    # one transaction: the status and the end of the GPS track together
+            db.execute("UPDATE records SET up = ? WHERE seq = ?", (up, r["seq"]))
+            db.execute("DELETE FROM track WHERE seq = ?", (r["seq"],))
+        sent, bad = sent + (up == 1), bad + (up == 2)
     log("sent %d, rejected %d%s" % (sent, bad, ", stopped: " + stopped if stopped else ""))
 
 

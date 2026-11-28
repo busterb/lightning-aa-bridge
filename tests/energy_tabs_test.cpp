@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
         set(v.speed_mps, 13.4112); set(v.gear, 101); set(v.parking_brake, true); set(v.night, false); set(v.driving_status, 26); set(v.fuel_level, 78.0); set(v.range_m, 312000.0); set(v.low_fuel, false);
         set(v.lat, 37.7749); set(v.lon, -122.4194); set(v.alt_m, 12.34); set(v.accuracy_m, 5.0); set(v.bearing_deg, 90.0); set(v.loc_speed_mps, 13.4); set(v.sats_in_use, 7); set(v.sats_in_view, 11);
         set(v.cruise_engaged, true); set(v.cruise_set_mps, 29.0576);
-        set(v.raw23, std::string("x")); vehicle::RawItem it; it.path = "1.2.1"; it.kind = 'v'; it.i = 3175; v.items23.push_back(it);
+        set(v.raw23, std::string("\x0a\x1b\x12", 3));
         ui->setVehicleSnapshot(v);
         tap(*ui, ID_ETAB0 + 3); CHECK(ui->energyTab() == 3);
         Model m = ui->modelSnapshot();
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
         const auto* rg = row(m, "Range (truck)"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
         const auto* dr = row(m, "Driving status"); CHECK(dr && dr->value == "no keyboard, no config, short msgs");
         const auto* cr = row(m, "Cruise control"); CHECK(cr && cr->value == "set 65 mph");
-        const auto* t23 = row(m, "Type 23   1.2.1"); CHECK(t23 && t23->value == "3175" && t23->level == 3);       // undecoded values are shown dim, not hidden
+        const auto* t23 = row(m, "Type 23 (raw)"); CHECK(t23 && t23->value == "0a 1b 12" && t23->level == 3);       // undecoded values are shown dim as hex, not hidden
         // stale: the same values 30 s old are shown as dashes (level -1), never as frozen numbers
         vehicle::Snapshot old = v; old.now_ms = steadyMs();
         auto age = [&](auto& f) { f.at_ms -= 30000; };

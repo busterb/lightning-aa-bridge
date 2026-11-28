@@ -18,14 +18,6 @@ struct Val {
     bool fresh(int64_t now_ms, int max_age_ms) const { return ok && now_ms - at_ms <= max_age_ms; }
 };
 
-// One value found by the generic wire-format walker (sensor types our protobuf library has no schema for: 23 and 24 on a Lightning).
-struct RawItem {
-    std::string path;       // field numbers from the top: "1.2.1"
-    char kind = 'v';        // 'v' varint, 'f' 32-bit (f holds it as a float, i the raw bits), 'd' 64-bit (f as a double, i the raw bits), 'b' length-delimited leaf (i = its length)
-    int64_t i = 0;
-    double f = 0;
-};
-
 struct Snapshot {
     int64_t now_ms = 0;                     // when this copy was taken
 
@@ -49,9 +41,8 @@ struct Snapshot {
     Val<uint64_t> gps_time;                 // the protocol's timestamp field if the truck fills it (the field is marked deprecated, so often absent)
     // type 21 GPS satellites
     Val<int> sats_in_use, sats_in_view;
-    // types the protobuf library does not know: the last payloads and what the walker found in them
+    // types the protobuf library has no schema for (23 and 24 on a Lightning: EV data, not decoded yet): the last raw payloads, shown as hex
     Val<std::string> raw23, raw24;
-    std::vector<RawItem> items23, items24;
 };
 
 // The newest snapshot, written by the truck-session thread and read by the 1 Hz tick (trip log) and the UI.

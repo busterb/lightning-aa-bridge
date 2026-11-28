@@ -22,7 +22,7 @@
 #     ("rfcomm_bind: Address already in use") and the phone pairs but never starts wireless Android Auto
 #   * dtoverlay=dwc2,dr_mode=peripheral for the Pi 4's USB-C port to act as the "phone" toward the vehicle (a Pi 3 cannot; a Pi 5 needs a different udc_name)
 #   * /etc/aa-bridge: certificates (keys 0600) and the config
-#   * the telemetry upload (script, timer, NetworkManager hook, spool directory); its config is installed only as telemetry.conf.example, never created for you
+#   * the telemetry upload (script, timer, NetworkManager hook, the trips.db directory); its config is installed only as telemetry.conf.example, never created for you
 # Afterwards: reboot. wlan0 then becomes the phone's access point, so keep Ethernet (or a second adapter) for SSH.
 set -euo pipefail
 
@@ -62,7 +62,7 @@ inst() { install -D -m"$3" "$1" "$ROOT$2"; }
 
 step "packages"
 if [ -z "$ROOT" ]; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3
+  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3 libsqlite3-0
   systemctl disable --now hostapd dnsmasq 2>&1 || true
   systemctl mask hostapd 2>&1 || true
 fi
@@ -98,7 +98,7 @@ inst "$HERE/systemd/aa-bridge-upload.service" /etc/systemd/system/aa-bridge-uplo
 inst "$HERE/systemd/aa-bridge-upload.timer" /etc/systemd/system/aa-bridge-upload.timer 644
 inst "$HERE/systemd/NetworkManager/dispatcher.d/90-aa-bridge-upload" /etc/NetworkManager/dispatcher.d/90-aa-bridge-upload 755
 inst "$HERE/systemd/telemetry.conf.example" /etc/aa-bridge/telemetry.conf.example 644
-mkdir -p "$ROOT/var/lib/aa-bridge/spool/bad" && chmod 750 "$ROOT/var/lib/aa-bridge/spool" "$ROOT/var/lib/aa-bridge/spool/bad"
+mkdir -p "$ROOT/var/lib/aa-bridge" && chmod 750 "$ROOT/var/lib/aa-bridge"      # trips.db (trips, charges, queued GPS tracks) lives here
 echo "$(basename "$BIN") $(md5sum "$BIN" | cut -c1-8)" > "$ROOT/etc/aa-bridge-build"
 
 step "certificates and config"

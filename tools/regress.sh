@@ -11,8 +11,7 @@ run energycfg timeout 60 $Q ./energy-config-test
 run vehicle timeout 60 $Q ./vehicle-test
 run event timeout 60 $Q ./event-test
 run trip timeout 60 $Q ./trip-test
-run tripstore timeout 60 $Q ./tripstore-test
-run spool timeout 60 $Q ./spool-test
+run tripstore timeout 90 $Q ./tripstore-test /tmp/aa-fixture-trips
 run toast timeout 120 $Q ./toast-test
 run energytabs timeout 120 $Q ./energy-tabs-test
 run tripsui timeout 180 $Q ./trips-ui-test
@@ -48,7 +47,7 @@ echo "wifiwatch: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/wifiwatch_test.c
 echo "navrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/navrelay_test.cpp -o /tmp/navrelay_test && /tmp/navrelay_test 2>&1 | tail -1)"
 echo "avrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/avrelay_test.cpp -o /tmp/avrelay_test && /tmp/avrelay_test 2>&1 | tail -1)"
 echo "apwatch: $(cd .. && bash tests/apwatch_test.sh 2>&1 | tail -1)"
-echo "upload: $(cd .. && python3 tests/upload_test.py 2>&1 | tail -1)"
+echo "upload: $(cd .. && AA_FIXTURE_DB=/tmp/aa-fixture-trips python3 tests/upload_test.py 2>&1 | tail -1)"
 echo "install: $(cd .. && bash tests/install_test.sh 2>&1 | tail -1)"
 echo "msgring: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/msgring_test.cpp -o /tmp/msgring_test && /tmp/msgring_test 2>&1 | tail -1)"
 echo "watchdog: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/watchdog_test.cpp -o /tmp/watchdog_test && /tmp/watchdog_test 2>&1 | tail -1)"

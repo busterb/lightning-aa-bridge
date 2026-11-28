@@ -1,6 +1,6 @@
 # Telemetry receiver (reference)
 
-A small server for the bridge's store-and-forward telemetry. The Pi spools finished trips (with their GPS track) and charge sessions as JSON files and
+A small server for the bridge's store-and-forward telemetry. The Pi queues finished trips (with their GPS track) and charge sessions in a SQLite file and
 `scripts/aa-bridge-upload.py` posts them here when its USB Wi-Fi adapter joins an allowlisted network. Standard library Python only.
 
 ```
@@ -22,7 +22,7 @@ then `url=https://your.host/aa-bridge` in the Pi's `/etc/aa-bridge/telemetry.con
 |---|---|---|
 | 200 | stored | deletes its copy |
 | 409 | that id is already stored | deletes its copy |
-| 400, 422 | the document itself is the problem | moves it to `spool/bad/` and carries on |
+| 400, 422 | the document itself is the problem | marks it rejected (`up=2`, never retried) and carries on |
 | anything else (401, 403, 404, 413, 429, 5xx, redirects, no answer) | the setup or the server has a problem, not the data | keeps everything and stops; the next timer run retries (a wrong URL or token never strands data) |
 
 Every document has `v` (1), `id` (unique, the idempotency key), `kind` (`trip` | `charge`), `device`, `boot_id`, and SI units.

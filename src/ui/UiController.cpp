@@ -11,7 +11,6 @@
 #include <vector>
 #include <array>
 #include "../compositor/UiBlend.h"
-#include "../vehicle/Type23.h"
 #include "Placeholder.h"
 #include <cstdlib>
 #include <iostream>
@@ -376,6 +375,8 @@ static std::string drivingText(int mask) {                                  // D
     for (int b = 0; b < 5; ++b) if (mask & (1 << b)) o += (o.empty() ? "" : ", ") + std::string(names[b]);
     return o.empty() ? "mask " + std::to_string(mask) : o;
 }
+// The first bytes of an undecoded sensor payload as hex ("0a 1b 12 ..."): enough to see it change; the full bytes are in the log (sensor_raw_log).
+static std::string hexText(const std::string& b) { std::string o; char t[4]; for (size_t i = 0; i < b.size() && i < 10; ++i) { std::snprintf(t, sizeof t, "%02x", (unsigned char)b[i]); o += (i ? " " : "") + std::string(t); } return b.size() > 10 ? o + " ..." : o; }
 static std::string compassText(double deg) {
     static const char* pts[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
     return pts[((int)std::floor(std::fmod(std::fmod(deg, 360.0) + 360.0, 360.0) / 45.0 + 0.5)) % 8];
@@ -405,8 +406,8 @@ void UiController::fillVehicleLocked(Model& m) const {
     row("GPS speed", v.loc_speed_mps.fresh(now, fast), fx("%.0f", v.loc_speed_mps.v * 2.236936), "mph");
     row("Satellites", v.sats_in_use.fresh(now, fast), std::to_string(v.sats_in_use.v) + " used / " + std::to_string(v.sats_in_view.v) + " in view");
     if (v.gps_time.ok) row("GPS time (raw)", v.gps_time.fresh(now, fast), std::to_string(v.gps_time.v), "", 3);
-    for (size_t i = 0; i < v.items23.size() && i < 8; ++i) row(("Type 23   " + v.items23[i].path).c_str(), v.raw23.fresh(now, 60000), vehicle::valueText(v.items23[i]), "", 3);
-    for (size_t i = 0; i < v.items24.size() && i < 4; ++i) row(("Type 24   " + v.items24[i].path).c_str(), v.raw24.fresh(now, 60000), vehicle::valueText(v.items24[i]), "", 3);
+    if (v.raw23.ok) row("Type 23 (raw)", v.raw23.fresh(now, 60000), hexText(v.raw23.v), "", 3);
+    if (v.raw24.ok) row("Type 24 (raw)", v.raw24.fresh(now, 60000), hexText(v.raw24.v), "", 3);
     m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
 }
 

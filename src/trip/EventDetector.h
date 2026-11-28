@@ -29,8 +29,6 @@ struct EventConfig {
     double pack_temp_hi_c = 45, pack_temp_rearm_c = 40;
     double lv_low_v = 11.8, lv_rearm_v = 12.3; int lv_hold_s = 30;
     std::vector<int> batt_levels = {20, 10, 5};
-    bool precond = true;
-    int mask = -1;              // bit per EventType; -1 = all
     static EventConfig from(const Config& c);
 };
 
