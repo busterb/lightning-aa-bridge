@@ -182,13 +182,12 @@ void UiController::fillEnergyLocked(Model& m) const {
     auto row = [&](const char* label, const obd::Field& f, int max_age_ms, std::string val, const char* unit, int level = 0) {
         Model::EnergyRow r; r.label = label; r.unit = unit; r.level = f.fresh(now, max_age_ms) ? level : -1; r.value = val; m.energy_rows.push_back(r); };
     // Which content: the full page shows the selected tab; the compact window/split pane has no tabs and follows the plug (charging when plugged, else energy).
-    static const std::vector<std::string> kTabs = {"Energy", "Charging", "Trips", "Vehicle", "Truck"};
+    static const std::vector<std::string> kTabs = {"Energy", "Charging", "Trips", "Vehicle"};
     const bool pane = mode_ == Mode::Pip || mode_ == Mode::Split;
     const int tab = pane ? (s.plugged() ? 1 : 0) : std::clamp(energy_tab_, 0, (int)kTabs.size() - 1);
     if (!pane) { m.energy_tabs = kTabs; m.energy_tab = tab; }
     m.energy_dot_tab = s.plugged() ? 1 : -1;
-    if (tab == 3) { fillVehicleLocked(m); return; }
-    if (tab == 4) { fillTruckLocked(m, s); return; }
+    if (tab == 3) { fillVehicleLocked(m, s); return; }
     if (tab == 2) { fillTripsLocked(m); return; }
     if (tab == 1 && !s.plugged()) {                                        // Charging tab, nothing plugged in
         const bool plug_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);   // without OBD data nobody knows: do not claim "not plugged in"
@@ -391,8 +390,15 @@ static std::string compassText(double deg) {
 }
 
 // The Vehicle tab: everything the truck reports on the Android Auto sensor channel (units like the rest of the Energy page: mph, miles, feet).
-void UiController::fillVehicleLocked(Model& m) const {
+// Vehicle tab: the overhead truck (gear letter, parking brake, night / lamps, reverse lamps, charge port: drawn, so not repeated as rows) next to what the truck's
+// sensor channel reports. The Sync 4 sends no door or lamp data, so those are not drawn (the lamps follow night mode, a day/night flag and not the real lamp state).
+void UiController::fillVehicleLocked(Model& m, const obd::Snapshot& s) const {
     const vehicle::Snapshot& v = veh_; const int64_t now = nowMs();
+    m.truck_on = true;
+    if (veh_have_ && v.gear.fresh(now, 60000)) m.truck_gear = v.gear.v;
+    if (veh_have_ && v.parking_brake.fresh(now, 60000)) m.truck_brake = v.parking_brake.v ? 1 : 0;
+    if (veh_have_ && v.night.fresh(now, 60000)) m.truck_night = v.night.v ? 1 : 0;
+    if (s.chg_state.fresh(s.now_ms, 130000) || s.prox_status.fresh(s.now_ms, 130000)) m.truck_port = s.charging() ? 2 : s.plugged() ? 1 : 0;
     auto fx = [](const char* fmt, double x) { char b[48]; snprintf(b, sizeof b, fmt, x); return std::string(b); };
     const int fast = 10000;                                                // continuous readings count as stale after 10 s
     auto row = [&](const char* label, bool fresh, std::string val, const char* unit = "", int level = 0) {
@@ -400,11 +406,8 @@ void UiController::fillVehicleLocked(Model& m) const {
     const char* dash = "\xe2\x80\x94";
     m.energy_big_a_label = "Speed"; m.energy_big_a = v.speed_mps.fresh(now, fast) ? fx("%.0f", v.speed_mps.v * 2.236936) + " mph" : dash;
     m.energy_big_b_label = "Truck battery"; m.energy_big_b = v.fuel_level.fresh(now, 60000) ? fx("%.0f", v.fuel_level.v) + "%" : dash;
-    row("Gear", v.gear.fresh(now, 60000), gearText(v.gear.v));
-    row("Parking brake", v.parking_brake.fresh(now, 60000), v.parking_brake.v ? "on" : "off", "", v.parking_brake.v ? 1 : 0);
     row("Cruise control", v.cruise_engaged.fresh(now, fast), v.cruise_engaged.v ? (v.cruise_set_mps.ok ? "set " + fx("%.0f", v.cruise_set_mps.v * 2.236936) + " mph" : std::string("engaged")) : "off", "", v.cruise_engaged.v ? 1 : 0);
     row("Driving status", v.driving_status.fresh(now, 60000), drivingText(v.driving_status.v));
-    row("Night mode", v.night.fresh(now, 60000), v.night.v ? "night" : "day");
     row("Battery energy", v.batt_wh.fresh(now, 60000), fx("%.1f", v.batt_wh.v / 1000.0), "kWh");
     row("Battery capacity", v.batt_cap_wh.fresh(now, 60000), fx("%.1f", v.batt_cap_wh.v / 1000.0), "kWh");
     row("Battery level", v.batt_pct.fresh(now, 60000), fx("%.1f", v.batt_pct.v), "%");
@@ -420,27 +423,6 @@ void UiController::fillVehicleLocked(Model& m) const {
     if (v.gps_time.ok) row("GPS time (raw)", v.gps_time.fresh(now, fast), std::to_string(v.gps_time.v), "", 3);
     if (v.raw23.ok) row("Type 23 (raw)", v.raw23.fresh(now, 60000), hexText(v.raw23.v), "", 3);
     if (v.raw24.ok) row("Type 24 (raw)", v.raw24.fresh(now, 60000), hexText(v.raw24.v), "", 3);
-    m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
-}
-
-// Truck tab: an overhead drawing of what the truck reports. Only gear, parking brake, night mode and the charge port are known; the Sync 4 sends no
-// door or lamp data, so those are not drawn (the lamps follow night mode, which is a day/night flag and not the real lamp state).
-void UiController::fillTruckLocked(Model& m, const obd::Snapshot& s) const {
-    const vehicle::Snapshot& v = veh_; const int64_t now = s.now_ms; const int fast = 10000; const char* dash = "\xe2\x80\x94";
-    m.truck_on = true;
-    if (veh_have_ && v.gear.fresh(now, 60000)) m.truck_gear = v.gear.v;
-    if (veh_have_ && v.parking_brake.fresh(now, 60000)) m.truck_brake = v.parking_brake.v ? 1 : 0;
-    if (veh_have_ && v.night.fresh(now, 60000)) m.truck_night = v.night.v ? 1 : 0;
-    const bool port_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);
-    if (port_known) m.truck_port = s.charging() ? 2 : s.plugged() ? 1 : 0;
-    m.energy_big_a_label = "Gear"; m.energy_big_a = m.truck_gear < 0 ? dash : gearText(m.truck_gear);
-    m.energy_big_b_label = "Speed"; m.energy_big_b = veh_have_ && v.speed_mps.fresh(now, fast) ? std::to_string((int)(v.speed_mps.v * 2.236936 + 0.5)) + " mph" : dash;
-    auto row = [&](const char* label, bool known, std::string val, int level = 0) { Model::EnergyRow r; r.label = label; r.level = known ? level : -1; r.value = std::move(val); m.energy_rows.push_back(r); };
-    row("Parking brake", m.truck_brake >= 0, m.truck_brake ? "on" : "off", m.truck_brake == 1 ? 2 : 0);
-    row("Night mode", m.truck_night >= 0, m.truck_night ? "on (lamps shown lit)" : "off");
-    row("Charge port", m.truck_port >= 0, m.truck_port == 2 ? "charging" : m.truck_port == 1 ? "plugged in" : "empty", m.truck_port == 2 ? 1 : 0);
-    row("Reverse lamps", m.truck_gear >= 0, m.truck_gear == 102 ? "on" : "off", m.truck_gear == 102 ? 1 : 0);
-    { Model::EnergyRow r; r.label = "Doors and lamps"; r.value = "not reported by the truck"; r.level = 3; m.energy_rows.push_back(r); }
     m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
 }
 
@@ -1023,7 +1005,7 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SetTripPage: trip_page_ = std::max(0, it.i); break;
     case Intent::OpenTrip: { const auto items = tripItemsLocked(); const size_t k = (size_t)trip_page_ * 6 + (size_t)std::max(0, it.i); if (k < items.size()) { trip_sel_ = true; trip_sel_id_ = items[k].id; } break; }
     case Intent::TripBack: trip_sel_ = false; break;
-    case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 4); trip_sel_ = false; trip_page_ = 0; if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
+    case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 3); trip_sel_ = false; trip_page_ = 0; if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
     case Intent::SetAudioRelay: prefs_.audio_relay = it.i ? 1 : 0; save = true; std::cout << "[Ui] USER SET: phone audio through the truck " << (it.i ? "ON" : "OFF") << " (applies after a restart)" << std::endl; break;
     case Intent::OpenObdPair: if (pairer_ && cfg_.obd_port.empty()) pairer_->startScan(); break;
     case Intent::CloseObdPair: if (pairer_) pairer_->stopScan(); break;

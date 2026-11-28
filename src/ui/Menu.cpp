@@ -800,7 +800,7 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_TRIP_PREV: it.kind = Intent::SetTripPage; it.i = std::max(0, m.trip_page - 1); break;
     case ID_TRIP_NEXT: it.kind = Intent::SetTripPage; it.i = std::min(m.trip_pages - 1, m.trip_page + 1); break;
     case ID_TRIP_BACK: it.kind = Intent::TripBack; break;
-    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: case ID_ETAB0 + 4: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
+    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
     case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
     case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;

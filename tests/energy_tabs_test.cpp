@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     ui->start();
     ui->command("mode energy"); wait(300);
     CHECK(ui->mode() == Mode::Energy && ui->energyTab() == 0);
-    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w > 0);   // five tabs even before any OBD data
+    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w == 0);   // four tabs even before any OBD data
     {   // Vehicle tab: values, units, stale handling, undecoded types
         vehicle::Snapshot v; v.now_ms = steadyMs();
         auto set = [&](auto& f, auto x, int64_t age = 0) { f.set(x, v.now_ms - age); };
@@ -89,13 +89,11 @@ int main(int argc, char** argv) {
         set(v.cruise_engaged, true); set(v.cruise_set_mps, 29.0576);
         set(v.raw23, std::string("\x0a\x1b\x12", 3));
         ui->setVehicleSnapshot(v);
-        tap(*ui, ID_ETAB0 + 4); CHECK(ui->energyTab() == 4);                                                       // Truck tab: what the truck reports, drawn
-        { Model tm = ui->modelSnapshot(); CHECK(tm.truck_on && tm.truck_gear == 101 && tm.truck_brake == 1 && tm.truck_night == 0 && tm.energy_big_a == "Park" && tm.energy_big_b == "30 mph");
-          const auto* br = row(tm, "Parking brake"); CHECK(br && br->value == "on" && br->level == 2); const auto* dl = row(tm, "Doors and lamps"); CHECK(dl && dl->level == 3); }
         tap(*ui, ID_ETAB0 + 3); CHECK(ui->energyTab() == 3);
         Model m = ui->modelSnapshot();
-        CHECK(m.energy_tab == 3 && m.energy_tabs.size() == 5 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
-        const auto* g = row(m, "Gear"); CHECK(g && g->value == "Park" && g->level == 0);
+        CHECK(m.energy_tab == 3 && m.energy_tabs.size() == 4 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
+        CHECK(m.truck_on && m.truck_gear == 101 && m.truck_brake == 1 && m.truck_night == 0);   // gear, brake and night are on the drawing...
+        CHECK(!row(m, "Gear") && !row(m, "Parking brake") && !row(m, "Night mode") && !row(m, "Doors and lamps"));   // ...so they are not repeated as rows
         const auto* pos = row(m, "Position"); CHECK(pos && pos->value == "37.77490, -122.41940" && pos->level == 0);
         const auto* hd = row(m, "Heading"); CHECK(hd && hd->value.find("90") == 0 && hd->value.find("E") != std::string::npos);
         const auto* rg = row(m, "Range (truck)"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
@@ -108,7 +106,7 @@ int main(int argc, char** argv) {
         age(old.speed_mps); age(old.lat); age(old.lon); age(old.sats_in_use); age(old.fuel_level);
         old.gear.at_ms -= 90000;                                                  // gear/brake/night only go stale after 60 s
         ui->setVehicleSnapshot(old); Model ms = ui->modelSnapshot();
-        CHECK(row(ms, "Position") && row(ms, "Position")->level == -1 && row(ms, "Satellites") && row(ms, "Satellites")->level == -1 && row(ms, "Gear") && row(ms, "Gear")->level == -1);
+        CHECK(row(ms, "Position") && row(ms, "Position")->level == -1 && row(ms, "Satellites") && row(ms, "Satellites")->level == -1 && ms.truck_gear == -1);                       // a stale gear is unknown on the drawing
         CHECK(ms.energy_big_a == "\xe2\x80\x94");
         ui->setVehicleSnapshot(v);
     }
@@ -121,7 +119,7 @@ int main(int argc, char** argv) {
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720
-            for (int W : {1920, 1280}) for (int t = 0; t < 5; ++t) for (int light = 0; light < 2; ++light) {
+            for (int W : {1920, 1280}) for (int t = 0; t < 4; ++t) for (int light = 0; light < 2; ++light) {
                 ui->setEnergy(snap(true)); tap(*ui, ID_ETAB0 + t); Model sm = ui->modelSnapshot(); const int H = W * 9 / 16;
                 Menu mn(W, H); Canvas c(W, H); sm.build = "aa-bridge test"; sm.light = light; mn.render(c, sm, 5000);
                 dump(std::string(shots) + "/tab" + std::to_string(t) + "-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c);

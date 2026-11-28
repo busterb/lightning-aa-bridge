@@ -38,7 +38,7 @@ enum Id : int {
     ID_THEME_AUTO = 140, ID_THEME_DARK, ID_THEME_LIGHT,                 // Settings: Appearance
     ID_OBD_OPEN = 160, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
     ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
-    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
+    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+3
     ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_WIFI_OPEN = 180, ID_WIFI_SCAN,                                   // Settings: Wi-Fi page (the Pi's own uplink)
@@ -70,7 +70,7 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
-    bool truck_on = false;                // Energy page > Truck tab: the overhead drawing; states are -1 unknown, else as noted
+    bool truck_on = false;                // Energy page > Vehicle tab: the overhead drawing; states are -1 unknown, else as noted
     int truck_gear = -1;                  // 100 drive, 101 park, 102 reverse, 0 neutral
     int truck_brake = -1, truck_night = -1;   // 0 off, 1 on
     int truck_port = -1;                  // charge port: 0 empty, 1 plugged, 2 charging
