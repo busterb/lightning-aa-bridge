@@ -26,6 +26,9 @@ bool child(const UnknownFieldSet& s, int n, UnknownFieldSet& out) { const Unknow
 bool varint(const UnknownFieldSet& s, int n, uint64_t& out) { const UnknownField* f = find(s, n, UnknownField::TYPE_VARINT); if (f) out = f->varint(); return f; }
 bool fixed32f(const UnknownFieldSet& s, int n, double& out) { const UnknownField* f = find(s, n, UnknownField::TYPE_FIXED32); if (!f) return false; const uint32_t b = f->fixed32(); float x; std::memcpy(&x, &b, 4); out = x; return true; }
 
+// Sensor 23 is Google's "vehicle energy model v1.2" (maps.automotive.vehicle_energy_model, https://docs.partner.android.com/gas/integrate/maps/maps_ev/vem_reference;
+// a copy of the .proto: github.com/kangrio/CarService-AOSP proto/energy_model.proto). VehicleInfo is field 1: 2 mass kg, 3 battery level Wh, 4 capacity Wh (both
+// IntWithUncertainty: the mean is field 1), 6 reference air density kg/m3, 7 outside temp C, 8 pack temp C (optional). Fields 2-10 are consumption tables: unused.
 void applyEnergyModel(Snapshot& s, const std::string& raw, int64_t now) {
     UnknownFieldSet top, u1, u3, u4, u2; uint64_t wh = 0, cap = 0; double rho = 0, temp = 0;
     if (!top.ParseFromString(raw) || !child(top, 1, u1)) return;
