@@ -61,6 +61,7 @@ int64_t RadioController::nowUs() const { return std::chrono::duration_cast<std::
 void RadioController::bump() { ++st_.serial; }
 
 constexpr int kKeyMediaPlay = 126, kKeyMediaPause = 127;   // Android KEYCODE_MEDIA_PLAY / _PAUSE
+constexpr size_t kClusterChars = 19;                        // what the truck's cluster shows of the song line
 
 // Protobuf by hand (two tiny messages): MediaPlaybackStatus {state=1, media_source=2, playback_seconds=3} and MediaPlaybackMetadata {song=1, artist=2, album=3}.
 static std::string pbStr(int field, std::string v) {
@@ -76,7 +77,9 @@ void RadioController::publishNowPlaying() {
     if (station.empty()) station = "Internet radio";
     media_->setOverride(true);
     media_->sendOverride(0x8001, std::string("\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));              // PLAYING
-    media_->sendOverride(0x8003, pbStr(1, title.empty() ? station : title) + pbStr(2, title.empty() ? "Internet radio" : station) + pbStr(3, station));
+    // The vehicle's cluster shows only the song line and cuts it at about 19 characters (seen: "Kim Stanley Robinso"): the stream's title when it fits, else the station.
+    const bool show_title = !title.empty() && title.size() <= kClusterChars;
+    media_->sendOverride(0x8003, pbStr(1, show_title ? title : station) + pbStr(2, show_title ? station : title.empty() ? "Internet radio" : title) + pbStr(3, station));
 }
 
 void RadioController::resumePhone() {

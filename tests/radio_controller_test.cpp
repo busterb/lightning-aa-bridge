@@ -96,6 +96,10 @@ int main(int argc, char** argv) {
         mr->fromPhone(0x8003, "PHONE-META"); CHECK(sent.size() == 1 && sent[0].second == "PHONE-META");        // radio off: relayed as before
         sent.clear(); rc.play("https://a.example/s");
         CHECK(sent.size() == 2 && sent[0].first == 0x8001 && sent[0].second.find("\x08\x02") == 0 && sent[1].first == 0x8003 && sent[1].second.find("Alpha") != std::string::npos);   // PLAYING + the station
+        sent.clear(); rc.player().hooks.title("Sunday Baroque");                                                                                  // fits the cluster: the song line is the title
+        CHECK(sent.size() == 2 && sent[1].second.find("Sunday Baroque") == 2 && sent[1].second.find("Alpha") != std::string::npos);
+        sent.clear(); rc.player().hooks.title("THIS STATION WILL CONTINUE AFTER THIS BREAK");                                                     // too long for the cluster: the song line is the station
+        CHECK(sent.size() == 2 && sent[1].second.find("Alpha") == 2);
         sent.clear(); mr->fromPhone(0x8001, "PHONE-STATUS"); mr->fromPhone(0x8003, "PHONE-META2"); CHECK(sent.empty());                          // the phone is held back
         rc.stop();
         CHECK(sent.size() == 2 && sent[0].second == "PHONE-STATUS" && sent[1].second == "PHONE-META2");        // the phone's latest, back on the cluster
