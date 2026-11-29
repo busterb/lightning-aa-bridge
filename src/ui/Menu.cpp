@@ -259,11 +259,11 @@ void Menu::buildRows(const Model& m, bool settings) {
         row("Now", !m.radio_name.empty() ? clip(m.radio_name + (m.radio_title.empty() ? "" : "  -  " + m.radio_title), S(15), S(600)) : "No station selected. Tap a station below.",
             {{ID_RADIO_PLAY, busy ? "Stop" : "Play", false, busy || m.radio_has_station}, {ID_RADIO_NEARBY, m.radio_searching ? "Searching" : "Nearby", m.radio_searching, !m.radio_searching}});
         {   // the stations: two columns of buttons, tap one to play it (the playing one is lit)
-            const int cols = 2, cg = S(12), rg = S(10), gh = m.radio_pages > 1 ? S(58) : S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
+            const int cols = 2, cg = S(12), rg = S(10), gh = m.radio_pages > 1 ? S(58) : S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage), rpx = S(19);   // a little smaller than the other rows: more of a long name fits
             y += S(6);
             for (int i = 0; i < n; ++i) {
-                add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, spx, cw - S(28) - gh * 3 / 2), spx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
-                widgets_.back().art = stationArtName(m.radio_rows[i].name);
+                add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, rpx, cw - stationTileW(gh) - S(24)), rpx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
+                { const std::string k = stationArtName(m.radio_rows[i].name); widgets_.back().art = k.empty() ? "station-" : k; }   // never empty: every station button gets a tile
             }
             y += ((n + cols - 1) / cols) * (gh + rg) + S(6);
         }
@@ -520,8 +520,10 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
         Color fg = !w.enabled ? kOff : kText;
         c.fillRoundRect(w.r, w.style == ST_SEGMENT ? S(12) : S(18), bg);
         if (w.icon != ICON_NONE) drawIcon(c, w.icon, {w.r.x + w.r.w / 5, w.r.y + w.r.h / 5, w.r.w * 3 / 5, w.r.h * 3 / 5}, fg, 1.0);
-        else if (const int sz = w.r.h - S(12), tw = sz * 3 / 2; drawLogoTile(c, w.art, {w.r.x + S(6), w.r.y + S(6), tw, sz}, S(4), S(8))) {   // station logo at the left, name after it
-            c.textCentered({w.r.x + S(6) + tw + S(6), w.r.y, w.r.x + w.r.w - (w.r.x + S(6) + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg);
+        else if (!w.art.empty()) {                                                      // a station button: its logo (or a placeholder) at the left, the name after it, the same place every time
+            const int sz = w.r.h - S(12), tw = stationTileW(w.r.h), tx = w.r.x + S(6);
+            drawStationTile(c, w.art, {tx, w.r.y + S(6), tw, sz}, S(4), kPaneBg);
+            c.textCentered({tx + tw + S(6), w.r.y, w.r.x + w.r.w - (tx + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg);
         } else c.textCentered(w.r, w.label, w.px, fg);
     } }
 }
@@ -774,11 +776,15 @@ int Menu::radioBarBtnW(int paneW) const {
     return std::clamp((budget - gap) / 2, S(64), S(100));
 }
 
+// The station's logo on a light tile, or - without one - a plain tile in `blank` with a radio icon, so a name never moves.
+void Menu::drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank) {
+    if (drawLogoTile(c, key, t, pad, S(8))) return;
+    c.fillRoundRect(t, S(8), blank);
+    drawIcon(c, ICON_RADIO, {t.x + t.w / 4, t.y + t.h / 8, t.w / 2, t.h * 3 / 4}, kDim, 1.0);
+}
+
 void Menu::drawRadioTile(Canvas& c, const Model& m, const Rect& t) {
-    if (!(!m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), t, std::max(S(3), t.h / 10), S(8)))) {
-        c.fillRoundRect(t, S(8), kBtn);
-        drawIcon(c, ICON_RADIO, {t.x + t.w / 4, t.y + t.h / 8, t.w / 2, t.h / 2}, kDim, 1.0);
-    }
+    drawStationTile(c, m.radio_name.empty() ? std::string() : stationArtName(m.radio_name), t, std::max(S(3), t.h / 10), kBtn);
     const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "STOPPED";
     int px = std::clamp(t.h * 20 / 100, S(11), S(18)); Canvas tmp(1, 1);
     while (px > S(9) && tmp.textWidth(sts, px) > t.w - S(12)) px -= 1;                                // shrink to fit the tile
