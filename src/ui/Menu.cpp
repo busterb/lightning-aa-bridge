@@ -802,7 +802,7 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
         drawRadioTile(c, m, {r.x + pad, r.y + pad, tw, tsz});                                                // logo + status: always the same width
         const int left = r.x + pad + tw + S(12);
         const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
-        const int px1 = std::clamp(r.h * 22 / 100, S(20), S(36)), px2 = std::clamp(r.h * 14 / 100, S(14), S(22)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
+        const int px1 = std::clamp(r.h * 22 / 100, S(19), S(24)), px2 = std::clamp(r.h * 14 / 100, S(14), S(18)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
         const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
         c.text(left, y1, clipText(c, name, px1, right - left), px1, kText);
         const std::string l2 = !m.radio_title.empty() ? m.radio_title : (m.radio_phase == 3 || m.radio_name.empty()) && !m.radio_msg.empty() ? m.radio_msg : m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : "";
@@ -814,13 +814,13 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station tile (logo + status) left of the name and the title
     drawRadioTile(c, m, {r.x + pad, r.y + pad, lw, lh});
     const int tx = r.x + pad + lw + pad, fullw = r.w - pad - (tx - r.x);                                     // the text block's left edge and width
-    const int npx = std::clamp(avail * 38 / 100, S(22), S(46));
+    const int npx = std::clamp(avail * 38 / 100, S(20), S(24));          // about the size of the station buttons' text (19), so a long name shows more
     const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
     int npx2 = npx; while (npx2 > S(15) && c.textWidth(name, npx2) > fullw) npx2 -= S(2);                    // shrink to fit before clipping (a small window)
     c.text(tx, r.y + pad + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
     int y = r.y + pad + npx + S(6) + S(11);
     const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : m.radio_msg) : "";
-    int lpx = S(20); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
+    int lpx = S(18); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
     if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(tx, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? kWarm : kDim);
 }
 
