@@ -770,37 +770,45 @@ int Menu::radioBarBtnW(int paneW) const {
     return std::clamp((budget - gap) / 2, S(64), S(100));
 }
 
+void Menu::drawRadioTile(Canvas& c, const Model& m, const Rect& t) {
+    if (!(!m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), t, std::max(S(3), t.h / 10), S(8)))) {
+        c.fillRoundRect(t, S(8), kBtn);
+        drawIcon(c, ICON_RADIO, {t.x + t.w / 4, t.y + t.h / 8, t.w / 2, t.h / 2}, kDim, 1.0);
+    }
+    const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "STOPPED";
+    int px = std::clamp(t.h * 20 / 100, S(11), S(18)); Canvas tmp(1, 1);
+    while (px > S(9) && tmp.textWidth(sts, px) > t.w - S(12)) px -= 1;                                // shrink to fit the tile
+    const int bh = px + S(8), by = t.y + t.h - bh - S(3);
+    c.fillRoundRect({t.x + S(3), by, t.w - S(6), bh}, bh / 2, Color{0, 0, 0, 190});
+    c.textCentered({t.x + S(3), by, t.w - S(6), bh}, sts, px, m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kText);
+}
+
 void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;
     c.fillRoundRect(r, radius, bg);
     if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
         const int pad = std::max(S(8), r.h / 22);
-        const int tsz = r.h - 2 * pad, tw = tsz * 3 / 2;                                                   // the station logo, if it has one, at the left end
-        const bool logo = !m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), {r.x + pad, r.y + pad, tw, tsz}, std::max(S(4), tsz / 10), S(8));
-        const int left = r.x + pad + S(8) + (logo ? tw + S(4) : 0);
+        const int tsz = r.h - 2 * pad, tw = tsz * 3 / 2;
+        drawRadioTile(c, m, {r.x + pad, r.y + pad, tw, tsz});                                                // logo + status: always the same width
+        const int left = r.x + pad + tw + S(12);
         const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
         const int px1 = std::clamp(r.h * 22 / 100, S(20), S(36)), px2 = std::clamp(r.h * 14 / 100, S(14), S(22)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
-        const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "RADIO";
-        c.text(left, y1, sts, px2, m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kDim);
-        const int x2 = left + c.textWidth(sts, px2) + S(14);
         const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
-        c.text(x2, y1, clipText(c, name, px1, right - x2), px1, kText);
+        c.text(left, y1, clipText(c, name, px1, right - left), px1, kText);
         const std::string l2 = !m.radio_title.empty() ? m.radio_title : (m.radio_phase == 3 || m.radio_name.empty()) && !m.radio_msg.empty() ? m.radio_msg : m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : "";
         if (!l2.empty()) c.text(left, y2, clipText(c, l2, px2, right - left), px2, m.radio_title.empty() && m.radio_phase == 3 ? kWarm : kDim);
         return;
     }
     const int pad = std::max(S(8), r.h / 22), bh = radioBtnH(r.h, m.mode == Mode::Pip);
     const int avail = std::max(S(40), r.h - bh - 3 * pad);
-    const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station logo, if it has one, left of the name and the title
-    const bool logo = !m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), {r.x + pad, r.y + pad + S(34), lw, lh}, std::max(S(3), lh / 10), S(8));
-    const int tx = r.x + pad + (logo ? lw + pad : 0), fullw = r.w - pad - (tx - r.x);                        // the text block's left edge and width
-    const char* st = m.radio_phase == 1 ? "Connecting..." : m.radio_phase == 2 ? "Live" : m.radio_phase == 3 ? "Cannot play" : "Stopped";
-    c.text(r.x + pad, r.y + pad + S(10), std::string("RADIO   ") + st, S(16), m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kDim);
+    const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station tile (logo + status) left of the name and the title
+    drawRadioTile(c, m, {r.x + pad, r.y + pad, lw, lh});
+    const int tx = r.x + pad + lw + pad, fullw = r.w - pad - (tx - r.x);                                     // the text block's left edge and width
     const int npx = std::clamp(avail * 38 / 100, S(22), S(46));
     const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
     int npx2 = npx; while (npx2 > S(15) && c.textWidth(name, npx2) > fullw) npx2 -= S(2);                    // shrink to fit before clipping (a small window)
-    c.text(tx, r.y + pad + S(34) + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
-    int y = r.y + pad + S(34) + npx + S(6) + S(11);
+    c.text(tx, r.y + pad + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
+    int y = r.y + pad + npx + S(6) + S(11);
     const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : m.radio_msg) : "";
     int lpx = S(20); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
     if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(tx, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? kWarm : kDim);

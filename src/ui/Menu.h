@@ -183,6 +183,7 @@ public:
     void drawEnergyPage(Canvas& c, const Model& m);
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
     void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawRadioTile(Canvas& c, const Model& m, const Rect& t);       // the station logo (or a radio icon) with the status badge over it: the same width whatever the status says
     bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
     int radioBtnH(int paneH, bool overlay) const;               // control height in the full pane: small in the overlay window, so the text above keeps the room
     int radioBarBtnW(int paneW) const;                          // the slim bar: width of each of its two buttons, so the text keeps 45%
