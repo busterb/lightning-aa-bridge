@@ -471,6 +471,15 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
     }
 }
 
+// A station logo (art key from stationArtName) centred on a light rounded tile, so dark logos stay readable; false (nothing drawn) when the station has no art.
+static bool drawLogoTile(Canvas& c, const std::string& key, const Rect& t, int pad, int radius) {
+    const Bitmap* a = key.empty() ? nullptr : art(key, t.w - 2 * pad, t.h - 2 * pad);
+    if (!a) return false;
+    c.fillRoundRect(t, radius, Color{245, 245, 245, 255});
+    c.drawImage(a->rgba.data(), a->w, a->h, t.x + (t.w - a->w) / 2, t.y + (t.h - a->h) / 2);   // drawImage blends transparent pixels onto the tile
+    return true;
+}
+
 void Menu::drawWidget(Canvas& c, const Widget& w) {
     if (w.id == ID_NONE || w.id == ID_ZONE_CANVAS) return;                    // invisible touch absorbers
     if (w.id == ID_SPLIT_HANDLE) {                                            // the divider grip: a short bar on the pane boundary (the hit band is much taller)
@@ -507,11 +516,8 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
         Color fg = !w.enabled ? kOff : kText;
         c.fillRoundRect(w.r, w.style == ST_SEGMENT ? S(12) : S(18), bg);
         if (w.icon != ICON_NONE) drawIcon(c, w.icon, {w.r.x + w.r.w / 5, w.r.y + w.r.h / 5, w.r.w * 3 / 5, w.r.h * 3 / 5}, fg, 1.0);
-        else if (const Bitmap* a = w.art.empty() ? nullptr : art(w.art, (w.r.h - S(12)) * 3 / 2 - S(8), w.r.h - S(20))) {   // station logo on a light tile at the left (dark logos stay readable), name after it
-            const int sz = w.r.h - S(12), tw = sz * 3 / 2, tx = w.r.x + S(6), ty = w.r.y + S(6);
-            c.fillRoundRect({tx, ty, tw, sz}, S(8), Color{245, 245, 245, 255});
-            c.drawImage(a->rgba.data(), a->w, a->h, tx + (tw - a->w) / 2, ty + (sz - a->h) / 2);   // drawImage blends transparent pixels onto the tile
-            c.textCentered({tx + tw + S(6), w.r.y, w.r.x + w.r.w - (tx + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg);
+        else if (const int sz = w.r.h - S(12), tw = sz * 3 / 2; drawLogoTile(c, w.art, {w.r.x + S(6), w.r.y + S(6), tw, sz}, S(4), S(8))) {   // station logo at the left, name after it
+            c.textCentered({w.r.x + S(6) + tw + S(6), w.r.y, w.r.x + w.r.w - (w.r.x + S(6) + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg);
         } else c.textCentered(w.r, w.label, w.px, fg);
     } }
 }
@@ -768,7 +774,10 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;
     c.fillRoundRect(r, radius, bg);
     if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
-        const int pad = std::max(S(8), r.h / 22), left = r.x + pad + S(8);
+        const int pad = std::max(S(8), r.h / 22);
+        const int tsz = r.h - 2 * pad, tw = tsz * 3 / 2;                                                   // the station logo, if it has one, at the left end
+        const bool logo = !m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), {r.x + pad, r.y + pad, tw, tsz}, std::max(S(4), tsz / 10), S(8));
+        const int left = r.x + pad + S(8) + (logo ? tw + S(4) : 0);
         const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
         const int px1 = std::clamp(r.h * 22 / 100, S(20), S(36)), px2 = std::clamp(r.h * 14 / 100, S(14), S(22)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
         const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "RADIO";
@@ -781,17 +790,20 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
         return;
     }
     const int pad = std::max(S(8), r.h / 22), bh = radioBtnH(r.h, m.mode == Mode::Pip);
-    const int avail = std::max(S(40), r.h - bh - 3 * pad), fullw = r.w - 2 * pad;
+    const int avail = std::max(S(40), r.h - bh - 3 * pad);
+    const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station logo, if it has one, left of the name and the title
+    const bool logo = !m.radio_name.empty() && drawLogoTile(c, stationArtName(m.radio_name), {r.x + pad, r.y + pad + S(34), lw, lh}, std::max(S(3), lh / 10), S(8));
+    const int tx = r.x + pad + (logo ? lw + pad : 0), fullw = r.w - pad - (tx - r.x);                        // the text block's left edge and width
     const char* st = m.radio_phase == 1 ? "Connecting..." : m.radio_phase == 2 ? "Live" : m.radio_phase == 3 ? "Cannot play" : "Stopped";
     c.text(r.x + pad, r.y + pad + S(10), std::string("RADIO   ") + st, S(16), m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kDim);
     const int npx = std::clamp(avail * 38 / 100, S(22), S(46));
     const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
     int npx2 = npx; while (npx2 > S(15) && c.textWidth(name, npx2) > fullw) npx2 -= S(2);                    // shrink to fit before clipping (a small window)
-    c.text(r.x + pad, r.y + pad + S(34) + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
+    c.text(tx, r.y + pad + S(34) + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
     int y = r.y + pad + S(34) + npx + S(6) + S(11);
     const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : m.radio_msg) : "";
     int lpx = S(20); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
-    if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(r.x + pad, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? kWarm : kDim);
+    if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(tx, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? kWarm : kDim);
 }
 
 void Menu::drawPlaceholders(Canvas& c, const Model& m) {
