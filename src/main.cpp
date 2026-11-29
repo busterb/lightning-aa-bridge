@@ -118,7 +118,8 @@ int main(int argc, char* argv[]) {
     // Navigation channel hub: carries turn-by-turn / EV forecast / nav focus between the phone and the vehicle (config relay_nav)
     std::shared_ptr<AvRelay> av;
     if (config.relay_audio || config.relay_control) { av = std::make_shared<AvRelay>(); headunit->setAvRelay(av); device->setAvRelay(av); }   // audio, microphone and raw control messages
-    if (config.relay_media_status) { auto mr = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(mr); device->setMediaRelay(mr); }
+    std::shared_ptr<RawRelay> media_relay;
+    if (config.relay_media_status) { media_relay = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(media_relay); device->setMediaRelay(media_relay); }
     std::shared_ptr<NavRelay> nav;
     if (config.relay_nav) { nav = std::make_shared<NavRelay>(config.nav_require_start); nav->setDecoder(explainNavMessage); headunit->setNavRelay(nav); device->setNavRelay(nav); }
 
@@ -166,7 +167,7 @@ int main(int argc, char* argv[]) {
     device->setGeometryCallback([&uictl](int w, int h) { uictl->setTouchGeometry(w, h); });
     std::shared_ptr<radio::RadioController> radio_ctl;                               // internet radio (radio_enable): plays into the truck's MEDIA channel through the AvRelay gate
     if (config.radio_enable) {
-        if (av && config.relay_audio) { radio_ctl = std::make_shared<radio::RadioController>(config, av); uictl->setRadio(radio_ctl); std::cout << "[aa-bridge] internet radio enabled (radio_enable=1)" << std::endl; }
+        if (av && config.relay_audio) { radio_ctl = std::make_shared<radio::RadioController>(config, av); radio_ctl->setMediaRelay(media_relay); uictl->setRadio(radio_ctl); std::cout << "[aa-bridge] internet radio enabled (radio_enable=1)" << std::endl; }
         else std::cout << "[aa-bridge] radio_enable needs relay_audio=1; the radio stays off" << std::endl;
     }
     uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones

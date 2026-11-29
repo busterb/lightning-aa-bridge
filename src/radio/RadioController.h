@@ -12,6 +12,7 @@
 #include <thread>
 #include "../AvRelay.h"
 #include "../Config.h"
+#include "../RawRelay.h"
 #include "../ui/RadioControl.h"
 #include "RadioPlayer.h"
 
@@ -30,6 +31,9 @@ public:
     // The radio and the phone's player take turns: starting a station pauses a phone that is streaming music (media key PAUSE), stopping resumes it (PLAY) - only if we paused it.
     void setPhoneKeys(std::function<void(int keycode)> f) { phone_key_ = std::move(f); }
 
+    // What the vehicle's cluster shows while a station is on: the station (and the stream's own title, when it has one) instead of the phone's player. Optional.
+    void setMediaRelay(std::shared_ptr<RawRelay> r) { media_ = std::move(r); }
+
     void reloadStations();                      // re-read the user's list and the Nearby list
     RadioPlayer& player() { return player_; }   // tests set test_head / retry times before play()
 
@@ -37,6 +41,7 @@ private:
     void bump();                                // caller holds m_: the state changed
     void worker();                              // deferred stop (from the vehicle's thread) and the Nearby helper
     void runHelper();
+    void publishNowPlaying();                   // the station / title to the vehicle (media status channel)
     void resumePhone();                         // PLAY to the phone, if the radio paused it
     void say(const std::string& s) const;
     int64_t nowUs() const;
@@ -48,6 +53,7 @@ private:
     ui::RadioState st_;
     std::condition_variable cv_;
     std::thread th_;
+    std::shared_ptr<RawRelay> media_;
     std::function<void(int)> phone_key_;
     std::atomic<bool> phone_paused_{false};
     std::atomic<int64_t> pause_sent_ms_{0};          // when we last paused the phone: its stream flickers right after, which is not the user

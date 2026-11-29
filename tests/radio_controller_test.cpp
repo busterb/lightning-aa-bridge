@@ -88,6 +88,19 @@ int main(int argc, char** argv) {
         rc.play("https://a.example/s"); CHECK(keys == std::vector<int>({127, 127}));              // and the next station pauses it again
         rc.stop();
     }
+    {   // the vehicle's cluster: while a station is on it shows the station / stream title, not the phone; afterwards the phone's latest again
+        auto av = std::make_shared<AvRelay>(); Truck t; t.attach(*av); RadioController rc(cfg, av);
+        rc.player().test_head = "audiotestsrc is-live=true wave=sine freq=440";
+        auto mr = std::make_shared<RawRelay>("Media"); std::vector<std::pair<int, std::string>> sent;
+        mr->setTruckSend([&](uint16_t id, const std::string& b) { sent.emplace_back(id, b); }); rc.setMediaRelay(mr);
+        mr->fromPhone(0x8003, "PHONE-META"); CHECK(sent.size() == 1 && sent[0].second == "PHONE-META");        // radio off: relayed as before
+        sent.clear(); rc.play("https://a.example/s");
+        CHECK(sent.size() == 2 && sent[0].first == 0x8001 && sent[0].second.find("\x08\x02") == 0 && sent[1].first == 0x8003 && sent[1].second.find("Alpha") != std::string::npos);   // PLAYING + the station
+        sent.clear(); mr->fromPhone(0x8001, "PHONE-STATUS"); mr->fromPhone(0x8003, "PHONE-META2"); CHECK(sent.empty());                          // the phone is held back
+        rc.stop();
+        CHECK(sent.size() == 2 && sent[0].second == "PHONE-STATUS" && sent[1].second == "PHONE-META2");        // the phone's latest, back on the cluster
+        sent.clear(); mr->fromPhone(0x8003, "PHONE-META3"); CHECK(sent.size() == 1);                           // and relayed again
+    }
     {   // the vehicle takes the audio away: the radio stops by itself and says why; a gain notification does not stop it
         auto av = std::make_shared<AvRelay>(); Truck t; t.attach(*av); RadioController rc(cfg, av);
         rc.player().test_head = "audiotestsrc is-live=true wave=sine freq=440";

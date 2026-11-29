@@ -23,7 +23,7 @@ RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av)
     };
     player_.hooks.pcm = [this](const uint8_t* p, size_t n) { av_->radioData((uint64_t)nowUs(), p, n); };
     player_.hooks.stop = [this] { av_->radioStop(); };
-    player_.hooks.title = [this](const std::string& t) { std::lock_guard<std::mutex> l(m_); if (st_.title != t) { st_.title = t; bump(); } };
+    player_.hooks.title = [this](const std::string& t) { { std::lock_guard<std::mutex> l(m_); if (st_.title == t) return; st_.title = t; bump(); } publishNowPlaying(); };
     player_.hooks.state = [this](RadioPlayer::State s) {
         std::lock_guard<std::mutex> l(m_);
         st_.phase = s == RadioPlayer::State::Connecting ? ui::RadioState::Connecting : s == RadioPlayer::State::Playing ? ui::RadioState::Playing
@@ -62,12 +62,33 @@ void RadioController::bump() { ++st_.serial; }
 
 constexpr int kKeyMediaPlay = 126, kKeyMediaPause = 127;   // Android KEYCODE_MEDIA_PLAY / _PAUSE
 
-void RadioController::resumePhone() { if (phone_paused_.exchange(false) && phone_key_) { say("resuming the phone's player"); phone_key_(kKeyMediaPlay); } }
+// Protobuf by hand (two tiny messages): MediaPlaybackStatus {state=1, media_source=2, playback_seconds=3} and MediaPlaybackMetadata {song=1, artist=2, album=3}.
+static std::string pbStr(int field, std::string v) {
+    if (v.size() > 100) v.resize(100);                                          // short strings only: the cluster is small, and a one-byte length keeps this trivial
+    return std::string(1, (char)(field << 3 | 2)) + std::string(1, (char)v.size()) + v;
+}
+
+void RadioController::publishNowPlaying() {
+    if (!media_) return;
+    std::string station, title;
+    { std::lock_guard<std::mutex> l(m_); if (st_.phase == ui::RadioState::Idle) return;               // a late title after a stop must not bring the override back
+      title = st_.title; for (const auto& s : st_.stations) if (s.url == st_.url) { station = s.name; break; } }
+    if (station.empty()) station = "Internet radio";
+    media_->setOverride(true);
+    media_->sendOverride(0x8001, std::string("\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));              // PLAYING
+    media_->sendOverride(0x8003, pbStr(1, title.empty() ? station : title) + pbStr(2, title.empty() ? "Internet radio" : station) + pbStr(3, station));
+}
+
+void RadioController::resumePhone() {
+    if (media_) media_->setOverride(false);                                     // the vehicle shows the phone's player again
+    if (phone_paused_.exchange(false) && phone_key_) { say("resuming the phone's player"); phone_key_(kKeyMediaPlay); }
+}
 
 void RadioController::play(const std::string& url) {
     if (!validStreamUrl(url)) { say("refusing a station URL that is not http(s)"); return; }
     if (phone_key_ && !phone_paused_.load() && av_->phoneMediaActive()) { phone_paused_ = true; pause_sent_ms_ = nowUs() / 1000; say("pausing the phone's player"); phone_key_(kKeyMediaPause); }
     { std::lock_guard<std::mutex> l(m_); st_.url = url; st_.phase = ui::RadioState::Connecting; st_.title.clear(); st_.message.clear(); bump(); }
+    publishNowPlaying();
     player_.play(url);
 }
 
