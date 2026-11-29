@@ -10,6 +10,8 @@
 #include <google/protobuf/message.h>
 #include <fstream>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <aap_protobuf/service/sensorsource/message/SensorBatch.pb.h>
 #include "../vehicle/Decode.h"
@@ -755,26 +757,34 @@ void MdSession::onAudioChannelMessage(int idx, uint16_t id, const uint8_t* p, si
     LOG("audio " << (idx ? "GUIDANCE" : "MEDIA") << " message 0x" << std::hex << id << std::dec << " (" << n << " bytes) not handled");
 }
 
+static int64_t audioNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 void MdSession::startAudio(int s, int session) {
     if (s < 0 || s > 1) return;
     AudioCh& a = aud_[s]; a.session = session; a.want_start = true;          // remember the wish FIRST: the vehicle's channel may not even be discovered yet (phone faster than Sync after a key cycle)
     if (a.ch < 0) { LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << " START deferred: vehicle audio channel not discovered yet"); return; }
     if (!running_) return;
     if (!a.ready) { LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << " START deferred: vehicle channel not ready yet"); return; }
+    { const int64_t gap = audioNowMs() - a.stopped_ms; if (gap >= 0 && gap < 300) std::this_thread::sleep_for(std::chrono::milliseconds(300 - gap)); }   // a START right on the heels of a STOP left the Sync 4 deaf to the stream: give it 300 ms
     aap_protobuf::service::media::shared::message::Start st; st.set_session_id(session); st.set_configuration_index(0);
     a.unacked = 0; a.started = true; LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << " START session " << session);
     enqueue((uint8_t)a.ch, true, 0x8001, st.SerializeAsString());
 }
 void MdSession::stopAudio(int s) {
     if (s < 0 || s > 1 || aud_[s].ch < 0) return;
-    AudioCh& a = aud_[s]; a.want_start = false; if (!a.started) return; a.started = false;
+    AudioCh& a = aud_[s]; a.want_start = false; if (!a.started) return; a.started = false; a.stopped_ms = audioNowMs(); a.stall.reset();
     LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << " STOP (sent " << a.sent << ", dropped " << a.dropped << ")");
     if (running_) enqueue((uint8_t)a.ch, true, 0x8002, aap_protobuf::service::media::shared::message::Stop().SerializeAsString());
 }
 void MdSession::sendAudio(int s, uint64_t ts_us, const uint8_t* pcm, size_t n) {
     if (s < 0 || s > 1 || aud_[s].ch < 0 || !running_) return;
     AudioCh& a = aud_[s]; if (!a.started) return;
-    if (a.unacked >= a.max_unacked) { if (++a.dropped % 200 == 1) LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << ": vehicle window full, dropped " << a.dropped << " chunks so far"); return; }
+    const bool full = a.unacked >= a.max_unacked;
+    if (a.stall.onSend(audioNowMs(), full)) {                                 // the vehicle has not acked for 2 s: close and open the stream again
+        LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << ": no ACKs for 2 s, re-opening the stream");
+        const int session = a.session; stopAudio(s); startAudio(s, session); return;
+    }
+    if (full) { if (++a.dropped % 200 == 1) LOG("audio " << (s ? "GUIDANCE" : "MEDIA") << ": vehicle window full, dropped " << a.dropped << " chunks so far"); return; }
     ++a.unacked; ++a.sent;
     std::vector<uint8_t> v; v.reserve(2 + 8 + n); wr16(v, 0x0000); wr64(v, ts_us); v.insert(v.end(), pcm, pcm + n);
     enqueueRaw((uint8_t)a.ch, true, std::move(v));

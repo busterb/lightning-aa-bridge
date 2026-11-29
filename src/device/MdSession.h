@@ -1,4 +1,5 @@
 #pragma once
+#include "StallWatch.h"
 #include "../vehicle/VehicleSnapshot.h"
 // MdSession: the Pi acting as an Android phone ("MD", mobile device) toward
 // the car head unit over the two FunctionFS bulk endpoints.
@@ -110,7 +111,7 @@ public:
     int nav_channel_ = -1; std::atomic<bool> nav_open_{false};
     int media_channel_ = -1; std::atomic<bool> media_open_{false};
     // ---- audio (vehicle's sink channels for MEDIA / GUIDANCE PCM, and its microphone source), config relay_audio
-    struct AudioCh { int ch = -1; std::atomic<bool> ready{false}, started{false}, want_start{false}; std::atomic<int> unacked{0}; int max_unacked = 4; int session = 0; std::atomic<long> dropped{0}, sent{0}; };
+    struct AudioCh { int ch = -1; std::atomic<bool> ready{false}, started{false}, want_start{false}; std::atomic<int> unacked{0}; int max_unacked = 4; int session = 0; std::atomic<long> dropped{0}, sent{0}; StallWatch stall; int64_t stopped_ms = 0; };   // stall: touched by the one thread that sends this stream's audio
     AudioCh aud_[2]; int mic_ch_ = -1; std::atomic<bool> mic_open_{false}; std::atomic<bool> mic_want_{false}; int32_t mic_session_ = 0; long mic_frames_ = 0;
     void onAudioChannelMessage(int idx, uint16_t id, const uint8_t* p, size_t n);
     void onMicChannelMessage(uint16_t id, const uint8_t* p, size_t n);
