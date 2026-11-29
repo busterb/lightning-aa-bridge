@@ -1,0 +1,14 @@
+# Austin, Texas stations (all decoded on the bridge's Pi in testing). Copy to /etc/aa-bridge/stations.conf, or pick the ones you want.
+# Format: "Name | stream URL", one per line; the order here is the order on the Radio page.
+KUT 90.5 Austin (NPR) | https://streams.kut.org/4426_128.mp3
+KUTX 98.9 Austin | https://streams.kut.org/4428_192.mp3
+KMFA 89.5 Classical Austin | https://kmfa-live-a.edge.audiocdn.com/11599_128k.mp3
+KOOP 91.7 Austin | http://streaming.koop.org/stream.mp3
+KVRX 91.7 UT Austin | https://kvrx.org/now_playing/stream
+Radio Austin 103.5 HD3 | https://waterloo.streamguys1.com/kbpa-hd3_icy
+KUTX AMX (all Austin music) | https://streams.kut.org/4428_56?aw_0_1st.playerid=kutx-web
+KOKE 99.3 Austin (country) | https://arn.leanstream.co/KOKEFM
+KISS FM 96.7 Austin | http://stream.revma.ihrhls.com/zc1173
+KVET 98.1 Austin (country) | https://stream.revma.ihrhls.com/zc2185
+KAZI 88.7 Austin | http://ice8.securenetsystems.net/KAZI
+Sun Radio 100.1 Austin | http://ice10.securenetsystems.net/SUNRADIO
