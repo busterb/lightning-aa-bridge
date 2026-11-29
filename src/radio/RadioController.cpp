@@ -13,6 +13,7 @@ extern char** environ;
 namespace radio {
 
 RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av) : cfg_(cfg), av_(std::move(av)) {
+    page_ms = cfg.cluster_page_ms;
     reloadStations();
     player_.hooks.log = [this](const std::string& s) { say(s); };
     player_.hooks.start = [this] {                                          // the first audio of a connection: take the truck's MEDIA stream
@@ -81,6 +82,7 @@ void RadioController::publishNowPlaying() {
         if (st_.title.empty()) pages_ = clusterPages(station, kClusterChars);
         else if (tp.size() == 1) pages_ = tp;
         else { pages_ = clusterPages(station, kClusterChars); pages_.insert(pages_.end(), tp.begin(), tp.end()); }
+        if (page_ms <= 0 && pages_.size() > 1) pages_.resize(1);                  // paging off: the first piece only
         page_ = 0; pages_changed_ = true; cv_.notify_all();                                          // the worker starts (or stops) turning pages
     }
     sendPage(true);

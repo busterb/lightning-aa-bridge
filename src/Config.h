@@ -154,6 +154,7 @@ struct Config {
     bool pip_corner_restore    = true;    // rounded PiP corners over a LIVE phone picture show the phone's own pixels (copied in the video path, a few KB per frame) instead of a dark fill
     bool relay_keys            = true;    // steering-wheel / knob media keys from the vehicle -> the phone (the vehicle sent none before: our binding request to it was empty)
     bool relay_sensors         = true;    // forward the truck's speed / gear / parking brake / fuel / odometer / rpm / compass to the phone (it only got driving status + night mode before)
+    int cluster_page_ms        = 3000;    // a song title longer than the truck's cluster line (19 bytes) is shown in pieces of whole words, one per this many ms (radio and phone); 0 = no paging, first piece only
     bool relay_media_status    = true;    // carry the media playback status channel (now-playing title/artist/art for the vehicle's cluster and media screen), raw, logged as [Media]
     bool relay_nav             = true;    // carry the navigation channel (turn-by-turn, EV energy forecast, ...) between phone and vehicle, raw, and log it as [Nav]
     bool idle_skip             = false;   // drop most output frames while nothing on screen changes (A/B on the truck before enabling)
@@ -332,6 +333,7 @@ struct Config {
             else if (key == "pip_corner_restore") c.pip_corner_restore = (val == "1" || val == "true");
             else if (key == "relay_keys") c.relay_keys = (val == "1" || val == "true");
             else if (key == "relay_sensors") c.relay_sensors = (val == "1" || val == "true");
+            else if (key == "cluster_page_ms") c.cluster_page_ms = std::max(0, std::min(60000, std::atoi(val.c_str())));
             else if (key == "relay_media_status") c.relay_media_status = (val == "1" || val == "true");
             else if (key == "relay_nav") c.relay_nav = (val == "1" || val == "true");
             else if (key == "idle_skip") c.idle_skip = (val == "1" || val == "true");

@@ -119,7 +119,7 @@ int main(int argc, char* argv[]) {
     std::shared_ptr<AvRelay> av;
     if (config.relay_audio || config.relay_control) { av = std::make_shared<AvRelay>(); headunit->setAvRelay(av); device->setAvRelay(av); }   // audio, microphone and raw control messages
     std::shared_ptr<RawRelay> media_relay;
-    if (config.relay_media_status) { media_relay = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(media_relay); device->setMediaRelay(media_relay); }
+    if (config.relay_media_status) { media_relay = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(media_relay); device->setMediaRelay(media_relay); media_relay->setPaging(config.cluster_page_ms); }
     std::shared_ptr<NavRelay> nav;
     if (config.relay_nav) { nav = std::make_shared<NavRelay>(config.nav_require_start); nav->setDecoder(explainNavMessage); headunit->setNavRelay(nav); device->setNavRelay(nav); }
 
