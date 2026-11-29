@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     {   // no radio object: no radio controls, no Settings row
         auto ui = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg));
         ui->start(); wait(300);
-        Model m = ui->modelSnapshot(); CHECK(!m.radio_available && m.pane_radio && ui->buttonRect(ID_RADIO_PLAY).w == 0 && ui->buttonRect(ID_RADIO_NEXT).w == 0);
+        Model m = ui->modelSnapshot(); CHECK(!m.radio_available && m.pane_radio && ui->buttonRect(ID_RADIO_PLAY).w == 0 && ui->buttonRect(ID_RADIO_LIST).w == 0);
         ui->stop();
     }
 
@@ -52,19 +52,19 @@ int main(int argc, char** argv) {
     {   // the pane: nothing selected yet; the controls are there (there is no Fav any more)
         Model m = ui->modelSnapshot();
         CHECK(m.radio_available && m.pane_radio && m.radio_phase == 0 && m.radio_name.empty() && m.radio_has_station && m.radio_pages == 1);
-        CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_PREV).w > 0 && ui->buttonRect(ID_RADIO_NEXT).w > 0 && ui->buttonRect(ID_RADIO_LIST).w > 0);
+        CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_LIST).w > 0);
     }
     // Play with nothing selected starts the first station, and remembers it
     tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('a'));
     { Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 2 && m.radio_name == "Alpha" && m.radio_title == "Song at a"); }
     CHECK(ui->prefs().radio_last == U('a'));
-    // Next / Prev walk the list in file order and wrap
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('b'));
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('c'));
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('a'));
-    tap(*ui, ID_RADIO_PREV); CHECK(fake->lastPlay() == U('c'));
-    // Stop: while playing the same button stops it
-    { const int stops0 = fake->stops; tap(*ui, ID_RADIO_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); }
+    // steering-wheel Next / Prev while the radio plays: next / previous station in list order, wrapping
+    CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('b'));
+    CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('c'));
+    CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('a'));
+    CHECK(ui->radioStep(-1)); CHECK(fake->lastPlay() == U('c'));
+    // Stop: while playing the same button stops it; with the radio off the wheel keys are the phone's again
+    { const int stops0 = fake->stops; tap(*ui, ID_RADIO_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); CHECK(!ui->radioStep(1)); }
     // Play again resumes the selected station, not the first one
     tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('c'));
 

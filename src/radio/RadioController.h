@@ -3,7 +3,9 @@
 // radioStop: focus first, the phone's media held meanwhile), keeps the station list (the user's file plus the Nearby file), and runs the Nearby lookup as a separate
 // process (scripts/aa-bridge-stations.py: the bridge has no network code of its own). When the vehicle takes the audio focus away the radio stops.
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,6 +27,9 @@ public:
     ui::RadioState state() override;
     unsigned serial() override;
 
+    // The radio and the phone's player take turns: starting a station pauses a phone that is streaming music (media key PAUSE), stopping resumes it (PLAY) - only if we paused it.
+    void setPhoneKeys(std::function<void(int keycode)> f) { phone_key_ = std::move(f); }
+
     void reloadStations();                      // re-read the user's list and the Nearby list
     RadioPlayer& player() { return player_; }   // tests set test_head / retry times before play()
 
@@ -32,6 +37,7 @@ private:
     void bump();                                // caller holds m_: the state changed
     void worker();                              // deferred stop (from the vehicle's thread) and the Nearby helper
     void runHelper();
+    void resumePhone();                         // PLAY to the phone, if the radio paused it
     void say(const std::string& s) const;
     int64_t nowUs() const;
 
@@ -42,6 +48,9 @@ private:
     ui::RadioState st_;
     std::condition_variable cv_;
     std::thread th_;
+    std::function<void(int)> phone_key_;
+    std::atomic<bool> phone_paused_{false};
+    std::atomic<int64_t> pause_sent_ms_{0};          // when we last paused the phone: its stream flickers right after, which is not the user
     bool stop_req_ = false, nearby_req_ = false, quit_ = false;
 };
 

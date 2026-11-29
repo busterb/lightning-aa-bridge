@@ -331,12 +331,11 @@ int main(int argc, char** argv) {
             Menu rm(W, H); Canvas rc(W, H);
             Model rp = radioModel(md, 2); rm.render(rc, rp, t);
             const Rect pr = rp.layout.camera.rect;
-            for (int id : {ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) {
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) { CHECK(b->rect.x >= pr.x && b->rect.y >= pr.y + pr.h / 2 && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.y + b->rect.h <= pr.y + pr.h); CHECK(b->rect.w >= 40 && b->rect.h >= (md == Mode::Pip ? 22 : 40)); if (md == Mode::Pip) CHECK(b->rect.h * 6 <= pr.h); }   // the overlay buttons are small: under a sixth of the pane
             }
-            CHECK(rm.activate(ID_RADIO_PLAY, rp).kind == Intent::RadioToggle && rm.activate(ID_RADIO_PREV, rp).kind == Intent::RadioPrev &&
-                  rm.activate(ID_RADIO_NEXT, rp).kind == Intent::RadioNext);
+            CHECK(rm.activate(ID_RADIO_PLAY, rp).kind == Intent::RadioToggle);
             CHECK(alphaAt(rc, pr.x + pr.w / 2, pr.y + pr.h / 2) == 255);
             if (md == Mode::Split) save("radio-pane-split", rc, bg); else save("radio-pane-pip", rc, bg);
         }
@@ -349,14 +348,14 @@ int main(int argc, char** argv) {
         { Menu rm(W, H); Canvas rc(W, H); Model none = radioModel(Mode::Split, 0); none.radio_has_station = false; none.radio_name.clear(); rm.render(rc, none, t);
           const UiButton* l = findBtn(rm, ID_RADIO_LIST); CHECK(l != nullptr && l->rect.h >= 40);
           Intent o = rm.activate(ID_RADIO_LIST, none); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio); }
-        // the slim bar (the phone keeps 5/6): five controls in one row at the right, text at the left, all inside a pane of about 1/6 of the height
+        // the slim bar (the phone keeps 5/6): two controls in one row at the right, text at the left, all inside a pane of about 1/6 of the height
         {
             Prefs sp; sp.split_ratio = 0.83;
             Model bar = radioModel(Mode::Split, 2); bar.prefs = sp; bar.layout = compute(Mode::Split, sp, W, H, 640, 360, true, false, true, true);
             const Rect pr = bar.layout.camera.rect; CHECK(pr.h <= H / 6 + 4 && pr.h >= H / 6 - 6 && pr.w == W);
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, bar, t);
             int y0 = -1, xmin = W;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) {
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) { if (y0 < 0) y0 = b->rect.y; CHECK(b->rect.y == y0 && b->rect.x >= pr.x + pr.w / 2 && b->rect.y >= pr.y && b->rect.y + b->rect.h <= pr.y + pr.h && b->rect.x + b->rect.w <= pr.x + pr.w); xmin = std::min(xmin, b->rect.x); }
             }
@@ -377,18 +376,18 @@ int main(int argc, char** argv) {
             nb.layout.camera.rect = {0, H - 120, w, 120};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, nb, t);
             const Rect pr = nb.layout.camera.rect; int xmin = W, cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmin = std::min(xmin, b->rect.x); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 60); }
-            CHECK(findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT) && cnt < 5 && cnt >= 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmin = std::min(xmin, b->rect.x); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 60); }
+            CHECK(findBtn(rm, ID_RADIO_PLAY) && cnt == 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
         // a small window (short but not wide, like the overlay on the truck): text on top, a row of small buttons below it, never text beside the buttons
         {
             Model sw = radioModel(Mode::Pip, 2); sw.layout.camera.rect = {W - 330, 30, 300, 190};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, sw, t); const Rect pr = sw.layout.camera.rect; int cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) if (const UiButton* b = findBtn(rm, id)) {
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) if (const UiButton* b = findBtn(rm, id)) {
                 ++cnt; CHECK(b->rect.y >= pr.y + pr.h / 2 && b->rect.x >= pr.x && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 40 && b->rect.h * 3 <= pr.h);
             }
-            CHECK(cnt >= 2 && cnt <= 5 && findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT));
+            CHECK(cnt == 2 && findBtn(rm, ID_RADIO_PLAY));
             save("radio-window-small", rc, bg);
         }
         // the Radio quick link: in the pill whenever the radio exists, absent without it
@@ -396,7 +395,7 @@ int main(int argc, char** argv) {
           const UiButton* q = findBtn(rm, ID_RADIO_OPEN); CHECK(q != nullptr); if (q) CHECK(q->rect.x > W * 3 / 4);
           Menu rn(W, H); Canvas rc2(W, H); Model nr = r; nr.radio_available = false; rn.hide(); rn.open(); rn.render(rc2, nr, t); CHECK(!findBtn(rn, ID_RADIO_OPEN)); }
         { Menu rm(W, H); Canvas rc(W, H); Model cam = mk(Mode::Split, true, true); cam.radio_available = true; rm.render(rc, cam, t);              // not the Radio pane: no radio controls at all
-          CHECK(!findBtn(rm, ID_RADIO_PLAY) && !findBtn(rm, ID_RADIO_PREV)); }
+          CHECK(!findBtn(rm, ID_RADIO_PLAY) && !findBtn(rm, ID_RADIO_LIST)); }
         // the Radio quick link in the pill opens the page (like the Energy bolt); the page shows the stations as two columns of buttons, pages, and a Nearby button; everything fits the window
         {
             Menu rm(W, H); Canvas rc(W, H); Model s = radioModel(Mode::Pip, 2); s.radio_pages = 3; s.radio_page = 1;

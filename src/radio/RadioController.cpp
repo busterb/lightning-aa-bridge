@@ -38,11 +38,18 @@ RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av)
         if (state != 3) return;                                            // AUDIO_FOCUS_STATE_LOSS only: ducking and transient losses are the vehicle's to handle
         std::lock_guard<std::mutex> l(m_); stop_req_ = true; st_.message = "The truck took the audio"; bump(); cv_.notify_all();
     });
+    // The user pressed play on the phone: the phone's player takes over, the radio stops (and does not send PLAY back: the phone is already playing).
+    av_->setPhoneMediaStartCallback([this] {
+        if (nowUs() / 1000 - pause_sent_ms_.load() < 1500) return;
+        std::lock_guard<std::mutex> l(m_);
+        if (st_.phase == ui::RadioState::Idle) return;
+        phone_paused_ = false; stop_req_ = true; st_.message = "Phone music started"; bump(); cv_.notify_all();
+    });
     th_ = std::thread([this] { worker(); });
 }
 
 RadioController::~RadioController() {
-    av_->setRadioFocusCallback(nullptr);
+    av_->setRadioFocusCallback(nullptr); av_->setPhoneMediaStartCallback(nullptr);
     { std::lock_guard<std::mutex> l(m_); quit_ = true; cv_.notify_all(); }
     if (th_.joinable()) th_.join();
     player_.stop();
@@ -53,14 +60,20 @@ void RadioController::say(const std::string& s) const { std::cout << "[Radio] " 
 int64_t RadioController::nowUs() const { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void RadioController::bump() { ++st_.serial; }
 
+constexpr int kKeyMediaPlay = 126, kKeyMediaPause = 127;   // Android KEYCODE_MEDIA_PLAY / _PAUSE
+
+void RadioController::resumePhone() { if (phone_paused_.exchange(false) && phone_key_) { say("resuming the phone's player"); phone_key_(kKeyMediaPlay); } }
+
 void RadioController::play(const std::string& url) {
     if (!validStreamUrl(url)) { say("refusing a station URL that is not http(s)"); return; }
+    if (phone_key_ && !phone_paused_.load() && av_->phoneMediaActive()) { phone_paused_ = true; pause_sent_ms_ = nowUs() / 1000; say("pausing the phone's player"); phone_key_(kKeyMediaPause); }
     { std::lock_guard<std::mutex> l(m_); st_.url = url; st_.phase = ui::RadioState::Connecting; st_.title.clear(); st_.message.clear(); bump(); }
     player_.play(url);
 }
 
 void RadioController::stop() {
     player_.stop();
+    resumePhone();
     std::lock_guard<std::mutex> l(m_); st_.phase = ui::RadioState::Idle; st_.title.clear(); st_.message.clear(); bump();
 }
 
@@ -87,7 +100,7 @@ void RadioController::worker() {
     for (;;) {
         cv_.wait(l, [&] { return quit_ || stop_req_ || nearby_req_; });
         if (quit_) return;
-        if (stop_req_) { stop_req_ = false; l.unlock(); player_.stop(); l.lock(); st_.phase = ui::RadioState::Idle; st_.title.clear(); bump(); }   // keeps the message set by whoever asked
+        if (stop_req_) { stop_req_ = false; l.unlock(); player_.stop(); resumePhone(); l.lock(); st_.phase = ui::RadioState::Idle; st_.title.clear(); bump(); }   // keeps the message set by whoever asked
         if (nearby_req_) { nearby_req_ = false; l.unlock(); runHelper(); l.lock(); }
     }
 }

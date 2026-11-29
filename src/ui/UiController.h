@@ -146,6 +146,8 @@ public:
     // Settings > Phone Bluetooth: forget every paired phone (a stale bond is the usual reason a phone cannot connect). The function starts the work in the background and
     // calls back with how many phones it removed (-1 = Bluetooth not reachable). Without one the Settings row is absent.
     void setPhoneReset(std::function<void(std::function<void(int)>)> f) { std::lock_guard<std::mutex> l(m_); phone_reset_ = std::move(f); }
+    // Steering-wheel Next / Previous while the radio is on: the next / previous station in list order, wrapping. False (nothing done) when the radio is off: the key is the phone's then.
+    bool radioStep(int dir);
     void setRadio(std::shared_ptr<RadioControl> r) { std::lock_guard<std::mutex> l(m_); radio_ = std::move(r); }   // internet radio (config radio_enable); without it the pane and page stay out of the way
 
     static bool loadPrefs(const std::string& path, Prefs& p);

@@ -1,4 +1,5 @@
 #include "Menu.h"
+#include "Image.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -33,7 +34,7 @@ static const Menu::Pal kLight{
 #define kChip (P_->chip)
 #define kWarm (P_->warm)
 
-enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO };
+enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO, ICON_PLAY, ICON_STOP };
 enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 4 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -89,25 +90,21 @@ void Menu::build(const Model& m, int64_t now) {
             add(ID_PANE_MAX, {x, y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE); x -= sz + gp;
             if (m.mode == Mode::Split) add(ID_PANE_PIP, {x, y, sz, sz}, "", 0, false, true, ICON_PIP, ST_PANE);
         }
-        // ---- Radio pane controls: List | Previous | Play / Stop | Next (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
+        // ---- Radio pane controls: List | Play / Stop (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
             const Rect cr = L.camera.rect;
             const bool bar = radioIsBar(cr);
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
-            int n = 4, bw = 0;
-            if (bar) radioBarControls(cr.w, n, bw);
-            else { n = std::clamp((cr.w - 2 * pad + gap) / (S(64) + gap), 2, 4); bw = (cr.w - 2 * pad - (n - 1) * gap) / n; }          // a small window: fewer, equal buttons (List goes first)
+            const int bw = bar ? radioBarBtnW(cr.w) : (cr.w - 2 * pad - gap) / 2;
             const bool overlay = m.mode == Mode::Pip;
             const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h, overlay);
             const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
-            int x = bar ? cr.x + cr.w - pad - n * bw - (n - 1) * gap : cr.x + pad;
+            int x = bar ? cr.x + cr.w - pad - 2 * bw - gap : cr.x + pad;
             const bool active = m.radio_phase != 0;                           // connecting, playing, or retrying after an error: the button stops it
             const bool any = m.radio_has_station || !m.radio_rows.empty();
             const int fpx = bw < S(84) || (overlay && !bar) ? S(18) : S(22);
-            if (n >= 4) { add(ID_RADIO_LIST, {x, y, bw, bh}, "List", fpx, false, true, ICON_NONE, ST_BUTTON); x += bw + gap; }
-            if (n >= 3) { add(ID_RADIO_PREV, {x, y, bw, bh}, "Prev", fpx, false, any, ICON_NONE, ST_BUTTON); x += bw + gap; }
-            add(ID_RADIO_PLAY, {x, y, bw, bh}, active ? "Stop" : "Play", fpx + S(2), active, active || any, ICON_NONE, ST_BUTTON); x += bw + gap;
-            add(ID_RADIO_NEXT, {x, y, bw, bh}, "Next", fpx, false, any, ICON_NONE, ST_BUTTON); x += bw + gap;
+            add(ID_RADIO_LIST, {x, y, bw, bh}, "List", fpx, false, true, ICON_NONE, ST_BUTTON); x += bw + gap;
+            add(ID_RADIO_PLAY, {x, y, bw, bh}, active ? "Stop" : "Play", fpx + S(2), active, active || any, active ? ICON_STOP : ICON_PLAY, ST_BUTTON);
         }
         // ---- full-screen camera bar: three toggles (state dot) | divider | two actions ----
         if (m.mode == Mode::FullCam && !m.energy_shown) {   // (energy_shown only hides nothing: guard kept simple)
@@ -206,8 +203,10 @@ void Menu::buildRows(const Model& m, bool settings) {
     const int sh = big ? S(50) : S(44), spx = S(22), segGap = S(6), labelW = big ? S(330) : S(180);   // Debug: shorter labels and buttons so all five rows + the readout fit   // Debug labels are short: narrower column so the override rows fit beside them
     int y = card_.y + S(14) + hs + S(18);
     auto section = [&](const char* t) { sections_.push_back({{ix, y, iw, S(22)}, t}); y += big ? S(30) : S(27); };
+    auto segIcon = [](int id, const std::string& l) { return id == ID_RADIO_PLAY ? (l == "Stop" ? ICON_STOP : ICON_PLAY) : ICON_NONE; };   // the Radio page's Play / Stop are icons
+    auto segW = [&](int id, const std::string& l) { return segIcon(id, l) != ICON_NONE ? S(64) : std::max(S(76), tmp.textWidth(l, spx) + S(30)); };
     auto row = [&](std::string label, std::string hint, std::vector<std::tuple<int, std::string, bool, bool>> segs) {
-        int tot = 0; for (auto& s : segs) tot += std::max(S(76), tmp.textWidth(std::get<1>(s), spx) + S(30)) + segGap; tot -= segGap;
+        int tot = 0; for (auto& s : segs) tot += segW(std::get<0>(s), std::get<1>(s)) + segGap; tot -= segGap;
         const bool wide = tot > iw - labelW;
         const int hintW = wide ? iw : std::max(labelW, iw - tot - S(24));              // a short control leaves room: the hint runs on one line and the row stays low
         const int hintLines = hint.empty() ? 0 : (tmp.textWidth(hint, S(15)) > hintW ? 2 : 1);
@@ -217,12 +216,12 @@ void Menu::buildRows(const Model& m, bool settings) {
         rows_.push_back(r);
         if (wide) {
             const int sy = y + textH + S(10), w = (iw - (int)(segs.size() - 1) * segGap) / (int)segs.size();
-            for (size_t i = 0; i < segs.size(); ++i) add(std::get<0>(segs[i]), {ix + (int)i * (w + segGap), sy, w, sh}, std::get<1>(segs[i]), spx, std::get<2>(segs[i]), std::get<3>(segs[i]), ICON_NONE, ST_SEGMENT);
+            for (size_t i = 0; i < segs.size(); ++i) add(std::get<0>(segs[i]), {ix + (int)i * (w + segGap), sy, w, sh}, std::get<1>(segs[i]), spx, std::get<2>(segs[i]), std::get<3>(segs[i]), segIcon(std::get<0>(segs[i]), std::get<1>(segs[i])), ST_SEGMENT);
         } else {
             int right = ix + iw; const int sy = y + (rh - sh) / 2;
             for (auto it = segs.rbegin(); it != segs.rend(); ++it) {
-                const int w = std::max(S(76), tmp.textWidth(std::get<1>(*it), spx) + S(30)); right -= w;
-                add(std::get<0>(*it), {right, sy, w, sh}, std::get<1>(*it), spx, std::get<2>(*it), std::get<3>(*it), ICON_NONE, ST_SEGMENT);
+                const int w = segW(std::get<0>(*it), std::get<1>(*it)); right -= w;
+                add(std::get<0>(*it), {right, sy, w, sh}, std::get<1>(*it), spx, std::get<2>(*it), std::get<3>(*it), segIcon(std::get<0>(*it), std::get<1>(*it)), ST_SEGMENT);
                 right -= segGap;
             }
         }
@@ -262,8 +261,10 @@ void Menu::buildRows(const Model& m, bool settings) {
         {   // the stations: two columns of buttons, tap one to play it (the playing one is lit)
             const int cols = 2, cg = S(12), rg = S(10), gh = S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
             y += S(6);
-            for (int i = 0; i < n; ++i)
-                add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, spx, cw - S(28)), spx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
+            for (int i = 0; i < n; ++i) {
+                add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, spx, cw - S(28) - gh * 3 / 2), spx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
+                widgets_.back().art = stationArtName(m.radio_rows[i].name);
+            }
             y += ((n + cols - 1) / cols) * (gh + rg) + S(6);
         }
         if (m.radio_rows.empty()) row("No stations", "Put \"Name | https://stream-url\" lines in the stations file, or tap Nearby", {});
@@ -447,6 +448,8 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
         c.fillTriangle(X(0.26), Y(0.56), X(0.50), Y(0.56), X(0.50), Y(0.44), col);
         c.fillTriangle(X(0.50), Y(0.44), X(0.74), Y(0.44), X(0.50), Y(0.56), col);
         break; }
+    case ICON_PLAY: c.fillTriangle(X(0.30), Y(0.18), X(0.30), Y(0.82), X(0.82), Y(0.50), col); break;
+    case ICON_STOP: c.fillRoundRect(R(0.22, 0.22, 0.56, 0.56), u * 0.08, col); break;
     case ICON_RADIO: {     // a portable radio: body, speaker, two dial lines, antenna
         c.strokeRoundRect(R(0.12, 0.34, 0.76, 0.48), u * 0.07, t, col);
         c.strokeRoundRect(R(0.22, 0.45, 0.26, 0.26), u * 0.13, std::max(1.5, t * 0.8), col);
@@ -504,7 +507,12 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
         Color fg = !w.enabled ? kOff : kText;
         c.fillRoundRect(w.r, w.style == ST_SEGMENT ? S(12) : S(18), bg);
         if (w.icon != ICON_NONE) drawIcon(c, w.icon, {w.r.x + w.r.w / 5, w.r.y + w.r.h / 5, w.r.w * 3 / 5, w.r.h * 3 / 5}, fg, 1.0);
-        else c.textCentered(w.r, w.label, w.px, fg);
+        else if (const Bitmap* a = w.art.empty() ? nullptr : art(w.art, (w.r.h - S(12)) * 3 / 2 - S(8), w.r.h - S(20))) {   // station logo on a light tile at the left (dark logos stay readable), name after it
+            const int sz = w.r.h - S(12), tw = sz * 3 / 2, tx = w.r.x + S(6), ty = w.r.y + S(6);
+            c.fillRoundRect({tx, ty, tw, sz}, S(8), Color{245, 245, 245, 255});
+            c.drawImage(a->rgba.data(), a->w, a->h, tx + (tw - a->w) / 2, ty + (sz - a->h) / 2);   // drawImage blends transparent pixels onto the tile
+            c.textCentered({tx + tw + S(6), w.r.y, w.r.x + w.r.w - (tx + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg);
+        } else c.textCentered(w.r, w.label, w.px, fg);
     } }
 }
 
@@ -621,6 +629,8 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
         const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;
         auto R = [&](int x, int yy, int w, int h, int r, Color col) { c.fillRoundRect({x, yy, w, h}, r, col); };
+        if (const Bitmap* a = art("truck", Wd * 14 / 10, L)) c.drawImage(a->rgba.data(), a->w, a->h, cx - a->w / 2, by + (L - a->h) / 2);   // photo-style art replaces the drawn body; lamps, port and gear still draw on top
+        else {
         const int ww = (int)(L * 0.06), wl = (int)(L * 0.15);                                                // wheels stick out a little at each side
         for (int fy : {(int)(L * 0.17), (int)(L * 0.80)}) { R(bx - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); R(bx + Wd - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); }
         R(bx, by, Wd, L, Wd / 6, kPillBorder);                                                               // body
@@ -628,6 +638,7 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         R(bx + Wd / 9, by + (int)(L * 0.30), Wd - 2 * Wd / 9, (int)(L * 0.07), Wd / 14, kPaneBg);            // windshield
         R(bx + Wd / 9, by + (int)(L * 0.51), Wd - 2 * Wd / 9, (int)(L * 0.06), Wd / 14, kPaneBg);            // rear glass
         R(bx - Wd / 9, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim); R(bx + Wd, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim);   // mirrors
+        }
         const Color lamp = m.truck_night == 1 ? kText : kOff; const int hw = std::max(S(14), Wd / 4), hh = std::max(S(8), (int)(L * 0.02));
         R(bx + Wd / 14, by + (int)(L * 0.012), hw, hh, hh / 2, lamp); R(bx + Wd - Wd / 14 - hw, by + (int)(L * 0.012), hw, hh, hh / 2, lamp);          // headlamps follow night mode
         const Color rev = m.truck_gear == 102 ? kText : kOff;
@@ -743,19 +754,14 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
 
 // The Radio pane (compact, opaque like the Energy pane): a status line, the station, what the stream says is playing, and (drawn as widgets by build()) the controls
 // along the bottom. Top-right stays clear of text: the window buttons (Max / Close / PiP) appear there for a few seconds after a touch.
-// The slim bar gives the text 45% of its width: the controls get the rest, as 4 buttons (List Prev Play Next) of up to 100 px; if they would be narrower than 64 px,
-// List goes, then Prev (Play and Next stay: Next cycles the stations, so a station can still be picked).
+// The slim bar gives the text 45% of its width: the controls get the rest, two buttons (List, Play / Stop) of 64 to 100 px.
 int Menu::radioBtnH(int paneH, bool overlay) const {
     return overlay ? std::clamp((int)(paneH * 0.15), S(34), S(48)) : std::clamp((int)(paneH * 0.26), S(44), S(72));
 }
 
-void Menu::radioBarControls(int paneW, int& n, int& bw) const {
+int Menu::radioBarBtnW(int paneW) const {
     const int pad = S(8), gap = S(8), budget = paneW - 2 * pad - S(16) - paneW * 45 / 100;
-    for (n = 4; n >= 2; --n) {
-        bw = std::min(S(100), (budget - (n - 1) * gap) / n);
-        if (bw >= S(64)) return;
-    }
-    n = 2; bw = S(64);
+    return std::clamp((budget - gap) / 2, S(64), S(100));
 }
 
 void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
@@ -763,8 +769,7 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     c.fillRoundRect(r, radius, bg);
     if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
         const int pad = std::max(S(8), r.h / 22), left = r.x + pad + S(8);
-        int cn = 4, cbw = 0; radioBarControls(r.w, cn, cbw);
-        const int right = r.x + r.w - pad - (cn * cbw + (cn - 1) * S(8)) - S(16);
+        const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
         const int px1 = std::clamp(r.h * 22 / 100, S(20), S(36)), px2 = std::clamp(r.h * 14 / 100, S(14), S(22)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
         const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "RADIO";
         c.text(left, y1, sts, px2, m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kDim);
@@ -830,7 +835,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
         for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
-        for (const auto& w : widgets_) if ((w.id >= ID_RADIO_PLAY && w.id <= ID_RADIO_NEXT) || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
+        for (const auto& w : widgets_) if (w.id == ID_RADIO_PLAY || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
         for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
             drawWidget(c, w);
             if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
@@ -984,8 +989,6 @@ Intent Menu::activate(int id, const Model& m) {
         screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_LIST: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_PLAY: it.kind = Intent::RadioToggle; break;
-    case ID_RADIO_PREV: it.kind = Intent::RadioPrev; break;
-    case ID_RADIO_NEXT: it.kind = Intent::RadioNext; break;
     case ID_RADIO_NEARBY: it.kind = Intent::RadioNearby; break;
     case ID_RADIO_PAGE_PREV: it.kind = Intent::RadioPage; it.i = std::max(0, m.radio_page - 1); break;
     case ID_RADIO_PAGE_NEXT: it.kind = Intent::RadioPage; it.i = std::min(m.radio_pages - 1, m.radio_page + 1); break;

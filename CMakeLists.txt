@@ -70,6 +70,7 @@ set(AA_UI_SOURCES
     src/ui/Gfx.cpp
     src/ui/FontData.cpp
     src/ui/IconData.cpp
+    src/ui/Image.cpp
     src/ui/Placeholder.cpp
     src/ui/PlaceholderData.cpp
     src/trip/TripLog.cpp
@@ -223,6 +224,7 @@ add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cp
 target_include_directories(obd-pair-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(obd-pair-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
 add_executable(gfx-fill-test tests/gfx_fill_test.cpp src/ui/Gfx.cpp src/ui/FontData.cpp)
+add_executable(image-test tests/image_test.cpp src/ui/Image.cpp)
 add_executable(wifi-test tests/wifi_test.cpp src/headunit/NmWifi.cpp ${AA_UI_SOURCES})
 target_include_directories(wifi-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(wifi-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)

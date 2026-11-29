@@ -56,6 +56,12 @@ int main() {
         r.radioStop(); CHECK(t.ev.empty());
         r.phoneAudioData(AvRelay::MEDIA, 3, pcm, sizeof pcm); CHECK(t.data[0] == 2);
     }
+    // 2b. The phone was paused (its stream closed) but never released focus: its GAIN is still on record, yet the vehicle needs our own request or the radio is silent
+    {
+        AvRelay r; Truck t; Phone ph; t.attach(r); ph.attach(r);
+        r.controlFromPhone(18, GAIN); r.phoneAudioStart(AvRelay::MEDIA, 7); r.phoneAudioStop(AvRelay::MEDIA); t.ev.clear();
+        CHECK(r.radioStart()); CHECK(t.joined() == "ctl 18 GAIN|start 0 " + RSESS);
+    }
     // 3. The phone starts, and stops, while the radio owns the stream: held. When the radio ends and the phone is playing, the stream is reopened for it with its own session
     {
         AvRelay r; Truck t; t.attach(r);

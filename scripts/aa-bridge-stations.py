@@ -14,10 +14,13 @@ Exit status: 0 written, 1 the directory could not be reached or answered badly, 
 """
 import argparse
 import json
+import re
+import time
 import os
 import random
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +33,10 @@ MAX_NAME_BYTES = 60             # same cut as radio::cleanName in src/radio/Stat
 CODECS = {"MP3", "AAC", "AAC+"}  # what the bridge's player decodes (libav in the runtime bundle); HLS streams are accepted whatever they carry
 DEFAULT_CONF = "/etc/aa-bridge/aa-bridge.conf"
 DEFAULT_OUT = "/var/lib/aa-bridge/stations.nearby"
+DEFAULT_ART = "/etc/aa-bridge/art"
+DEFAULT_MINE = "/etc/aa-bridge/stations.conf"
+MAX_ICON = 512 << 10            # bytes of one logo file
+ICON_BUDGET = 35.0              # seconds for all logos together: the bridge kills this process after 60 s, and the list is already written by then
 
 
 def clean_name(name):
@@ -168,6 +175,148 @@ def write_atomic(path, lines):
         raise
 
 
+def art_slug(name):
+    """Logo file name for a station: the same rule as ui::stationArtName in src/ui/Image.cpp (ASCII letters and digits, runs of anything else -> '-')."""
+    slug = "-".join(re.findall(r"[a-z0-9]+", name.lower().encode("ascii", "replace").decode()))
+    return "station-" + slug if slug else ""
+
+
+def sniff(data):
+    """'.png' / '.jpg' when `data` is one (the only formats the bridge's decoder reads), else None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    return None
+
+
+def to_png(data):
+    """PNG bytes for a logo in some other format (WebP, GIF, ICO, BMP...), using Pillow when the system has it (python3-pil; the installer adds it). None if not possible."""
+    try:
+        import io
+        from PIL import Image
+        Image.MAX_IMAGE_PIXELS = 4096 * 4096                  # untrusted file: refuse decompression bombs
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        if im.width > 4096 or im.height > 4096:
+            return None
+        im.thumbnail((512, 512))
+        out = io.BytesIO()
+        im.convert("RGBA").save(out, "PNG")
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def fetch_bytes(url, timeout):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_ICON + 1)
+    if len(data) > MAX_ICON:
+        raise ValueError("logo too large")
+    return data
+
+
+def have_icon(art_dir, slug):
+    return any(os.path.exists(os.path.join(art_dir, slug + e)) for e in (".png", ".jpg"))
+
+
+def bounded_map(fn, entries, end, workers=6):
+    """fn(entry) for every entry on a few daemon threads, results (not None) in finish order. Gives up at monotonic time `end` and returns what is done: a host that hangs
+    (DNS, a slow trickle: socket timeouts do not cover those) can not hold the process, because daemon threads do not block exit."""
+    todo, out, lock = list(entries), [], threading.Lock()
+
+    def work():
+        while time.monotonic() < end:
+            with lock:
+                if not todo:
+                    return
+                e = todo.pop(0)
+            try:
+                r = fn(e)
+            except Exception:
+                r = None
+            if r is not None:
+                with lock:
+                    out.append(r)
+
+    ts = [threading.Thread(target=work, daemon=True) for _ in range(workers)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(max(0.0, end - time.monotonic()))
+    with lock:
+        return list(out)
+
+
+def save_icon(item, art_dir, timeout):
+    """item: (station name, logo URL). 1 when a new logo file was written. Only a real PNG or JPEG is kept; nothing here may fail the run."""
+    name, url = item
+    slug = art_slug(name)
+    if not slug or not valid_url(url) or have_icon(art_dir, slug):
+        return None
+    try:
+        data = fetch_bytes(url, timeout)
+        ext = sniff(data)
+        if not ext:                                           # not a format the bridge reads: convert it, or skip it (SVG is not handled)
+            data = to_png(data)
+            ext = data and sniff(data)
+            if not ext:
+                return None
+        os.makedirs(art_dir, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".logo-", dir=art_dir)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, os.path.join(art_dir, slug + ext))
+        return 1
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def save_icons(items, art_dir, timeout, end):
+    return len(bounded_map(lambda it: save_icon(it, art_dir, timeout), items, end))
+
+
+def logo_of(records, name, url):
+    """The logo URL of the directory record that is this station (same stream URL, or - when looked up by name - the same name), else None."""
+    for rec in records if isinstance(records, list) else []:
+        if not isinstance(rec, dict) or not valid_url(rec.get("favicon")):
+            continue
+        if url in (rec.get("url"), rec.get("url_resolved")) or clean_name(rec.get("name")).lower() == name.lower():
+            return rec["favicon"]
+    return None
+
+
+def my_logos(mine_path, bases, timeout, art_dir, end):
+    """Logos for the user's own list: ask the directory about each station not yet drawn (by stream URL, then by name)."""
+    try:
+        with open(mine_path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    mine = []
+    for line in lines:
+        if "|" not in line or line.lstrip().startswith("#"):
+            continue
+        name, url = clean_name(line.split("|", 1)[0]), line.split("|", 1)[1].strip()
+        if name and valid_url(url) and not have_icon(art_dir, art_slug(name)):
+            mine.append((name, url))
+
+    def one(e):
+        name, url = e
+        for path in ("/json/stations/byurl?" + urllib.parse.urlencode({"url": url}), "/json/stations/byname/" + urllib.parse.quote(name, safe="") + "?limit=10"):
+            try:
+                logo = logo_of(get_json(bases[0] + path, timeout), name, url)
+            except (urllib.error.URLError, OSError, ValueError):
+                logo = None
+            if logo:
+                return name, logo
+        return None
+
+    return bounded_map(one, mine, end)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Fill the aa-bridge radio page's Nearby list from the Radio Browser directory.")
     ap.add_argument("--conf", default=DEFAULT_CONF, help="bridge config to read radio_country / radio_region / radio_nearby from (default %s)" % DEFAULT_CONF)
@@ -177,6 +326,9 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=40, help="most stations to write (1..100)")
     ap.add_argument("--out", help="output file (default: radio_nearby from the config, else %s)" % DEFAULT_OUT)
     ap.add_argument("--from-file", help="read the directory's JSON answer from this file instead of the network (offline use and tests)")
+    ap.add_argument("--art-dir", help="where station logos are saved as station-<name>.png (default: art_dir from the config, else %s)" % DEFAULT_ART)
+    ap.add_argument("--mine", help="the user's own station list, to fetch logos for too (default: radio_stations from the config)")
+    ap.add_argument("--no-icons", action="store_true", help="do not fetch station logos")
     ap.add_argument("--timeout", type=float, default=10.0, help="seconds per request")
     a = ap.parse_args(argv)
     conf = read_conf(a.conf)
@@ -215,6 +367,14 @@ def main(argv=None):
         return 3
     write_atomic(out, lines)
     print("wrote %d stations to %s" % (len(lines), out))
+    if not a.no_icons and not a.from_file:               # logos last and best effort: the list above is already safe
+        art_dir = a.art_dir or conf.get("art_dir") or DEFAULT_ART
+        mine = a.mine or conf.get("radio_stations") or DEFAULT_MINE
+        end = time.monotonic() + ICON_BUDGET
+        items = my_logos(mine, servers(a.timeout)[:1], a.timeout, art_dir, end)
+        names = {l.split(" | ")[0] for l in lines}
+        items += [(clean_name(r.get("name")), r["favicon"]) for r in records if isinstance(r, dict) and valid_url(r.get("favicon")) and pick(r) and clean_name(r.get("name")) in names]
+        print("saved %d station logos to %s" % (save_icons(items, art_dir, a.timeout, end), art_dir))
     return 0
 
 

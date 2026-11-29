@@ -49,7 +49,7 @@ public:
     // ---- phone -> vehicle
     // While the radio plays (radioStart..radioStop) the phone's MEDIA stream is held: its start / stop / data are tracked but not sent, so the truck hears only the radio.
     // GUIDANCE (navigation voice, calls) is never held. When the radio ends, a phone stream that is still active is handed back (see radioStop).
-    void phoneAudioStart(int s, int session) { Start f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_start_; if (s >= 0 && s < kStreams) { active_[s] = true; session_[s] = session; held = s == MEDIA && radio_active_; } } log("phone audio START stream " + std::to_string(s) + (held ? " (held: the radio is playing)" : f ? "" : " (no vehicle session: dropped)")); if (f && !held) f(s, session); }
+    void phoneAudioStart(int s, int session) { Start f; MediaCb mcb; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_start_; if (s == MEDIA) mcb = phone_media_cb_; if (s >= 0 && s < kStreams) { active_[s] = true; session_[s] = session; held = s == MEDIA && radio_active_; } } log("phone audio START stream " + std::to_string(s) + (held ? " (held: the radio is playing)" : f ? "" : " (no vehicle session: dropped)")); if (mcb) mcb(); if (f && !held) f(s, session); }
     void phoneAudioStop(int s) { Stop f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_stop_; if (s >= 0 && s < kStreams) { active_[s] = false; held = s == MEDIA && radio_active_; } } log("phone audio STOP stream " + std::to_string(s) + (held ? " (held: the radio is playing)" : "")); if (f && !held) f(s); }
     void phoneAudioData(int s, uint64_t ts, const uint8_t* p, size_t n) {
         Data f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; held = s == MEDIA && radio_active_; if (held) radio_muted_ += n; else if (!f) ++no_truck_[s]; } }
@@ -77,15 +77,20 @@ public:
     // back to a phone that is still playing, and gives the focus back (RELEASE, or the phone's own request restored). Returns false when there is no vehicle session.
     // The callback gets the vehicle's AudioFocusNotification state (1 GAIN .. 3 LOSS ..) while the radio plays; it runs on the vehicle's receive thread: do not block in it.
     using FocusCb = std::function<void(int state)>;
+    using MediaCb = std::function<void()>;
+    // The phone opened its MEDIA stream (it started playing music): the radio hands over. Runs on the vehicle's receive thread: do not block in it.
+    void setPhoneMediaStartCallback(MediaCb cb) { std::lock_guard<std::mutex> l(m_); phone_media_cb_ = std::move(cb); }
     static constexpr int kRadioSession = 0x52444f01;
     void setRadioFocusCallback(FocusCb cb) { std::lock_guard<std::mutex> l(m_); radio_focus_cb_ = std::move(cb); }
     bool radioActive() const { std::lock_guard<std::mutex> l(m_); return radio_active_; }
+    bool phoneMediaActive() const { std::lock_guard<std::mutex> l(m_); return active_[MEDIA]; }   // the phone is streaming music (held while the radio plays)
     long radioMutedBytes() const { std::lock_guard<std::mutex> l(m_); return radio_muted_; }
     bool radioStart() {
         Start fs; Raw fc; bool open_stream = false, focus = false;
         { std::lock_guard<std::mutex> l(m_); if (!t_start_) { return false; } if (radio_active_) return true;
           radio_active_ = true; fs = t_start_; fc = t_ctl_;
-          if (focusType(focus_req_) != 1) { focus = true; radio_sent_focus_ = true; radio_focus_wait_ = true; }
+          if (focusType(focus_req_) != 1 || !active_[MEDIA]) { focus = true;                    // a paused phone keeps its old GAIN on record but is not playing: ask for our own
+            radio_sent_focus_ = true; radio_focus_wait_ = true; }
           if (!active_[MEDIA]) { open_stream = true; radio_started_truck_ = true; } }
         log(std::string("radio START (focus request ") + (focus ? "sent" : "not needed") + ", MEDIA stream " + (open_stream ? "opened by the radio" : "already open: the phone's") + ")");
         if (focus && fc) fc(18, gainBody());                                  // before the START, like a phone: the vehicle plays nothing without focus
@@ -121,7 +126,7 @@ private:
     void log(const std::string& s) { std::lock_guard<std::mutex> l(lm_); if (++logged_ <= 600) std::cout << "[Av] " << s << std::endl; }
     mutable std::mutex m_, lm_;
     std::string focus_req_;                      // the phone's current audio focus request (empty = none / released)
-    FocusCb radio_focus_cb_; long radio_muted_ = 0;
+    MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;
     bool radio_active_ = false, radio_started_truck_ = false, radio_sent_focus_ = false, radio_focus_wait_ = false;   // radio_*: see radioStart/radioStop
     Start t_start_; Stop t_stop_; Data t_data_; MicOpen t_mic_; Raw t_ctl_; MicData p_mic_; Raw p_ctl_; MicData call_tap_; bool call_mic_ = false;
     bool active_[kStreams] = {false, false}; int session_[kStreams] = {0, 0}; bool mic_active_ = false;

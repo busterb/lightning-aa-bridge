@@ -23,6 +23,7 @@
 #include "trip/AsyncWriter.h"
 #include <ctime>
 #include "ui/UiController.h"
+#include "ui/Image.h"
 #include "btcall/AaCall.h"
 #include "headunit/WifiWatch.h"
 #include "Watchdog.h"
@@ -169,6 +170,7 @@ int main(int argc, char* argv[]) {
         else std::cout << "[aa-bridge] radio_enable needs relay_audio=1; the radio stays off" << std::endl;
     }
     uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones
+    ui::setArtDir(config.art_dir);
     uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)
@@ -182,7 +184,16 @@ int main(int argc, char* argv[]) {
     device->setVehicleSnapshotCallback([&uictl, veh_latest](const vehicle::Snapshot& s) { veh_latest->set(s); uictl->setVehicleSnapshot(s); });
     device->setVehicleCallback([&uictl, obdp](int what, int v) { uictl->setTruckSensor(what, v); if (obdp && what == 5 && v >= 0) obdp->setSpeedMps(v / 1000.0); });
     uictl->setPhoneSensorSink([&headunit](int driving_status, bool night) { headunit->setPhoneSensors(driving_status, night); });
-    if (config.relay_keys) device->setKeyCallback([&headunit](int kc, bool down, bool lp, int) { headunit->injectKey(kc, down, lp); });
+    if (config.relay_keys) {
+        if (radio_ctl) radio_ctl->setPhoneKeys([&headunit](int kc) { headunit->injectKey(kc, true, false); headunit->injectKey(kc, false, false); });   // radio on = phone player paused, radio off = resumed
+        auto swallow = std::make_shared<std::atomic<bool>>(false);                          // the Next / Prev press in progress belongs to the radio (its release must not reach the phone)
+        device->setKeyCallback([&headunit, &uictl, swallow](int kc, bool down, bool lp, int) {
+            if (kc == 87 || kc == 88) {                                                     // wheel Next / Previous: change station while the radio plays
+                if (down) swallow->store(!lp ? uictl->radioStep(kc == 87 ? 1 : -1) : swallow->load());
+                if (swallow->load()) return;
+            }
+            headunit->injectKey(kc, down, lp); });
+    }
     device->setTouchFrameCallback([&uictl](const TouchFrame& f) { uictl->onTouchFrame(f); });
 
     // Start in order: compositor first, then both AA sessions

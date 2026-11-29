@@ -1016,6 +1016,19 @@ std::vector<UiController::RadioRow> UiController::radioList(const RadioState& s)
     return out;
 }
 
+bool UiController::radioStep(int dir) {
+    std::lock_guard<std::mutex> l(m_);
+    if (!radio_) return false;
+    const RadioState rs = radio_->state();
+    if (rs.phase == RadioState::Idle) return false;
+    const auto rows = radioList(rs); const int n = (int)rows.size();
+    if (n > 0) {
+        int idx = -1; for (int i = 0; i < n; ++i) if (rows[i].url == rs.url) { idx = i; break; }
+        radioPlayLocked(rows[idx < 0 ? (dir > 0 ? 0 : n - 1) : (idx + dir + n) % n].url);
+    }
+    return true;                                                               // the radio is on: the key is ours even with nothing to step to
+}
+
 void UiController::radioPlayLocked(const std::string& url) {
     if (!radio_ || !radio::validStreamUrl(url)) return;
     radio_->play(url); prefs_.radio_last = url; saveLaterLocked();
@@ -1082,14 +1095,6 @@ void UiController::applyIntentLocked(const Intent& it) {
         if (rs.phase != RadioState::Idle) radio_->stop();                                // connecting, playing, or retrying after an error
         else { const auto rows = radioList(rs); const std::string u = !rs.url.empty() ? rs.url : !prefs_.radio_last.empty() ? prefs_.radio_last : rows.empty() ? std::string() : rows.front().url; if (!u.empty()) radioPlayLocked(u); }
         } break;
-    case Intent::RadioPrev: case Intent::RadioNext: if (radio_) {
-        const RadioState rs = radio_->state(); const auto rows = radioList(rs); const int n = (int)rows.size();
-        if (n > 0) {
-            const std::string cur = rs.url.empty() ? prefs_.radio_last : rs.url; int idx = -1;
-            for (int i = 0; i < n; ++i) if (rows[i].url == cur) { idx = i; break; }
-            const int to = it.kind == Intent::RadioNext ? (idx < 0 ? 0 : (idx + 1) % n) : (idx < 0 ? n - 1 : (idx + n - 1) % n);
-            radioPlayLocked(rows[to].url);
-        } } break;
     case Intent::RadioPlayRow: {            // the row the user tapped, from the list as it was drawn
         const size_t k = (size_t)radio_page_ * kRadioPerPage + (size_t)std::max(0, it.i);
         if (radio_ && k < radio_rows_.size()) radioPlayLocked(radio_rows_[k].url);

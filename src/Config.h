@@ -114,6 +114,7 @@ struct Config {
     // ---- Internet radio (src/radio): streams played into the truck's MEDIA channel, exclusive with the phone's audio. Needs relay_audio=1 and a network on the Pi (Settings > Wi-Fi). ----
     bool radio_enable          = false;
     std::string radio_stations = "/etc/aa-bridge/stations.conf";          // the user's list: "Name | https://stream-url" per line
+    std::string art_dir        = "/etc/aa-bridge/art";                       // truck.png, station-<name>.png (see src/ui/Image.h); missing files = the drawn defaults
     std::string radio_nearby   = "/var/lib/aa-bridge/stations.nearby";    // written by scripts/aa-bridge-stations.py (same format)
     std::string radio_helper   = "/usr/local/bin/aa-bridge-stations";    // the Nearby lookup (scripts/aa-bridge-stations.py); run as a separate process
     std::string radio_country;                                            // for the Nearby lookup: ISO 3166 country code ("US") and region name ("Texas")
@@ -293,6 +294,7 @@ struct Config {
             else if (key == "radio_stations") c.radio_stations = val;
             else if (key == "radio_helper") c.radio_helper = val;
             else if (key == "radio_nearby") c.radio_nearby = val;
+            else if (key == "art_dir") c.art_dir = val;
             else if (key == "radio_country") c.radio_country = val;
             else if (key == "radio_region") c.radio_region = val;
             else if (key == "bt_call_aa_duck") c.bt_call_aa_duck = (val == "1" || val == "true");

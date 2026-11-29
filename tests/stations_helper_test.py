@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import time
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -64,6 +65,43 @@ class Picking(unittest.TestCase):
               rec("Four", "https://4.example/s")]
         self.assertEqual(S.to_lines(rs, 10), ["One | https://1.example/s", "Three | https://3.example/s", "Four | https://4.example/s"])   # dupes by URL and by name dropped
         self.assertEqual(len(S.to_lines(rs, 2)), 2)
+
+
+GIF = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+
+
+class Logos(unittest.TestCase):
+    def test_slug_matches_the_cpp_rule(self):
+        self.assertEqual(S.art_slug("KUT 90.5"), "station-kut-90-5")
+        self.assertEqual(S.art_slug("../x"), "station-x")
+        self.assertEqual(S.art_slug(" -- "), "")
+        self.assertEqual(S.art_slug("Radio \u00c9lan"), "station-radio-lan")
+
+    def test_only_png_and_jpeg_are_kept(self):
+        self.assertEqual(S.sniff(PNG), ".png")
+        self.assertEqual(S.sniff(b"\xff\xd8\xff\xe0abc"), ".jpg")
+        self.assertIsNone(S.sniff(b"\x00\x00\x01\x00ico")); self.assertIsNone(S.sniff(b"<svg"))
+
+    def test_save_icons(self):
+        data = {"https://a/x.png": PNG, "https://a/x.ico": b"\x00\x00\x01\x00", "https://a/x.gif": GIF}
+        S.fetch_bytes = lambda url, timeout: data[url]
+        with tempfile.TemporaryDirectory() as d:
+            n = S.save_icons([("KUT 90.5", "https://a/x.png"), ("Ico FM", "https://a/x.ico"), ("Bad", "ftp://a/x.png"), ("", "https://a/x.png")], d, 1, time.monotonic() + 60)
+            want = ["station-kut-90-5.png"]
+            if S.to_png(GIF):                                   # Pillow present: the gif becomes a png too
+                want.append("station-gif-fm.png")
+                S.save_icons([("Gif FM", "https://a/x.gif")], d, 1, time.monotonic() + 60); n += 1
+            self.assertEqual(n, len(want)); self.assertEqual(sorted(os.listdir(d)), sorted(want))
+            if len(want) > 1: self.assertEqual(S.sniff(open(os.path.join(d, "station-gif-fm.png"), "rb").read()), ".png")
+            S.fetch_bytes = lambda url, timeout: (_ for _ in ()).throw(AssertionError("already have it"))
+            self.assertEqual(S.save_icons([("KUT 90.5", "https://a/x.png")], d, 1, time.monotonic() + 60), 0)    # no second download
+
+    def test_logo_of(self):
+        recs = [{"name": "Other", "url": "https://o/s", "favicon": "https://o/f.png"}, {"name": "KUT 90.5", "url": "https://k/s", "url_resolved": "https://k/r", "favicon": "https://k/f.png"}]
+        self.assertEqual(S.logo_of(recs, "x", "https://k/r"), "https://k/f.png")
+        self.assertEqual(S.logo_of(recs, "kut 90.5", "https://other"), "https://k/f.png")
+        self.assertIsNone(S.logo_of(recs, "nope", "https://nope")); self.assertIsNone(S.logo_of("junk", "a", "https://a"))
 
 
 class Command(unittest.TestCase):

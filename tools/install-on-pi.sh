@@ -62,7 +62,7 @@ inst() { install -D -m"$3" "$1" "$ROOT$2"; }
 
 step "packages"
 if [ -z "$ROOT" ]; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3 libsqlite3-0
+  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3 python3-pil libsqlite3-0
   systemctl disable --now hostapd dnsmasq 2>&1 || true
   systemctl mask hostapd 2>&1 || true
 fi
@@ -104,6 +104,8 @@ inst "$HERE/systemd/telemetry.conf.example" /etc/aa-bridge/telemetry.conf.exampl
 # internet radio: the Nearby lookup (Python, stdlib only; the bridge runs it as a separate process) and an example station list. Neither does anything until radio_enable=1.
 inst "$HERE/scripts/aa-bridge-stations.py" /usr/local/bin/aa-bridge-stations 755
 inst "$HERE/systemd/stations.conf.example" /etc/aa-bridge/stations.conf.example 644
+# bitmap art for the UI (truck.png, station icons; see src/ui/Image.h): everything shipped in assets/art. Files you add to /etc/aa-bridge/art yourself are left alone.
+for f in "$HERE"/assets/art/*.png "$HERE"/assets/art/*.jpg; do [ -f "$f" ] && inst "$f" "/etc/aa-bridge/art/$(basename "$f")" 644; done
 mkdir -p "$ROOT/var/lib/aa-bridge" && chmod 750 "$ROOT/var/lib/aa-bridge"      # trips.db (trips, charges, queued GPS tracks) lives here
 echo "$(basename "$BIN") $(md5sum "$BIN" | cut -c1-8)" > "$ROOT/etc/aa-bridge-build"
 

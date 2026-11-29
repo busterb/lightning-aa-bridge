@@ -47,7 +47,7 @@ enum Id : int {
     ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
-    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_PREV, ID_RADIO_NEXT, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
+    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458, ID_SPLIT_83 = 459, ID_PHONES_FORGET = 460,     // the pane's "List" button (opens the Radio page), Split phone share 5/6, Settings: forget paired phones
     ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
 };
@@ -138,7 +138,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioPrev, RadioNext, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
@@ -185,11 +185,11 @@ public:
     void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
     bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
     int radioBtnH(int paneH, bool overlay) const;               // control height in the full pane: small in the overlay window, so the text above keeps the room
-    void radioBarControls(int paneW, int& n, int& bw) const;   // the slim bar: how many controls (5 down to 2) and how wide, so the text keeps 45% of the bar
+    int radioBarBtnW(int paneW) const;                          // the slim bar: width of each of its two buttons, so the text keeps 45%
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane
 
 private:
-    struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; };   // style: 0 button, 1 segment, 2 pane (translucent), 3 pill, 4 bar chip
+    struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; std::string art = {}; };   // style: 0 button, 1 segment, 2 pane (translucent), 3 pill, 4 bar chip
 
     void build(const Model& m, int64_t now);
     void drawPlaceholders(Canvas& c, const Model& m);
