@@ -65,21 +65,37 @@ constexpr size_t kClusterChars = 19;                        // what the truck's 
 
 // Protobuf by hand (two tiny messages): MediaPlaybackStatus {state=1, media_source=2, playback_seconds=3} and MediaPlaybackMetadata {song=1, artist=2, album=3}.
 static std::string pbStr(int field, std::string v) {
-    if (v.size() > 100) v.resize(100);                                          // short strings only: the cluster is small, and a one-byte length keeps this trivial
+    v = utf8Cut(v, 100);                                                        // short strings only (a one-byte length keeps this trivial), cut between characters
     return std::string(1, (char)(field << 3 | 2)) + std::string(1, (char)v.size()) + v;
 }
 
 void RadioController::publishNowPlaying() {
     if (!media_) return;
-    std::string station, title;
-    { std::lock_guard<std::mutex> l(m_); if (st_.phase == ui::RadioState::Idle) return;               // a late title after a stop must not bring the override back
-      title = st_.title; for (const auto& s : st_.stations) if (s.url == st_.url) { station = s.name; break; } }
-    if (station.empty()) station = "Internet radio";
+    {
+        std::lock_guard<std::mutex> l(m_);
+        if (st_.phase == ui::RadioState::Idle) return;                           // a late title after a stop must not bring the override back
+        std::string station; for (const auto& s : st_.stations) if (s.url == st_.url) { station = s.name; break; }
+        if (station.empty()) station = "Internet radio";
+        // The cluster shows only the song line, at most kClusterChars bytes: the stream's title when it fits; otherwise pages of whole words, the station first, one every page_ms.
+        const auto tp = clusterPages(st_.title, kClusterChars);
+        if (st_.title.empty()) pages_ = clusterPages(station, kClusterChars);
+        else if (tp.size() == 1) pages_ = tp;
+        else { pages_ = clusterPages(station, kClusterChars); pages_.insert(pages_.end(), tp.begin(), tp.end()); }
+        page_ = 0; pages_changed_ = true; cv_.notify_all();                                          // the worker starts (or stops) turning pages
+    }
+    sendPage(true);
+}
+
+void RadioController::sendPage(bool with_status) {
+    std::string station, title, song;
+    { std::lock_guard<std::mutex> l(m_);
+      if (st_.phase == ui::RadioState::Idle) return;
+      for (const auto& s : st_.stations) if (s.url == st_.url) { station = s.name; break; }
+      if (station.empty()) station = "Internet radio";
+      title = st_.title; song = pages_.empty() ? station : pages_[page_ % pages_.size()]; }
     media_->setOverride(true);
-    media_->sendOverride(0x8001, std::string("\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));              // PLAYING
-    // The vehicle's cluster shows only the song line and cuts it at about 19 characters (seen: "Kim Stanley Robinso"): the stream's title when it fits, else the station.
-    const bool show_title = !title.empty() && title.size() <= kClusterChars;
-    media_->sendOverride(0x8003, pbStr(1, show_title ? title : station) + pbStr(2, show_title ? station : title.empty() ? "Internet radio" : title) + pbStr(3, station));
+    if (with_status) media_->sendOverride(0x8001, std::string("\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));   // PLAYING
+    media_->sendOverride(0x8003, pbStr(1, song) + pbStr(2, station) + pbStr(3, title.empty() ? station : title));    // song line (paged), artist = station, album = the whole title
 }
 
 void RadioController::resumePhone() {
@@ -122,8 +138,12 @@ void RadioController::refreshNearby() {
 void RadioController::worker() {
     std::unique_lock<std::mutex> l(m_);
     for (;;) {
-        cv_.wait(l, [&] { return quit_ || stop_req_ || nearby_req_; });
+        const auto wake = [&] { return quit_ || stop_req_ || nearby_req_ || pages_changed_; };
+        if (media_ && pages_.size() > 1 && st_.phase != ui::RadioState::Idle) {
+            if (!cv_.wait_for(l, std::chrono::milliseconds(page_ms), wake)) { ++page_; l.unlock(); sendPage(false); l.lock(); continue; }       // time to turn the page
+        } else cv_.wait(l, wake);
         if (quit_) return;
+        if (pages_changed_) { pages_changed_ = false; if (!stop_req_ && !nearby_req_) continue; }               // new pages: look again whether the timer is needed
         if (stop_req_) { stop_req_ = false; l.unlock(); player_.stop(); resumePhone(); l.lock(); st_.phase = ui::RadioState::Idle; st_.title.clear(); bump(); }   // keeps the message set by whoever asked
         if (nearby_req_) { nearby_req_ = false; l.unlock(); runHelper(); l.lock(); }
     }

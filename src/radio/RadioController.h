@@ -14,6 +14,7 @@
 #include "../Config.h"
 #include "../RawRelay.h"
 #include "../ui/RadioControl.h"
+#include "ClusterText.h"
 #include "RadioPlayer.h"
 
 namespace radio {
@@ -34,6 +35,8 @@ public:
     // What the vehicle's cluster shows while a station is on: the station (and the stream's own title, when it has one) instead of the phone's player. Optional.
     void setMediaRelay(std::shared_ptr<RawRelay> r) { media_ = std::move(r); }
 
+    int page_ms = 3000;                         // a long title is shown in pieces of at most 19 bytes, one every page_ms (tests shorten it)
+
     void reloadStations();                      // re-read the user's list and the Nearby list
     RadioPlayer& player() { return player_; }   // tests set test_head / retry times before play()
 
@@ -41,7 +44,8 @@ private:
     void bump();                                // caller holds m_: the state changed
     void worker();                              // deferred stop (from the vehicle's thread) and the Nearby helper
     void runHelper();
-    void publishNowPlaying();                   // the station / title to the vehicle (media status channel)
+    void publishNowPlaying();                   // the station / title to the vehicle (media status channel): builds the pages, shows the first
+    void sendPage(bool with_status);            // the current page of the song line
     void resumePhone();                         // PLAY to the phone, if the radio paused it
     void say(const std::string& s) const;
     int64_t nowUs() const;
@@ -54,6 +58,7 @@ private:
     std::condition_variable cv_;
     std::thread th_;
     std::shared_ptr<RawRelay> media_;
+    std::vector<std::string> pages_; size_t page_ = 0; bool pages_changed_ = false;     // the song line's pages (more than one = the worker turns them over), guarded by m_
     std::function<void(int)> phone_key_;
     std::atomic<bool> phone_paused_{false};
     std::atomic<int64_t> pause_sent_ms_{0};          // when we last paused the phone: its stream flickers right after, which is not the user

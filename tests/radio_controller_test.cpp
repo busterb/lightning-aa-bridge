@@ -100,6 +100,11 @@ int main(int argc, char** argv) {
         CHECK(sent.size() == 2 && sent[1].second.find("Sunday Baroque") == 2 && sent[1].second.find("Alpha") != std::string::npos);
         sent.clear(); rc.player().hooks.title("THIS STATION WILL CONTINUE AFTER THIS BREAK");                                                     // too long for the cluster: the song line is the station
         CHECK(sent.size() == 2 && sent[1].second.find("Alpha") == 2);
+        // pages: the station first, then the title in word pieces, one every page_ms, wrapping; a title that fits stays still
+        rc.page_ms = 80; sent.clear(); rc.player().hooks.title("THIS STATION WILL CONTINUE AFTER THIS BREAK");
+        wait(700); { std::string all; for (auto& m : sent) all += m.second + "|"; CHECK(all.find("Alpha") != std::string::npos && all.find("THIS STATION WILL") != std::string::npos && all.find("CONTINUE AFTER THIS") != std::string::npos && all.find("BREAK") != std::string::npos); }
+        sent.clear(); rc.player().hooks.title("Sunday Baroque"); sent.clear(); wait(400); CHECK(sent.empty());   // fits: no more pages
+        rc.page_ms = 3000;
         sent.clear(); mr->fromPhone(0x8001, "PHONE-STATUS"); mr->fromPhone(0x8003, "PHONE-META2"); CHECK(sent.empty());                          // the phone is held back
         rc.stop();
         CHECK(sent.size() == 2 && sent[0].second == "PHONE-STATUS" && sent[1].second == "PHONE-META2");        // the phone's latest, back on the cluster
