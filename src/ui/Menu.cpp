@@ -802,7 +802,7 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
         drawRadioTile(c, m, {r.x + pad, r.y + pad, tw, tsz});                                                // logo + status: always the same width
         const int left = r.x + pad + tw + S(12);
         const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
-        const int px1 = std::clamp(r.h * 22 / 100, S(19), S(24)), px2 = std::clamp(r.h * 14 / 100, S(14), S(18)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
+        const int px1 = std::clamp(r.h * 17 / 100, S(17), S(20)), px2 = std::clamp(r.h * 14 / 100, S(14), S(18)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
         const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
         c.text(left, y1, clipText(c, name, px1, right - left), px1, kText);
         const std::string l2 = !m.radio_title.empty() ? m.radio_title : (m.radio_phase == 3 || m.radio_name.empty()) && !m.radio_msg.empty() ? m.radio_msg : m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : "";
