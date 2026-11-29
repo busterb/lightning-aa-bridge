@@ -19,6 +19,8 @@
 
 namespace ui {
 
+constexpr int kRadioPerPage = 12;         // the Radio page: two columns of six station buttons
+
 enum Id : int {
     ID_NONE = 0, ID_HANDLE, ID_PRECOND,
     ID_MODE_AA, ID_MODE_CAM, ID_MODE_SPLIT, ID_MODE_PIP, ID_MODE_ENERGY, ID_SETTINGS, ID_CLOSE, ID_BACK, ID_DEBUG,
@@ -45,9 +47,9 @@ enum Id : int {
     ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
-    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_PREV, ID_RADIO_NEXT, ID_RADIO_FAV, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
+    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_PREV, ID_RADIO_NEXT, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458, ID_SPLIT_83 = 459, ID_PHONES_FORGET = 460,     // the pane's "List" button (opens the Radio page), Split phone share 5/6, Settings: forget paired phones
-    ID_RADIO_ROW0 = 470, ID_RADIO_ROW4 = 474, ID_RADIO_FAVROW0 = 480,   // Radio page: Play for rows 0..4, Fav for rows 0..4 (ID_RADIO_FAVROW0 + i)
+    ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
 };
 
 enum class Screen { Hidden, Home, Settings, Debug, ZoneEdit, ObdPair, Wifi, WifiKey, Radio };   // Home = the pill, opened (it also stays open on its own in the full-screen camera)
@@ -115,12 +117,12 @@ struct Model {
     int wifi_layer = 0;                   // keyboard: 0 lower case, 1 upper case, 2 symbols
     bool wifi_show = false;
     // Internet radio (config radio_enable): the pane controls, and the Radio page (Settings > Radio, or Max on the Radio pane)
-    struct RadioRow { std::string name; bool fav = false, playing = false; };
+    struct RadioRow { std::string name; bool playing = false; };
     bool radio_available = false;         // a radio is present (radio_enable and its player is running)
     int radio_phase = 0;                  // 0 idle, 1 connecting, 2 playing, 3 error
     std::string radio_name, radio_title, radio_msg;   // the station selected (or last played), what the stream says is playing, one line of status
-    bool radio_has_station = false, radio_fav_now = false, radio_searching = false;
-    std::vector<RadioRow> radio_rows;     // this page of the station list (at most 5): favorites first
+    bool radio_has_station = false, radio_searching = false;
+    std::vector<RadioRow> radio_rows;     // this page of the station list (at most kRadioPerPage)
     int radio_page = 0, radio_pages = 1;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
@@ -136,7 +138,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioPrev, RadioNext, RadioFavNow, RadioNearby, RadioPlayRow, RadioFavRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioPrev, RadioNext, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio

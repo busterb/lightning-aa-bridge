@@ -89,14 +89,14 @@ void Menu::build(const Model& m, int64_t now) {
             add(ID_PANE_MAX, {x, y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE); x -= sz + gp;
             if (m.mode == Mode::Split) add(ID_PANE_PIP, {x, y, sz, sz}, "", 0, false, true, ICON_PIP, ST_PANE);
         }
-        // ---- Radio pane controls: List | Previous | Play / Stop | Next | Fav (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
+        // ---- Radio pane controls: List | Previous | Play / Stop | Next (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
             const Rect cr = L.camera.rect;
             const bool bar = radioIsBar(cr);
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
-            int n = 5, bw = 0;
+            int n = 4, bw = 0;
             if (bar) radioBarControls(cr.w, n, bw);
-            else { n = std::clamp((cr.w - 2 * pad + gap) / (S(64) + gap), 2, 5); bw = (cr.w - 2 * pad - (n - 1) * gap) / n; }          // a small window: fewer, equal buttons (List, Fav go first)
+            else { n = std::clamp((cr.w - 2 * pad + gap) / (S(64) + gap), 2, 4); bw = (cr.w - 2 * pad - (n - 1) * gap) / n; }          // a small window: fewer, equal buttons (List goes first)
             const bool overlay = m.mode == Mode::Pip;
             const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h, overlay);
             const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
@@ -108,7 +108,6 @@ void Menu::build(const Model& m, int64_t now) {
             if (n >= 3) { add(ID_RADIO_PREV, {x, y, bw, bh}, "Prev", fpx, false, any, ICON_NONE, ST_BUTTON); x += bw + gap; }
             add(ID_RADIO_PLAY, {x, y, bw, bh}, active ? "Stop" : "Play", fpx + S(2), active, active || any, ICON_NONE, ST_BUTTON); x += bw + gap;
             add(ID_RADIO_NEXT, {x, y, bw, bh}, "Next", fpx, false, any, ICON_NONE, ST_BUTTON); x += bw + gap;
-            if (n >= 5) add(ID_RADIO_FAV, {x, y, bw, bh}, "Fav", fpx, m.radio_fav_now, m.radio_has_station, ICON_NONE, ST_BUTTON);
         }
         // ---- full-screen camera bar: three toggles (state dot) | divider | two actions ----
         if (m.mode == Mode::FullCam && !m.energy_shown) {   // (energy_shown only hides nothing: guard kept simple)
@@ -256,14 +255,16 @@ void Menu::buildRows(const Model& m, bool settings) {
         row("Appearance", "", {{ID_THEME_AUTO, "Auto", p.theme == 0, true}, {ID_THEME_DARK, "Dark", p.theme == 1, true}, {ID_THEME_LIGHT, "Light", p.theme == 2, true}});
         foot_left_ = m.status; foot_right_ = m.build;
     } else if (screen_ == Screen::Radio) {
-        const bool active = m.radio_phase == 1 || m.radio_phase == 2, busy = m.radio_phase != 0;
+        const bool busy = m.radio_phase != 0;
         auto clip = [&](const std::string& s, int px, int maxw) { return clipText(tmp, s, px, maxw); };
-        row("Now", !m.radio_name.empty() ? clip(m.radio_name + (m.radio_title.empty() ? "" : "  -  " + m.radio_title), S(15), S(600)) : "No station selected. Tap Play next to a station.",
+        row("Now", !m.radio_name.empty() ? clip(m.radio_name + (m.radio_title.empty() ? "" : "  -  " + m.radio_title), S(15), S(600)) : "No station selected. Tap a station below.",
             {{ID_RADIO_PLAY, busy ? "Stop" : "Play", false, busy || m.radio_has_station}, {ID_RADIO_NEARBY, m.radio_searching ? "Searching" : "Nearby", m.radio_searching, !m.radio_searching}});
-        for (size_t i = 0; i < m.radio_rows.size() && i < 5; ++i) {
-            const auto& r = m.radio_rows[i];
-            row(clip(r.name, S(22), S(300)), r.playing ? (m.radio_phase == 2 ? "Playing" : m.radio_phase == 1 ? "Connecting" : "Selected") : r.fav ? "Favorite" : "",
-                {{ID_RADIO_FAVROW0 + (int)i, "Fav", r.fav, true}, {ID_RADIO_ROW0 + (int)i, r.playing && active ? "Playing" : "Play", r.playing && active, !(r.playing && active)}});
+        {   // the stations: two columns of buttons, tap one to play it (the playing one is lit)
+            const int cols = 2, cg = S(12), rg = S(10), gh = S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
+            y += S(6);
+            for (int i = 0; i < n; ++i)
+                add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, spx, cw - S(28)), spx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
+            y += ((n + cols - 1) / cols) * (gh + rg) + S(6);
         }
         if (m.radio_rows.empty()) row("No stations", "Put \"Name | https://stream-url\" lines in the stations file, or tap Nearby", {});
         if (m.radio_pages > 1)
@@ -742,15 +743,15 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
 
 // The Radio pane (compact, opaque like the Energy pane): a status line, the station, what the stream says is playing, and (drawn as widgets by build()) the controls
 // along the bottom. Top-right stays clear of text: the window buttons (Max / Close / PiP) appear there for a few seconds after a touch.
-// The slim bar gives the text 45% of its width: the controls get the rest, as 5 buttons (List Prev Play Next Fav) of up to 100 px; if they would be narrower than 64 px,
-// Fav goes, then List, then Prev (Play and Next stay: Next cycles the stations, so a station can still be picked).
+// The slim bar gives the text 45% of its width: the controls get the rest, as 4 buttons (List Prev Play Next) of up to 100 px; if they would be narrower than 64 px,
+// List goes, then Prev (Play and Next stay: Next cycles the stations, so a station can still be picked).
 int Menu::radioBtnH(int paneH, bool overlay) const {
     return overlay ? std::clamp((int)(paneH * 0.15), S(34), S(48)) : std::clamp((int)(paneH * 0.26), S(44), S(72));
 }
 
 void Menu::radioBarControls(int paneW, int& n, int& bw) const {
     const int pad = S(8), gap = S(8), budget = paneW - 2 * pad - S(16) - paneW * 45 / 100;
-    for (n = 5; n >= 2; --n) {
+    for (n = 4; n >= 2; --n) {
         bw = std::min(S(100), (budget - (n - 1) * gap) / n);
         if (bw >= S(64)) return;
     }
@@ -762,7 +763,7 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     c.fillRoundRect(r, radius, bg);
     if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
         const int pad = std::max(S(8), r.h / 22), left = r.x + pad + S(8);
-        int cn = 5, cbw = 0; radioBarControls(r.w, cn, cbw);
+        int cn = 4, cbw = 0; radioBarControls(r.w, cn, cbw);
         const int right = r.x + r.w - pad - (cn * cbw + (cn - 1) * S(8)) - S(16);
         const int px1 = std::clamp(r.h * 22 / 100, S(20), S(36)), px2 = std::clamp(r.h * 14 / 100, S(14), S(22)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
         const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "RADIO";
@@ -829,7 +830,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
         for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
-        for (const auto& w : widgets_) if ((w.id >= ID_RADIO_PLAY && w.id <= ID_RADIO_FAV) || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
+        for (const auto& w : widgets_) if ((w.id >= ID_RADIO_PLAY && w.id <= ID_RADIO_NEXT) || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
         for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
             drawWidget(c, w);
             if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
@@ -985,12 +986,10 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_RADIO_PLAY: it.kind = Intent::RadioToggle; break;
     case ID_RADIO_PREV: it.kind = Intent::RadioPrev; break;
     case ID_RADIO_NEXT: it.kind = Intent::RadioNext; break;
-    case ID_RADIO_FAV: it.kind = Intent::RadioFavNow; break;
     case ID_RADIO_NEARBY: it.kind = Intent::RadioNearby; break;
     case ID_RADIO_PAGE_PREV: it.kind = Intent::RadioPage; it.i = std::max(0, m.radio_page - 1); break;
     case ID_RADIO_PAGE_NEXT: it.kind = Intent::RadioPage; it.i = std::min(m.radio_pages - 1, m.radio_page + 1); break;
-    case ID_RADIO_ROW0: case ID_RADIO_ROW0 + 1: case ID_RADIO_ROW0 + 2: case ID_RADIO_ROW0 + 3: case ID_RADIO_ROW4: it.kind = Intent::RadioPlayRow; it.i = id - ID_RADIO_ROW0; break;
-    case ID_RADIO_FAVROW0: case ID_RADIO_FAVROW0 + 1: case ID_RADIO_FAVROW0 + 2: case ID_RADIO_FAVROW0 + 3: case ID_RADIO_FAVROW0 + 4: it.kind = Intent::RadioFavRow; it.i = id - ID_RADIO_FAVROW0; break;
+    case ID_RADIO_ROW0: case ID_RADIO_ROW0 + 1: case ID_RADIO_ROW0 + 2: case ID_RADIO_ROW0 + 3: case ID_RADIO_ROW0 + 4: case ID_RADIO_ROW0 + 5: case ID_RADIO_ROW0 + 6: case ID_RADIO_ROW0 + 7: case ID_RADIO_ROW0 + 8: case ID_RADIO_ROW0 + 9: case ID_RADIO_ROW0 + 10: case ID_RADIO_ROW0 + 11: it.kind = Intent::RadioPlayRow; it.i = id - ID_RADIO_ROW0; break;
     case ID_PANE_CLOSE: it.kind = Intent::SetMode; it.i = (int)Mode::FullAA; break;       // close the camera window -> Android Auto
     case ID_PANE_PIP: it.kind = Intent::SetMode; it.i = (int)Mode::Pip; break;
     case ID_START_AA: setStart(Mode::FullAA); break;

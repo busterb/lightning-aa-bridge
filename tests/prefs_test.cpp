@@ -60,16 +60,11 @@ int main() {
             b.cam_fill && b.cam_mirror && b.cam_flip && std::fabs(b.cam_zoom - 2.25) < 1e-6 && std::fabs(b.cam_cx - 0.2) < 1e-6 && std::fabs(b.cam_cy - 0.8) < 1e-6 &&
             b.dbg_gear == 2 && b.dbg_driving == 1 && b.dbg_night == 2 && b.start_settings);
       CHECK(::access((f + ".tmp").c_str(), F_OK) != 0); }
-    // 6b. radio favorites and last station: round trip in order; hostile lines (non-http URLs, spaces, duplicates, over the cap) are dropped, never trusted
-    { Prefs a; a.radio_fav = {"https://a.example/s", "http://b.example:8000/live.mp3?x=1"}; a.radio_last = "http://b.example:8000/live.mp3?x=1";
-      CHECK(UiController::savePrefs(f, a)); Prefs b; CHECK(UiController::loadPrefs(f, b));
-      CHECK(b.radio_fav == a.radio_fav && b.radio_last == a.radio_last); }
-    { Prefs d; CHECK(d.radio_fav.empty() && d.radio_last.empty());
-      CHECK(UiController::savePrefs(f, d)); Prefs b; CHECK(UiController::loadPrefs(f, b)); CHECK(b.radio_fav.empty() && b.radio_last.empty()); }   // nothing written, nothing invented
-    { std::string s = "radio_fav=file:///etc/passwd\nradio_fav=https://ok.example/s\nradio_fav=https://ok.example/s\nradio_fav=http://bad host/x\nradio_fav=\nradio_fav=rtsp://x/y\nradio_last=ftp://z/z\nradio_last=http://a b\n";
-      put(f, s); Prefs p; CHECK(UiController::loadPrefs(f, p)); CHECK(p.radio_fav.size() == 1 && p.radio_fav[0] == "https://ok.example/s" && p.radio_last.empty() && sane(p)); }
-    { std::string s; for (int i = 0; i < 200; ++i) s += "radio_fav=https://h" + std::to_string(i) + ".example/s\n";
-      put(f, s); Prefs p; CHECK(UiController::loadPrefs(f, p)); CHECK(p.radio_fav.size() == Prefs::kMaxRadioFav && p.radio_fav.front() == "https://h0.example/s"); }
+    // 6b. the last radio station round-trips; a hostile one (non-http URL, spaces) is dropped; old files that still carry radio_fav lines load and the lines are ignored
+    { Prefs a; a.radio_last = "http://b.example:8000/live.mp3?x=1"; CHECK(UiController::savePrefs(f, a)); Prefs b; CHECK(UiController::loadPrefs(f, b)); CHECK(b.radio_last == a.radio_last); }
+    { Prefs d; CHECK(d.radio_last.empty()); CHECK(UiController::savePrefs(f, d)); Prefs b; CHECK(UiController::loadPrefs(f, b)); CHECK(b.radio_last.empty()); }
+    { put(f, "radio_fav=https://ok.example/s\nradio_last=ftp://z/z\n"); Prefs p; CHECK(UiController::loadPrefs(f, p)); CHECK(p.radio_last.empty() && sane(p));
+      put(f, "radio_last=http://a b\n"); Prefs q; CHECK(UiController::loadPrefs(f, q)); CHECK(q.radio_last.empty()); }
     // 7. unwritable location: reports failure instead of crashing
     { Prefs a; CHECK(!UiController::savePrefs("/nonexistent-dir/x/prefs.conf", a)); }
     std::remove(f.c_str());

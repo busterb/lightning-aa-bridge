@@ -534,16 +534,16 @@ Model UiController::modelLocked() const {
         const std::string cur = rs.url.empty() ? prefs_.radio_last : rs.url;
         const bool on = rs.phase == RadioState::Connecting || rs.phase == RadioState::Playing;
         m.radio_phase = rs.phase == RadioState::Connecting ? 1 : rs.phase == RadioState::Playing ? 2 : rs.phase == RadioState::Error ? 3 : 0;
-        for (const auto& r : radio_rows_) if (!cur.empty() && r.url == cur) { m.radio_name = r.name; m.radio_fav_now = r.fav; }
+        for (const auto& r : radio_rows_) if (!cur.empty() && r.url == cur) { m.radio_name = r.name; }
         m.radio_has_station = !cur.empty() || !radio_rows_.empty();
         m.radio_title = rs.phase == RadioState::Playing ? rs.title : "";
         m.radio_msg = rs.message;
         if (rs.phase == RadioState::Error && wifi_ && wifi_->state().current.empty()) m.radio_msg = "No internet: connect to Wi-Fi in Settings";
         m.radio_searching = rs.searching; (void)on;
-        const int per = 5, n = (int)radio_rows_.size();
+        const int per = kRadioPerPage, n = (int)radio_rows_.size();
         m.radio_pages = std::max(1, (n + per - 1) / per);
         m.radio_page = std::clamp(radio_page_, 0, m.radio_pages - 1);
-        for (int i = m.radio_page * per; i < n && i < (m.radio_page + 1) * per; ++i) m.radio_rows.push_back({radio_rows_[i].name, radio_rows_[i].fav, !cur.empty() && radio_rows_[i].url == cur});
+        for (int i = m.radio_page * per; i < n && i < (m.radio_page + 1) * per; ++i) m.radio_rows.push_back({radio_rows_[i].name, !cur.empty() && radio_rows_[i].url == cur});
     }
     m.wifi_available = (bool)wifi_;
     if (wifi_ && (menu_.screen() == Screen::Wifi || menu_.screen() == Screen::Settings)) {
@@ -1011,30 +1011,14 @@ bool UiController::radioTickLocked() {
 }
 
 std::vector<UiController::RadioRow> UiController::radioList(const RadioState& s) const {
-    std::vector<RadioRow> out;
-    for (const auto& u : prefs_.radio_fav) {                                   // favorites first, in the order they were added (a favorite that left the lists is still playable)
-        std::string name;
-        for (const auto& st : s.stations) if (st.url == u) { name = st.name; break; }
-        out.push_back({name.empty() ? radio::cleanName(radio::hostOf(u)) : name, u, true});
-    }
-    for (const auto& st : s.stations) {
-        bool fav = false; for (const auto& u : prefs_.radio_fav) if (u == st.url) { fav = true; break; }
-        if (!fav) out.push_back({st.name, st.url, false});
-    }
+    std::vector<RadioRow> out;                                                 // the stations in the order of the lists (stations.conf first, then the Nearby ones)
+    for (const auto& st : s.stations) out.push_back({st.name, st.url});
     return out;
 }
 
 void UiController::radioPlayLocked(const std::string& url) {
     if (!radio_ || !radio::validStreamUrl(url)) return;
     radio_->play(url); prefs_.radio_last = url; saveLaterLocked();
-}
-
-void UiController::radioFavLocked(const std::string& url) {
-    if (url.empty()) return;
-    auto it = std::find(prefs_.radio_fav.begin(), prefs_.radio_fav.end(), url);
-    if (it != prefs_.radio_fav.end()) prefs_.radio_fav.erase(it);
-    else if (prefs_.radio_fav.size() < Prefs::kMaxRadioFav && radio::validStreamUrl(url)) prefs_.radio_fav.push_back(url);
-    saveLaterLocked();
 }
 
 bool UiController::wifiTickLocked() {
@@ -1106,10 +1090,9 @@ void UiController::applyIntentLocked(const Intent& it) {
             const int to = it.kind == Intent::RadioNext ? (idx < 0 ? 0 : (idx + 1) % n) : (idx < 0 ? n - 1 : (idx + n - 1) % n);
             radioPlayLocked(rows[to].url);
         } } break;
-    case Intent::RadioFavNow: if (radio_) { const std::string cur = radio_->state().url.empty() ? prefs_.radio_last : radio_->state().url; radioFavLocked(cur); } break;
-    case Intent::RadioPlayRow: case Intent::RadioFavRow: {            // the row the user tapped, from the list as it was drawn
-        const size_t k = (size_t)radio_page_ * 5 + (size_t)std::max(0, it.i);
-        if (radio_ && k < radio_rows_.size()) { if (it.kind == Intent::RadioPlayRow) radioPlayLocked(radio_rows_[k].url); else radioFavLocked(radio_rows_[k].url); }
+    case Intent::RadioPlayRow: {            // the row the user tapped, from the list as it was drawn
+        const size_t k = (size_t)radio_page_ * kRadioPerPage + (size_t)std::max(0, it.i);
+        if (radio_ && k < radio_rows_.size()) radioPlayLocked(radio_rows_[k].url);
         } break;
     case Intent::ForgetPhones:
         if (phone_reset_ && !phones_busy_) {
@@ -1410,7 +1393,6 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
             else if (k == "pane_content") { const int n = std::stoi(v); p.pane_content = (n >= 0 && n <= 2) ? n : -1; }   // anything else is "automatic", not the nearest choice
-            else if (k == "radio_fav") { if (radio::validStreamUrl(v) && p.radio_fav.size() < Prefs::kMaxRadioFav && std::find(p.radio_fav.begin(), p.radio_fav.end(), v) == p.radio_fav.end()) p.radio_fav.push_back(v); }
             else if (k == "radio_last") { if (radio::validStreamUrl(v)) p.radio_last = v; }
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
         } catch (...) {}
@@ -1429,7 +1411,6 @@ bool UiController::savePrefs(const std::string& path, const Prefs& p) {
         << "\ncam_zoom=" << p.cam_zoom << "\ncam_center=" << p.cam_cx << " " << p.cam_cy << "\ntheme=" << p.theme << "\nsplit_drag=" << (p.split_drag ? 1 : 0) << "\n";
       if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n";
       if (p.pane_content >= 0) f << "pane_content=" << p.pane_content << "\n";
-      for (const auto& u : p.radio_fav) f << "radio_fav=" << u << "\n";
       if (!p.radio_last.empty()) f << "radio_last=" << p.radio_last << "\n"; }
     // Durable replace: the data must be on the card BEFORE the rename, otherwise a power cut right after a settings change can leave a
     // renamed-but-empty prefs file (all settings lost). Then the directory entry is synced too.

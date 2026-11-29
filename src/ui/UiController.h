@@ -173,14 +173,13 @@ private:
     std::function<void(std::function<void(int)>)> phone_reset_; std::string phones_msg_; bool phones_busy_ = false, phones_dirty_ = false;
     std::shared_ptr<WifiConnector> wifi_; unsigned wifi_serial_ = 0; mutable WifiState wifi_shown_;   // wifi_shown_: the network list as last drawn (a tap picks from what the user saw)
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
-    struct RadioRow { std::string name, url; bool fav = false; };
+    struct RadioRow { std::string name, url; };
     std::shared_ptr<RadioControl> radio_; unsigned radio_serial_ = 0; int radio_page_ = 0;
-    mutable std::vector<RadioRow> radio_rows_;                // the list as last drawn, favorites first: a tap picks from what the user saw
+    mutable std::vector<RadioRow> radio_rows_;                // the list as last drawn: a tap picks from what the user saw
     bool radioTickLocked();                                    // radio progress -> redraw (only while its pane or page is up)
     bool radioShownLocked() const { return radio_ && ((paneContent() == PaneContent::Radio && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio); }
-    std::vector<RadioRow> radioList(const RadioState& s) const;   // favorites (in the order added) first, then the other stations
+    std::vector<RadioRow> radioList(const RadioState& s) const;   // the stations in list order
     void radioPlayLocked(const std::string& url);              // play it and remember it as the last station
-    void radioFavLocked(const std::string& url);               // toggle favorite
     void applyIntentLocked(const Intent& it);
     void handleUiTouchLocked(const Routed& r);
     void panLocked(int ox, int oy, int action);

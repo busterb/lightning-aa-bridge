@@ -1,5 +1,5 @@
-// The Radio pane and page through UiController with a fake radio: what the pane shows, Play/Stop, Next/Prev (wrapping, favorites first), Fav, the page's rows and paging,
-// Nearby, that the last station and the favorites are saved, and that nothing radio appears without a radio. Built by CMake as radio-ui-test.
+// The Radio pane and page through UiController with a fake radio: what the pane shows, Play/Stop, Next/Prev (wrapping), the page's station buttons and paging,
+// Nearby, that the last station is saved, and that nothing radio appears without a radio. Built by CMake as radio-ui-test.
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -49,50 +49,39 @@ int main(int argc, char** argv) {
     fake->set({{"Alpha", U('a')}, {"Bravo", U('b')}, {"Charlie", U('c')}});
     ui->setRadio(fake); ui->start(); wait(400);
     CHECK(ui->mode() == Mode::Pip && ui->paneContent() == PaneContent::Radio);
-    {   // the pane: nothing selected yet; controls are there; Fav has nothing to act on
+    {   // the pane: nothing selected yet; the controls are there (there is no Fav any more)
         Model m = ui->modelSnapshot();
         CHECK(m.radio_available && m.pane_radio && m.radio_phase == 0 && m.radio_name.empty() && m.radio_has_station && m.radio_pages == 1);
-        CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_PREV).w > 0 && ui->buttonRect(ID_RADIO_NEXT).w > 0 && ui->buttonRect(ID_RADIO_FAV).w > 0);
+        CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_PREV).w > 0 && ui->buttonRect(ID_RADIO_NEXT).w > 0 && ui->buttonRect(ID_RADIO_LIST).w > 0);
     }
     // Play with nothing selected starts the first station, and remembers it
     tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('a'));
-    { Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 2 && m.radio_name == "Alpha" && m.radio_title == "Song at a" && !m.radio_fav_now); }
+    { Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 2 && m.radio_name == "Alpha" && m.radio_title == "Song at a"); }
     CHECK(ui->prefs().radio_last == U('a'));
-    // Next / Prev walk the list and wrap
+    // Next / Prev walk the list in file order and wrap
     tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('b'));
     tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('c'));
     tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('a'));
     tap(*ui, ID_RADIO_PREV); CHECK(fake->lastPlay() == U('c'));
-    // Fav: the current station moves to the front of the list and is saved; Next then goes by the new order (Charlie, Alpha, Bravo)
-    tap(*ui, ID_RADIO_FAV);
-    { Model m = ui->modelSnapshot(); CHECK(m.radio_fav_now && m.radio_name == "Charlie"); CHECK(ui->prefs().radio_fav.size() == 1 && ui->prefs().radio_fav[0] == U('c')); }
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('a'));
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('b'));
-    tap(*ui, ID_RADIO_NEXT); CHECK(fake->lastPlay() == U('c'));                                                  // wrapped to the favorite at the front
     // Stop: while playing the same button stops it
     { const int stops0 = fake->stops; tap(*ui, ID_RADIO_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); }
     // Play again resumes the selected station, not the first one
     tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('c'));
-    // Un-favorite
-    tap(*ui, ID_RADIO_FAV); CHECK(ui->prefs().radio_fav.empty());
 
     // a failure shows in the pane
     { std::lock_guard<std::mutex> l(fake->m); fake->st.phase = RadioState::Error; fake->st.message = "Stream not available"; ++fake->st.serial; }
     wait(300); { Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 3 && m.radio_msg == "Stream not available" && m.radio_title.empty()); }
 
-    // the page: Max opens it; 7 stations = 2 pages of 5; rows act on what is shown; Nearby calls the radio
-    { std::vector<RadioStation> s; for (char c = 'a'; c <= 'g'; ++c) s.push_back({std::string("Station ") + (char)(c - 32), U(c)}); fake->set(s); }
-    tap(*ui, ID_RADIO_FAV);                                                                                      // (current is Charlie again, in the list as 'Station C')
+    // the page: Max opens it; 14 stations = a page of 12 (two columns of six) and a page of 2; tapping a button plays that station; Nearby calls the radio
+    { std::vector<RadioStation> s; for (char c = 'a'; c <= 'n'; ++c) s.push_back({std::string("Station ") + (char)(c - 32), U(c)}); fake->set(s); }
     tap(*ui, ID_PANE_MAX);
     CHECK(ui->screen() == Screen::Radio);
-    { Model m = ui->modelSnapshot(); CHECK(m.radio_pages == 2 && m.radio_page == 0 && m.radio_rows.size() == 5);
-      CHECK(!m.radio_rows.empty() && m.radio_rows[0].fav && m.radio_rows[0].name == "Station C" && !m.radio_rows[1].fav); }                       // the favorite leads
-    tap(*ui, ID_RADIO_ROW0 + 1); CHECK(fake->lastPlay() == U('a'));                                              // second row = first non-favorite
-    tap(*ui, ID_RADIO_FAVROW0 + 2);                                                                              // third row = Station B
-    CHECK(ui->prefs().radio_fav.size() == 2 && ui->prefs().radio_fav[1] == U('b'));
+    { Model m = ui->modelSnapshot(); CHECK(m.radio_pages == 2 && m.radio_page == 0 && m.radio_rows.size() == (size_t)kRadioPerPage && m.radio_rows[0].name == "Station A"); }
+    tap(*ui, ID_RADIO_ROW0 + 1); CHECK(fake->lastPlay() == U('b'));
+    tap(*ui, ID_RADIO_ROW0 + 11); CHECK(fake->lastPlay() == U('l'));
     tap(*ui, ID_RADIO_PAGE_NEXT);
     { Model m = ui->modelSnapshot(); CHECK(m.radio_page == 1 && m.radio_rows.size() == 2); }
-    tap(*ui, ID_RADIO_ROW0); CHECK(fake->lastPlay() == U('f'));                                                  // page 2, row 1: favorites C and B, then a d e -> f is the 6th
+    tap(*ui, ID_RADIO_ROW0); CHECK(fake->lastPlay() == U('m'));                                                  // page 2, first button = the 13th station
     tap(*ui, ID_RADIO_PAGE_PREV);
     { Model m = ui->modelSnapshot(); CHECK(m.radio_page == 0); }
     tap(*ui, ID_RADIO_NEARBY); CHECK(fake->nearbys == 1);
@@ -101,10 +90,10 @@ int main(int argc, char** argv) {
     tap(*ui, ID_RADIO_LIST); CHECK(ui->screen() == Screen::Radio);                       // the pane's List button opens the page
     tap(*ui, ID_BACK); CHECK(ui->screen() != Screen::Radio);
 
-    // everything the user chose survives a restart
+    // the last station survives a restart
     ui->stop(); wait(300);
-    { const std::string s = slurp(pf); CHECK(s.find("radio_fav=" + U('c')) != std::string::npos && s.find("radio_fav=" + U('b')) != std::string::npos && s.find("radio_last=" + U('f')) != std::string::npos); }
-    { auto ui2 = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); CHECK(ui2->prefs().radio_last == U('f') && ui2->prefs().radio_fav.size() == 2); }
+    { const std::string s = slurp(pf); CHECK(s.find("radio_last=" + U('m')) != std::string::npos && s.find("radio_fav") == std::string::npos); }
+    { auto ui2 = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); CHECK(ui2->prefs().radio_last == U('m')); }
 
     {   // Settings > Phone Bluetooth: two taps start the reset (in the background), the outcome is shown, and nothing is offered without a reset function
         auto none = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); none->start(); wait(300);

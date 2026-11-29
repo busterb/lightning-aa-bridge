@@ -318,35 +318,35 @@ int main(int argc, char** argv) {
           CHECK(findBtn(rm, ID_MODE_SPLIT) && findBtn(rm, ID_MODE_PIP) && !findBtn(rm, ID_MODE_CAM));             // window / split exist for a Radio pane
           Intent mx = rm.activate(ID_PANE_MAX, rp); CHECK(mx.kind == Intent::OpenRadio && rm.screen() == Screen::Radio); }   // Max opens the Radio page
     }
-    // ---- Radio: controls along the bottom of the pane, and the Radio page (list, favorites, paging) ----
+    // ---- Radio: controls along the bottom of the pane, and the Radio page (list, paging) ----
     {
         auto radioModel = [&](Mode md, int phase) {
             Model r = mk(md, true, false); r.camera_enabled = false; r.pane_radio = true; r.pane_can_radio = true; r.radio_available = true; r.radio_phase = phase;
             r.radio_name = "KXYZ Hits 101.5"; r.radio_title = "Artist - Song"; r.radio_has_station = true;
-            r.radio_rows = {{"KXYZ Hits 101.5", true, true}, {"Jazz 24", false, false}, {"A very long station name that would run straight into the buttons beside it", false, false}};
+            r.radio_rows = {{"KXYZ Hits 101.5", true}, {"Jazz 24", false}, {"A very long station name that would run straight into the buttons beside it", false}};
             r.layout = compute(md, Prefs(), W, H, 640, 360, true, false, true, true);
             return r; };
-        // pane controls: four buttons inside the pane, in the lower part, labelled by state; Prev/Next/Fav/Play give their intents
+        // pane controls: four buttons inside the pane, in the lower part, labelled by state; Prev/Next/Play give their intents
         for (Mode md : {Mode::Split, Mode::Pip}) {
             Menu rm(W, H); Canvas rc(W, H);
             Model rp = radioModel(md, 2); rm.render(rc, rp, t);
             const Rect pr = rp.layout.camera.rect;
-            for (int id : {ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT, ID_RADIO_FAV}) {
+            for (int id : {ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) { CHECK(b->rect.x >= pr.x && b->rect.y >= pr.y + pr.h / 2 && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.y + b->rect.h <= pr.y + pr.h); CHECK(b->rect.w >= 40 && b->rect.h >= (md == Mode::Pip ? 22 : 40)); if (md == Mode::Pip) CHECK(b->rect.h * 6 <= pr.h); }   // the overlay buttons are small: under a sixth of the pane
             }
             CHECK(rm.activate(ID_RADIO_PLAY, rp).kind == Intent::RadioToggle && rm.activate(ID_RADIO_PREV, rp).kind == Intent::RadioPrev &&
-                  rm.activate(ID_RADIO_NEXT, rp).kind == Intent::RadioNext && rm.activate(ID_RADIO_FAV, rp).kind == Intent::RadioFavNow);
+                  rm.activate(ID_RADIO_NEXT, rp).kind == Intent::RadioNext);
             CHECK(alphaAt(rc, pr.x + pr.w / 2, pr.y + pr.h / 2) == 255);
             if (md == Mode::Split) save("radio-pane-split", rc, bg); else save("radio-pane-pip", rc, bg);
         }
-        { Menu rm(W, H); Canvas rc(W, H); Model idle = radioModel(Mode::Split, 0); idle.radio_has_station = false; idle.radio_fav_now = false; idle.radio_name.clear(); idle.radio_rows.clear();
-          rm.render(rc, idle, t);                                                                                   // nothing to play: Play and Fav are disabled, the pane says so
-          CHECK(findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_FAV) && rm.activate(ID_RADIO_PLAY, idle).kind == Intent::None && rm.activate(ID_RADIO_FAV, idle).kind == Intent::None); save("radio-pane-empty", rc, bg); }
+        { Menu rm(W, H); Canvas rc(W, H); Model idle = radioModel(Mode::Split, 0); idle.radio_has_station = false; idle.radio_name.clear(); idle.radio_rows.clear();
+          rm.render(rc, idle, t);                                                                                   // nothing to play: Play is disabled, the pane says so
+          CHECK(findBtn(rm, ID_RADIO_PLAY) && rm.activate(ID_RADIO_PLAY, idle).kind == Intent::None); save("radio-pane-empty", rc, bg); }
         { Menu rm(W, H); Canvas rc(W, H); Model e = radioModel(Mode::Split, 3); e.radio_msg = "No internet: connect to Wi-Fi in Settings"; rm.render(rc, e, t); save("radio-pane-error", rc, bg);
           CHECK(rm.activate(ID_RADIO_PLAY, e).kind == Intent::RadioToggle); }
         // nothing selected: the pane still has a way to pick one (List opens the page), and Play with no station is allowed when the list has rows
-        { Menu rm(W, H); Canvas rc(W, H); Model none = radioModel(Mode::Split, 0); none.radio_has_station = false; none.radio_name.clear(); none.radio_fav_now = false; rm.render(rc, none, t);
+        { Menu rm(W, H); Canvas rc(W, H); Model none = radioModel(Mode::Split, 0); none.radio_has_station = false; none.radio_name.clear(); rm.render(rc, none, t);
           const UiButton* l = findBtn(rm, ID_RADIO_LIST); CHECK(l != nullptr && l->rect.h >= 40);
           Intent o = rm.activate(ID_RADIO_LIST, none); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio); }
         // the slim bar (the phone keeps 5/6): five controls in one row at the right, text at the left, all inside a pane of about 1/6 of the height
@@ -356,7 +356,7 @@ int main(int argc, char** argv) {
             const Rect pr = bar.layout.camera.rect; CHECK(pr.h <= H / 6 + 4 && pr.h >= H / 6 - 6 && pr.w == W);
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, bar, t);
             int y0 = -1, xmin = W;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT, ID_RADIO_FAV}) {
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) { if (y0 < 0) y0 = b->rect.y; CHECK(b->rect.y == y0 && b->rect.x >= pr.x + pr.w / 2 && b->rect.y >= pr.y && b->rect.y + b->rect.h <= pr.y + pr.h && b->rect.x + b->rect.w <= pr.x + pr.w); xmin = std::min(xmin, b->rect.x); }
             }
@@ -377,7 +377,7 @@ int main(int argc, char** argv) {
             nb.layout.camera.rect = {0, H - 120, w, 120};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, nb, t);
             const Rect pr = nb.layout.camera.rect; int xmin = W, cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT, ID_RADIO_FAV}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmin = std::min(xmin, b->rect.x); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 60); }
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmin = std::min(xmin, b->rect.x); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 60); }
             CHECK(findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT) && cnt < 5 && cnt >= 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
@@ -385,7 +385,7 @@ int main(int argc, char** argv) {
         {
             Model sw = radioModel(Mode::Pip, 2); sw.layout.camera.rect = {W - 330, 30, 300, 190};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, sw, t); const Rect pr = sw.layout.camera.rect; int cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT, ID_RADIO_FAV}) if (const UiButton* b = findBtn(rm, id)) {
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT}) if (const UiButton* b = findBtn(rm, id)) {
                 ++cnt; CHECK(b->rect.y >= pr.y + pr.h / 2 && b->rect.x >= pr.x && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 40 && b->rect.h * 3 <= pr.h);
             }
             CHECK(cnt >= 2 && cnt <= 5 && findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT));
@@ -397,28 +397,29 @@ int main(int argc, char** argv) {
           Menu rn(W, H); Canvas rc2(W, H); Model nr = r; nr.radio_available = false; rn.hide(); rn.open(); rn.render(rc2, nr, t); CHECK(!findBtn(rn, ID_RADIO_OPEN)); }
         { Menu rm(W, H); Canvas rc(W, H); Model cam = mk(Mode::Split, true, true); cam.radio_available = true; rm.render(rc, cam, t);              // not the Radio pane: no radio controls at all
           CHECK(!findBtn(rm, ID_RADIO_PLAY) && !findBtn(rm, ID_RADIO_PREV)); }
-        // the Radio quick link in the pill opens the page (like the Energy bolt); the page lists the rows with Fav / Play, pages, and a Nearby button; everything fits the window
+        // the Radio quick link in the pill opens the page (like the Energy bolt); the page shows the stations as two columns of buttons, pages, and a Nearby button; everything fits the window
         {
             Menu rm(W, H); Canvas rc(W, H); Model s = radioModel(Mode::Pip, 2); s.radio_pages = 3; s.radio_page = 1;
             rm.hide(); rm.open(); rm.render(rc, s, t);
             CHECK(findBtn(rm, ID_RADIO_OPEN)); Intent o = rm.activate(ID_RADIO_OPEN, s); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio);
             rm.render(rc, s, t + 2); save("radio-page", rc, bg);
-            for (int id : std::initializer_list<int>{ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_ROW0, ID_RADIO_ROW0 + 1, ID_RADIO_ROW0 + 2, ID_RADIO_FAVROW0, ID_RADIO_FAVROW0 + 2, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT, ID_BACK}) {
+            for (int id : std::initializer_list<int>{ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_ROW0, ID_RADIO_ROW0 + 1, ID_RADIO_ROW0 + 2, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT, ID_BACK}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) CHECK(b->rect.x >= 0 && b->rect.y >= 0 && b->rect.x + b->rect.w <= W && b->rect.y + b->rect.h <= H);
             }
-            CHECK(!findBtn(rm, ID_RADIO_ROW0 + 3));                                                                  // only the three rows given
+            CHECK(!findBtn(rm, ID_RADIO_ROW0 + 3));                                                                  // only the three stations given
             Intent p0 = rm.activate(ID_RADIO_ROW0 + 1, s); CHECK(p0.kind == Intent::RadioPlayRow && p0.i == 1);
-            Intent f2 = rm.activate(ID_RADIO_FAVROW0 + 2, s); CHECK(f2.kind == Intent::RadioFavRow && f2.i == 2);
             Intent pp = rm.activate(ID_RADIO_PAGE_PREV, s); CHECK(pp.kind == Intent::RadioPage && pp.i == 0);
             Intent pn = rm.activate(ID_RADIO_PAGE_NEXT, s); CHECK(pn.kind == Intent::RadioPage && pn.i == 2);
             Intent nb = rm.activate(ID_RADIO_NEARBY, s); CHECK(nb.kind == Intent::RadioNearby);
             Intent tg = rm.activate(ID_RADIO_PLAY, s); CHECK(tg.kind == Intent::RadioToggle);
             Intent bk = rm.activate(ID_BACK, s); CHECK(rm.screen() == Screen::Hidden);                             // back leaves the page
-            // a full page of five rows still fits; an empty list says what to do instead of showing nothing
-            Model five = s; five.radio_pages = 1; five.radio_page = 0; five.radio_rows.clear(); for (int i = 0; i < 5; ++i) five.radio_rows.push_back({"Station " + std::to_string(i), i == 1, i == 0});
+            // a full page of twelve stations (two columns of six) still fits, in two columns, with the names inside the buttons; an empty list says what to do instead of showing nothing
+            Model five = s; five.radio_pages = 1; five.radio_page = 0; five.radio_rows.clear(); for (int i = 0; i < kRadioPerPage; ++i) five.radio_rows.push_back({"Station " + std::to_string(i) + (i == 3 ? " with a rather long name that must be cut" : ""), i == 0});
             Menu m5(W, H); Canvas c5(W, H); m5.hide(); m5.open(); m5.render(c5, five, t); m5.activate(ID_RADIO_OPEN, five); m5.render(c5, five, t + 3);
-            for (int i = 0; i < 5; ++i) { const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + i); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H); }
+            for (int i = 0; i < kRadioPerPage; ++i) { const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + i); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H - 40 && b->rect.x >= 0 && b->rect.x + b->rect.w <= W); }
+            { const UiButton* a = findBtn(m5, ID_RADIO_ROW0); const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + 1); const UiButton* c2 = findBtn(m5, ID_RADIO_ROW0 + 2);
+              CHECK(a && b && c2 && a->rect.y == b->rect.y && b->rect.x > a->rect.x + a->rect.w - 1 && c2->rect.x == a->rect.x && c2->rect.y > a->rect.y); }              // two columns, filled row by row
             CHECK(!findBtn(m5, ID_RADIO_PAGE_NEXT)); save("radio-page-five", c5, bg);
             Model none = s; none.radio_rows.clear(); none.radio_pages = 1; none.radio_has_station = false; none.radio_name.clear();
             Menu m0(W, H); Canvas c0(W, H); m0.hide(); m0.open(); m0.render(c0, none, t); m0.activate(ID_RADIO_OPEN, none); m0.render(c0, none, t + 4);

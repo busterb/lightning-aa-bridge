@@ -70,8 +70,6 @@ struct Prefs {
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
     int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio (resolvePane; unavailable choices fall back to automatic)
     // internet radio (src/radio)
-    static constexpr size_t kMaxRadioFav = 50;
-    std::vector<std::string> radio_fav;  // favorite stream URLs, oldest first (at most kMaxRadioFav; every one passes radio::validStreamUrl)
     std::string radio_last;              // the stream URL played last ("" = none)
     std::string obd_addr;                // paired Bluetooth OBD-II adapter chosen on the Settings page ("AA:BB:CC:DD:EE:FF"); empty = none. Config obd_port wins when set.
 };
