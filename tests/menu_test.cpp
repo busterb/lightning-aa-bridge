@@ -381,6 +381,16 @@ int main(int argc, char** argv) {
             CHECK(findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT) && cnt < 5 && cnt >= 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
+        // a small window (short but not wide, like the overlay on the truck): text on top, a row of small buttons below it, never text beside the buttons
+        {
+            Model sw = radioModel(Mode::Pip, 2); sw.layout.camera.rect = {W - 330, 30, 300, 190};
+            Menu rm(W, H); Canvas rc(W, H); rm.render(rc, sw, t); const Rect pr = sw.layout.camera.rect; int cnt = 0;
+            for (int id : {ID_RADIO_LIST, ID_RADIO_PREV, ID_RADIO_PLAY, ID_RADIO_NEXT, ID_RADIO_FAV}) if (const UiButton* b = findBtn(rm, id)) {
+                ++cnt; CHECK(b->rect.y >= pr.y + pr.h / 2 && b->rect.x >= pr.x && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 40 && b->rect.h * 3 <= pr.h);
+            }
+            CHECK(cnt >= 2 && cnt <= 5 && findBtn(rm, ID_RADIO_PLAY) && findBtn(rm, ID_RADIO_NEXT));
+            save("radio-window-small", rc, bg);
+        }
         // the Radio quick link: in the pill whenever the radio exists, absent without it
         { Menu rm(W, H); Canvas rc(W, H); Model r = radioModel(Mode::FullAA, 0); r.pane_radio = false; rm.hide(); rm.open(); rm.render(rc, r, t);
           const UiButton* q = findBtn(rm, ID_RADIO_OPEN); CHECK(q != nullptr); if (q) CHECK(q->rect.x > W * 3 / 4);

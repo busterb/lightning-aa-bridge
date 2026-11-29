@@ -181,6 +181,7 @@ public:
     void drawEnergyPage(Canvas& c, const Model& m);
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
     void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
     int radioBtnH(int paneH, bool overlay) const;               // control height in the full pane: small in the overlay window, so the text above keeps the room
     void radioBarControls(int paneW, int& n, int& bw) const;   // the slim bar: how many controls (5 down to 2) and how wide, so the text keeps 45% of the bar
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane

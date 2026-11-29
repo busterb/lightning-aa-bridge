@@ -92,9 +92,11 @@ void Menu::build(const Model& m, int64_t now) {
         // ---- Radio pane controls: List | Previous | Play / Stop | Next | Fav (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
             const Rect cr = L.camera.rect;
-            const bool bar = cr.h < S(220);
+            const bool bar = radioIsBar(cr);
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
-            int n = 5, bw = 0; if (bar) radioBarControls(cr.w, n, bw); else bw = (cr.w - 2 * pad - (n - 1) * gap) / n;
+            int n = 5, bw = 0;
+            if (bar) radioBarControls(cr.w, n, bw);
+            else { n = std::clamp((cr.w - 2 * pad + gap) / (S(64) + gap), 2, 5); bw = (cr.w - 2 * pad - (n - 1) * gap) / n; }          // a small window: fewer, equal buttons (List, Fav go first)
             const bool overlay = m.mode == Mode::Pip;
             const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h, overlay);
             const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
@@ -758,7 +760,7 @@ void Menu::radioBarControls(int paneW, int& n, int& bw) const {
 void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;
     c.fillRoundRect(r, radius, bg);
-    if (r.h < S(220)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
+    if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
         const int pad = std::max(S(8), r.h / 22), left = r.x + pad + S(8);
         int cn = 5, cbw = 0; radioBarControls(r.w, cn, cbw);
         const int right = r.x + r.w - pad - (cn * cbw + (cn - 1) * S(8)) - S(16);
@@ -778,10 +780,12 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     c.text(r.x + pad, r.y + pad + S(10), std::string("RADIO   ") + st, S(16), m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kDim);
     const int npx = std::clamp(avail * 38 / 100, S(22), S(46));
     const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
-    c.text(r.x + pad, r.y + pad + S(34) + npx / 2, clipText(c, name, npx, fullw), npx, kText);
+    int npx2 = npx; while (npx2 > S(15) && c.textWidth(name, npx2) > fullw) npx2 -= S(2);                    // shrink to fit before clipping (a small window)
+    c.text(r.x + pad, r.y + pad + S(34) + npx2 / 2, clipText(c, name, npx2, fullw), npx2, kText);
     int y = r.y + pad + S(34) + npx + S(6) + S(11);
     const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : m.radio_msg) : "";
-    if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(r.x + pad, y, clipText(c, line2, S(20), fullw), S(20), m.radio_title.empty() ? kWarm : kDim);
+    int lpx = S(20); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
+    if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(r.x + pad, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? kWarm : kDim);
 }
 
 void Menu::drawPlaceholders(Canvas& c, const Model& m) {
