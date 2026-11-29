@@ -88,7 +88,7 @@ struct Config {
     // without ANY frame from the truck the session ends and the USB gadget is re-attached (as if the cable were unplugged and replugged). 0 = off.
     int truck_silence_s        = 15;      // after the truck has been heard from (it pings once a second)
     bool pip_corners           = true;    // rounded PiP corners drawn by the overlay (splash/dark corner covers); cheap, replaces the A420 mixer path
-    bool relay_audio           = false;   // carry phone media + guidance PCM to the vehicle and the vehicle microphone to the phone (default OFF until proven on the truck)
+    bool relay_audio           = true;    // carry phone media + guidance PCM to the vehicle and the vehicle microphone to the phone (relay_audio=0 turns it off; there is no on-screen switch)
     bool relay_control         = true;    // carry raw control messages: battery status, call availability, audio focus, voice-session button
     bool nav_require_start     = false;   // navigation relay waits for the vehicle's Start before anything flows (strict); default: tolerant (see NavRelay.h)
     bool split_reshape         = true;    // Split layout: ask the phone to lay its UI out for a 16:9 top pane (UpdateUiConfig margins); no reply in 2 s -> scaled/letterboxed fallback
@@ -111,6 +111,13 @@ struct Config {
     int  bt_call_aa_mic_gain   = 100;     // microphone gain percent
     bool bt_call_aa_duck       = true;    // lower the microphone while the caller is talking (echo)
     bool bt_call_aa_agc        = true;    // automatic microphone gain (the vehicle microphone is very quiet)
+    // ---- Internet radio (src/radio): streams played into the truck's MEDIA channel, exclusive with the phone's audio. Needs relay_audio=1 and a network on the Pi (Settings > Wi-Fi). ----
+    bool radio_enable          = false;
+    std::string radio_stations = "/etc/aa-bridge/stations.conf";          // the user's list: "Name | https://stream-url" per line
+    std::string radio_nearby   = "/var/lib/aa-bridge/stations.nearby";    // written by scripts/aa-bridge-stations.py (same format)
+    std::string radio_helper   = "/usr/local/bin/aa-bridge-stations";    // the Nearby lookup (scripts/aa-bridge-stations.py); run as a separate process
+    std::string radio_country;                                            // for the Nearby lookup: ISO 3166 country code ("US") and region name ("Texas")
+    std::string radio_region;
     bool bt_call_bridge        = false;   // relay the phone's Bluetooth hands-free calls to the vehicle through a second (USB dongle) adapter: needs the dongle plugged in
     std::string bt_call_name   = "Bridge Phone";   // how the dongle appears in the vehicle's Bluetooth list
     int  bt_call_discoverable  = -1;      // dongle visible for pairing: -1 = only while it has no paired vehicle, 0 = never, 1 = always
@@ -282,6 +289,12 @@ struct Config {
             else if (key == "bt_call_aa_gain") c.bt_call_aa_gain = std::atoi(val.c_str());
             else if (key == "bt_call_aa_mic_gain") c.bt_call_aa_mic_gain = std::atoi(val.c_str());
             else if (key == "bt_call_aa_agc") c.bt_call_aa_agc = (val == "1" || val == "true");
+            else if (key == "radio_enable") c.radio_enable = (val == "1" || val == "true");
+            else if (key == "radio_stations") c.radio_stations = val;
+            else if (key == "radio_helper") c.radio_helper = val;
+            else if (key == "radio_nearby") c.radio_nearby = val;
+            else if (key == "radio_country") c.radio_country = val;
+            else if (key == "radio_region") c.radio_region = val;
             else if (key == "bt_call_aa_duck") c.bt_call_aa_duck = (val == "1" || val == "true");
             else if (key == "bt_call_bridge") c.bt_call_bridge = (val == "1" || val == "true");
             else if (key == "bt_call_name") c.bt_call_name = val;

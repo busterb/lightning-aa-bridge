@@ -13,7 +13,7 @@
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
 #include "headunit/NmWifi.h"
-#include "AudioPref.h"
+#include "radio/RadioController.h"
 #include "trip/Consumption.h"
 #include "trip/EventDetector.h"
 #include "vehicle/Merge.h"
@@ -79,8 +79,6 @@ int main(int argc, char* argv[]) {
     std::cout << "[aa-bridge] Starting up" << std::endl;
 
     Config config = Config::load("/etc/aa-bridge/aa-bridge.conf");
-    { ui::Prefs p0; if (ui::UiController::loadPrefs(config.prefs_path, p0) && applyAudioPref(config, p0.audio_relay))
-          std::cout << "[aa-bridge] phone audio through the truck: " << (p0.audio_relay ? "ON" : "OFF") << " (the Settings choice overrides the config file)" << std::endl; }
     trace::enabled = config.log_trace != 0;
     if (config.log_max_mb > 0) std::thread([mb = config.log_max_mb] {
         for (;;) { sleep(30); if (logrotate::rotateIfLarge(1, (long long)mb * 1024 * 1024)) std::cout << "[aa-bridge] log rotated (previous part kept as aa-bridge.log.1)" << std::endl; }
@@ -165,6 +163,12 @@ int main(int argc, char* argv[]) {
             const std::string tmp = path + ".tmp"; { std::ofstream f(tmp); f << x << " " << y << " " << w << " " << h << "\n"; } std::rename(tmp.c_str(), path.c_str()); });
     }
     device->setGeometryCallback([&uictl](int w, int h) { uictl->setTouchGeometry(w, h); });
+    std::shared_ptr<radio::RadioController> radio_ctl;                               // internet radio (radio_enable): plays into the truck's MEDIA channel through the AvRelay gate
+    if (config.radio_enable) {
+        if (av && config.relay_audio) { radio_ctl = std::make_shared<radio::RadioController>(config, av); uictl->setRadio(radio_ctl); std::cout << "[aa-bridge] internet radio enabled (radio_enable=1)" << std::endl; }
+        else std::cout << "[aa-bridge] radio_enable needs relay_audio=1; the radio stays off" << std::endl;
+    }
+    uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones
     uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)

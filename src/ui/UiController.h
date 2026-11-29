@@ -7,7 +7,7 @@
 // Control FIFO commands (one per line):  echo "mode pip" > /run/aa-bridge/control
 //   mode aa|cam|split|pip      switch display mode now
 //   start aa|cam|split|pip     "always start on" preference (saved)
-//   corner tl|tr|bl|br | size s|m|l | split 0.25..0.75 | autocam 0|1   (saved)
+//   corner tl|tr|bl|br | size s|m|l | split 0.25..0.85 | autocam 0|1   (saved)
 //   roi x y w h  /  roi reset  camera safe zone, normalised 0..1 (saved)
 //   phone 0|1 | camera 0|1     presence (until HeadUnit/RTSP report it)
 //   reverse 0|1                gear = reverse (auto-camera when enabled)
@@ -31,6 +31,7 @@
 #include <vector>
 #include "ObdPairer.h"
 #include "WifiConnector.h"
+#include "RadioControl.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -92,13 +93,18 @@ public:
     void onTouchFrame(const TouchFrame& f);
 
     void setMode(Mode m);
-    // With camera_enable=0 there is no camera. If the OBD poller is on, the window and split panes show a compact Energy panel (paneEnergy) and a request for
-    // the full-screen camera opens the Energy page; without OBD every camera-bearing mode falls back to Android Auto.
-    bool paneEnergy() const { return !cfg_.camera_enable && cfg_.obd_enable; }
+    // The second pane of Window and Split shows the camera, a compact Energy panel or a compact Radio panel (resolvePane: the saved choice among what is available;
+    // automatic = the camera if there is one, else Energy when the OBD poller is on). With camera_enable=0 a request for the full-screen camera opens the Energy page;
+    // with no pane content at all every pane-bearing mode falls back to Android Auto.
+    PaneContent paneContent() const { return resolvePane(cfg_.camera_enable, cfg_.obd_enable, cfg_.radio_enable, pane_pref_.load()); }
+    bool panePanel() const { const PaneContent c = paneContent(); return c == PaneContent::Energy || c == PaneContent::Radio; }     // a drawn panel instead of the camera picture
+    bool paneEnergy() const { return paneContent() == PaneContent::Energy; }
+    // the camera picture is what the user sees and drags: full-screen, or in Split while the pane shows the camera
+    bool camPaneShown() const { return mode_ == Mode::FullCam || (mode_ == Mode::Split && paneContent() == PaneContent::Camera); }
     Mode allowedMode(Mode m) const {
         if (cfg_.camera_enable) return m;
-        if (m == Mode::FullCam) return paneEnergy() ? Mode::Energy : Mode::FullAA;
-        if (m == Mode::Pip || m == Mode::Split) return paneEnergy() ? m : Mode::FullAA;
+        if (m == Mode::FullCam) return cfg_.obd_enable ? Mode::Energy : Mode::FullAA;
+        if (m == Mode::Pip || m == Mode::Split) return paneContent() != PaneContent::None ? m : Mode::FullAA;
         return m;
     }
     void command(const std::string& line);
@@ -137,6 +143,10 @@ public:
     // On-screen Wi-Fi for the Pi's own uplink (Settings > Wi-Fi): scan, pick, type the password on the screen keyboard. NetworkManager keeps the profile and the
     // password; nothing is stored here and the password is wiped when the keyboard closes. Optional: without a connector the Settings row is absent.
     void setWifi(std::shared_ptr<WifiConnector> w) { std::lock_guard<std::mutex> l(m_); wifi_ = std::move(w); }
+    // Settings > Phone Bluetooth: forget every paired phone (a stale bond is the usual reason a phone cannot connect). The function starts the work in the background and
+    // calls back with how many phones it removed (-1 = Bluetooth not reachable). Without one the Settings row is absent.
+    void setPhoneReset(std::function<void(std::function<void(int)>)> f) { std::lock_guard<std::mutex> l(m_); phone_reset_ = std::move(f); }
+    void setRadio(std::shared_ptr<RadioControl> r) { std::lock_guard<std::mutex> l(m_); radio_ = std::move(r); }   // internet radio (config radio_enable); without it the pane and page stay out of the way
 
     static bool loadPrefs(const std::string& path, Prefs& p);
     static bool savePrefs(const std::string& path, const Prefs& p);
@@ -160,8 +170,17 @@ private:
     std::shared_ptr<ObdPairer> pairer_; std::function<void(const std::string&)> obd_cb_;
     unsigned obd_serial_ = 0; mutable ObdPairState obd_shown_;   // obd_shown_: the device list as last drawn (a tap picks from what the user saw)
     bool wifiTickLocked();                                     // Wi-Fi progress -> redraw; wipes a password left behind when the keyboard is gone
+    std::function<void(std::function<void(int)>)> phone_reset_; std::string phones_msg_; bool phones_busy_ = false, phones_dirty_ = false;
     std::shared_ptr<WifiConnector> wifi_; unsigned wifi_serial_ = 0; mutable WifiState wifi_shown_;   // wifi_shown_: the network list as last drawn (a tap picks from what the user saw)
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
+    struct RadioRow { std::string name, url; bool fav = false; };
+    std::shared_ptr<RadioControl> radio_; unsigned radio_serial_ = 0; int radio_page_ = 0;
+    mutable std::vector<RadioRow> radio_rows_;                // the list as last drawn, favorites first: a tap picks from what the user saw
+    bool radioTickLocked();                                    // radio progress -> redraw (only while its pane or page is up)
+    bool radioShownLocked() const { return radio_ && ((paneContent() == PaneContent::Radio && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio); }
+    std::vector<RadioRow> radioList(const RadioState& s) const;   // favorites (in the order added) first, then the other stations
+    void radioPlayLocked(const std::string& url);              // play it and remember it as the last station
+    void radioFavLocked(const std::string& url);               // toggle favorite
     void applyIntentLocked(const Intent& it);
     void handleUiTouchLocked(const Routed& r);
     void panLocked(int ox, int oy, int action);
@@ -182,6 +201,7 @@ private:
     std::shared_ptr<Compositor> comp_;
     mutable std::mutex m_;
     Prefs prefs_;
+    std::atomic<int> pane_pref_{-1};      // prefs_.pane_content, mirrored so paneContent() needs no lock (it is read from const helpers on any thread)
     Mode mode_ = Mode::FullCam, prev_mode_ = Mode::FullCam;
     int64_t phone_session_ms_ = 0;
     // truck sensors as reported (-1 = not reported) and what we last told the phone

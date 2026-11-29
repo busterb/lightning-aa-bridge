@@ -131,9 +131,49 @@ public:
         stopping_ = true;
         if (loop_) g_main_loop_quit(loop_);
         if (thread_.joinable()) thread_.join();
+        if (forget_thread_.joinable()) forget_thread_.join();
+    }
+
+    // Settings > Phone Bluetooth: unpair every phone of the phone adapter (a stale bond on either side is the usual reason a phone cannot connect). An OBD-II adapter
+    // (serial profile only) keeps its pairing. The D-Bus calls can take seconds, so this runs in its own thread; done(n) gets the number of phones removed, -1 when
+    // BlueZ cannot be reached. The next call joins the previous one (the UI does not start a second reset while one runs).
+    void forgetPhones(std::function<void(int)> done) {
+        if (forget_thread_.joinable()) forget_thread_.join();
+        forget_thread_ = std::thread([this, done = std::move(done)] { done(doForgetPhones()); });
     }
 
 private:
+    std::thread forget_thread_;
+    int doForgetPhones() {
+        if (!conn_) return -1;
+        GVariant* r = call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", nullptr);
+        if (!r) return -1;
+        std::vector<std::string> paths;
+        GVariant* objs = g_variant_get_child_value(r, 0);
+        GVariantIter it; g_variant_iter_init(&it, objs);
+        const gchar* path; GVariant* ifaces;
+        while (g_variant_iter_next(&it, "{&o@a{sa{sv}}}", &path, &ifaces)) {
+            if (GVariant* dev = g_variant_lookup_value(ifaces, "org.bluez.Device1", G_VARIANT_TYPE("a{sv}"))) {
+                gboolean paired = FALSE, trusted = FALSE; g_variant_lookup(dev, "Paired", "b", &paired); g_variant_lookup(dev, "Trusted", "b", &trusted);
+                if ((paired || trusted) && std::string(path).rfind(ad_ + "/", 0) == 0 && !serialOnly(dev)) paths.push_back(path);
+                g_variant_unref(dev);
+            }
+            g_variant_unref(ifaces);
+        }
+        g_variant_unref(objs); g_variant_unref(r);
+        int n = 0;
+        for (const auto& p : paths) {
+            GVariant* rr = call(ad_.c_str(), "org.bluez.Adapter1", "RemoveDevice", g_variant_new("(o)", p.c_str()));
+            if (rr) { g_variant_unref(rr); ++n; LOG("forgot phone " << p << " (Settings > Phone Bluetooth)"); }
+        }
+        struct Forgot { Impl* self; std::vector<std::string> paths; };
+        g_idle_add([](gpointer d) -> gboolean {                   // the nudge bookkeeping belongs to the GLib thread: clear it there, so a phone that pairs again is trusted again
+            auto* f = static_cast<Forgot*>(d);
+            for (const auto& p : f->paths) { f->self->trust_set_.erase(p); f->self->last_state_.erase(p); }
+            delete f; return G_SOURCE_REMOVE;
+        }, new Forgot{this, paths});
+        return n;
+    }
     Config cfg_;
     std::thread thread_;
     GMainLoop* loop_ = nullptr;
@@ -685,4 +725,5 @@ void BtBootstrap::stop() { if (impl_) impl_->stop(); }
 void BtBootstrap::setAaCall(std::shared_ptr<btcall::AaCall> a) { if (impl_) impl_->aa_ = std::move(a); }
 void BtBootstrap::pairWithCar(const std::string& a) { if (impl_) impl_->pairWithCar(a); }
 std::string BtBootstrap::pairAddress() { return impl_ ? impl_->pairAddress() : std::string(); }
+void BtBootstrap::forgetPhones(std::function<void(int)> done) { if (impl_) impl_->forgetPhones(std::move(done)); else if (done) done(-1); }
 void BtBootstrap::setPhoneActive(bool on) { if (impl_) impl_->setPhoneActive(on); }

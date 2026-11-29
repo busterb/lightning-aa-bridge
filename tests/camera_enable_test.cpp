@@ -78,6 +78,45 @@ int main(int argc, char** argv) {
         CHECK(live >= 8 && live <= 14); CHECK(idle <= 2); CHECK(aa <= 2);
     }
 
+    // Second pane content, every camera / OBD / radio combination. Default (no saved choice): what the bridge always did - the camera, else Energy with OBD - and the
+    // allowed modes are the old ones whenever radio is off. A saved choice is honoured when available and ignored when not.
+    {
+        for (int bits = 0; bits < 8; ++bits) {
+            put(pf, "start_mode=aa\n");
+            Config c; c.prefs_path = pf; c.camera_enable = bits & 1; c.obd_enable = bits & 2; c.radio_enable = bits & 4;
+            UiController ui(c, std::make_shared<Compositor>(c));
+            const PaneContent want = c.camera_enable ? PaneContent::Camera : c.obd_enable ? PaneContent::Energy : c.radio_enable ? PaneContent::Radio : PaneContent::None;
+            CHECK(ui.paneContent() == want);
+            CHECK(ui.paneEnergy() == (want == PaneContent::Energy) && ui.panePanel() == (want == PaneContent::Energy || want == PaneContent::Radio));
+            if (!c.radio_enable) {       // the old rule, spelled out
+                const bool oldPaneEnergy = !c.camera_enable && c.obd_enable;
+                for (Mode m : {Mode::FullAA, Mode::FullCam, Mode::Split, Mode::Pip, Mode::Energy}) {
+                    Mode old = m;
+                    if (!c.camera_enable) { if (m == Mode::FullCam) old = oldPaneEnergy ? Mode::Energy : Mode::FullAA; else if (m == Mode::Pip || m == Mode::Split) old = oldPaneEnergy ? m : Mode::FullAA; }
+                    CHECK(ui.allowedMode(m) == old);
+                }
+            }
+            if (!c.camera_enable && !c.obd_enable && c.radio_enable) {            // radio only: window and split exist, the full-screen camera does not
+                CHECK(ui.allowedMode(Mode::Pip) == Mode::Pip && ui.allowedMode(Mode::Split) == Mode::Split && ui.allowedMode(Mode::FullCam) == Mode::FullAA);
+            }
+        }
+        struct Pref { const char* line; int bits; PaneContent want; };
+        for (const Pref& t : {Pref{"pane_content=1\n", 3, PaneContent::Energy}, Pref{"pane_content=2\n", 5, PaneContent::Radio}, Pref{"pane_content=0\n", 7, PaneContent::Camera},
+                              Pref{"pane_content=1\n", 5, PaneContent::Camera},      // Energy chosen but OBD is off: automatic
+                              Pref{"pane_content=2\n", 3, PaneContent::Camera},      // Radio chosen but radio is off: automatic
+                              Pref{"pane_content=0\n", 6, PaneContent::Energy},      // camera chosen but there is none: automatic
+                              Pref{"pane_content=77\n", 7, PaneContent::Camera}, Pref{"pane_content=nope\n", 7, PaneContent::Camera}}) {
+            put(pf, std::string("start_mode=aa\n") + t.line);
+            Config c; c.prefs_path = pf; c.camera_enable = t.bits & 1; c.obd_enable = t.bits & 2; c.radio_enable = t.bits & 4;
+            UiController ui(c, std::make_shared<Compositor>(c));
+            CHECK(ui.paneContent() == t.want);
+        }
+        // with a panel chosen next to a real camera, the full-screen camera is still the camera and window / split still exist
+        put(pf, "start_mode=aa\npane_content=1\n");
+        { Config c; c.prefs_path = pf; c.obd_enable = true; UiController ui(c, std::make_shared<Compositor>(c));
+          CHECK(ui.paneContent() == PaneContent::Energy); ui.setMode(Mode::FullCam); CHECK(ui.mode() == Mode::FullCam); ui.setMode(Mode::Split); CHECK(ui.mode() == Mode::Split); ui.setMode(Mode::Pip); CHECK(ui.mode() == Mode::Pip); }
+    }
+
     // UI, camera enabled (default): nothing changes
     put(pf, "start_mode=pip\n");
     { Config c; c.prefs_path = pf; UiController ui(c, std::make_shared<Compositor>(c)); CHECK(ui.mode() == Mode::Pip);

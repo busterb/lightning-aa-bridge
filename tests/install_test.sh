@@ -20,6 +20,7 @@ T "upload script is executable (755)" '[ $(mode $R/usr/local/bin/aa-bridge-uploa
 T "upload service and timer installed, timer enabled" '[ -f $R/etc/systemd/system/aa-bridge-upload.service ] && [ -f $R/etc/systemd/system/aa-bridge-upload.timer ] && [ -L $R/etc/systemd/system/timers.target.wants/aa-bridge-upload.timer ]'
 T "live position service installed and enabled" '[ -f $R/etc/systemd/system/aa-bridge-live.service ] && [ -L $R/etc/systemd/system/multi-user.target.wants/aa-bridge-live.service ]'
 T "NetworkManager dispatcher hook installed (755, in dispatcher.d)" '[ -x $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload ] && [ $(mode $R/etc/NetworkManager/dispatcher.d/90-aa-bridge-upload) = 755 ]'
+T "radio: the station lookup is installed executable (755) and only the example station list is installed, never a stations.conf" '[ $(mode $R/usr/local/bin/aa-bridge-stations) = 755 ] && [ -f $R/etc/aa-bridge/stations.conf.example ] && [ ! -e $R/etc/aa-bridge/stations.conf ]'
 T "telemetry.conf is NOT created (only the example): nothing is recorded or sent by default" '[ ! -e $R/etc/aa-bridge/telemetry.conf ] && [ -f $R/etc/aa-bridge/telemetry.conf.example ]'
 T "the example has an empty token and a placeholder URL (no real server, no secret)" 'grep -q "^token=\$" $R/etc/aa-bridge/telemetry.conf.example && grep -q "^url=https://example.com" $R/etc/aa-bridge/telemetry.conf.example'
 T "the trip database directory exists, not world-readable (750)" '[ -d $R/var/lib/aa-bridge ] && [ $(mode $R/var/lib/aa-bridge) = 750 ]'

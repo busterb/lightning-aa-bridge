@@ -39,22 +39,26 @@ enum Id : int {
     ID_OBD_OPEN = 160, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
     ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
     ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+3
-    ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_WIFI_OPEN = 180, ID_WIFI_SCAN,                                   // Settings: Wi-Fi page (the Pi's own uplink)
     ID_WIFI_NET0 = 230, ID_WIFI_FORGET0 = 240,                          // ... +4: Connect / Forget for the networks found by the scan
     ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
+    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_PREV, ID_RADIO_NEXT, ID_RADIO_FAV, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
+    ID_RADIO_LIST = 458, ID_SPLIT_83 = 459, ID_PHONES_FORGET = 460,     // the pane's "List" button (opens the Radio page), Split phone share 5/6, Settings: forget paired phones
+    ID_RADIO_ROW0 = 470, ID_RADIO_ROW4 = 474, ID_RADIO_FAVROW0 = 480,   // Radio page: Play for rows 0..4, Fav for rows 0..4 (ID_RADIO_FAVROW0 + i)
 };
 
-enum class Screen { Hidden, Home, Settings, Debug, ZoneEdit, ObdPair, Wifi, WifiKey };   // Home = the pill, opened (it also stays open on its own in the full-screen camera)
+enum class Screen { Hidden, Home, Settings, Debug, ZoneEdit, ObdPair, Wifi, WifiKey, Radio };   // Home = the pill, opened (it also stays open on its own in the full-screen camera)
 
 struct Model {
     Mode mode = Mode::FullCam;
     Prefs prefs;
     bool camera_enabled = true;           // config camera_enable: false hides every camera-related control
-    bool pane_energy = false;             // no camera but OBD on: the window / split pane shows a compact Energy panel instead of the camera
+    bool pane_energy = false;             // the window / split pane shows a compact Energy panel instead of the camera (chosen, or no camera and OBD on)
+    bool pane_radio = false;              // ... or a compact Radio panel
+    bool pane_can_energy = false, pane_can_radio = false;   // what the Settings "Second pane" row may offer (the camera is camera_enabled)
     bool phone = false, camera = false;   // a LIVE video source feeds the phone / camera pane
     Layout layout;                        // pane rectangles in window coordinates (panes without a live source are placeholders)
     bool moving = false;                  // informational only (no lock): vehicle speed state
@@ -91,9 +95,8 @@ struct Model {
     int energy_dot_tab = -1;              // a small dot on this tab (the Charging tab while plugged in and not shown); -1 none
     // Settings > OBD adapter (Bluetooth pairing); only meaningful with config obd_enable
     struct ObdDev { std::string name, addr; int rssi = 0; bool obd_like = false; };
-    bool audio_active = false;            // the running bridge relays phone audio to the vehicle (config relay_audio)
-    int  audio_pref = -1;                 // saved Settings choice: -1 none (config file decides), 0 off, 1 on
-    bool audio_pending = false;           // the saved choice differs from what is running: a restart applies it
+    bool phones_available = false;        // a phone-reset function is set: the Settings row "Phone Bluetooth" is shown
+    std::string phones_msg;               // the outcome of the last reset (or "working")
     std::string obd_current;              // paired adapter address from the prefs ("" = none)
     bool obd_fixed = false;               // config obd_port is set: the page cannot change it
     bool obd_scanning = false, obd_pairing = false;
@@ -111,6 +114,14 @@ struct Model {
     bool wifi_pw_ok = false;              // keyboard: long enough to try (WPA needs 8 characters)
     int wifi_layer = 0;                   // keyboard: 0 lower case, 1 upper case, 2 symbols
     bool wifi_show = false;
+    // Internet radio (config radio_enable): the pane controls, and the Radio page (Settings > Radio, or Max on the Radio pane)
+    struct RadioRow { std::string name; bool fav = false, playing = false; };
+    bool radio_available = false;         // a radio is present (radio_enable and its player is running)
+    int radio_phase = 0;                  // 0 idle, 1 connecting, 2 playing, 3 error
+    std::string radio_name, radio_title, radio_msg;   // the station selected (or last played), what the stream says is playing, one line of status
+    bool radio_has_station = false, radio_fav_now = false, radio_searching = false;
+    std::vector<RadioRow> radio_rows;     // this page of the station list (at most 5): favorites first
+    int radio_page = 0, radio_pages = 1;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
@@ -125,7 +136,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioPrev, RadioNext, RadioFavNow, RadioNearby, RadioPlayRow, RadioFavRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
@@ -165,10 +176,13 @@ public:
     void openSettings() { screen_ = Screen::Settings; }
     void hide() { screen_ = Screen::Hidden; pressed_ = ID_NONE; }
     void setScreen(Screen s) { screen_ = s; }
-    bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair || screen_ == Screen::Wifi || screen_ == Screen::WifiKey; }   // the opaque card pages with rows
+    bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair || screen_ == Screen::Wifi || screen_ == Screen::WifiKey || screen_ == Screen::Radio; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    int radioBtnH(int paneH, bool overlay) const;               // control height in the full pane: small in the overlay window, so the text above keeps the room
+    void radioBarControls(int paneW, int& n, int& bw) const;   // the slim bar: how many controls (5 down to 2) and how wide, so the text keeps 45% of the bar
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane
 
 private:
@@ -180,7 +194,7 @@ private:
     void drawWidget(Canvas& c, const Widget& w);
     const Pal* P_ = nullptr;
     void buildRows(const Model& m, bool settings);              // Settings / Debug page rows
-    struct RowSpec { std::string label, hint; std::vector<std::tuple<int, std::string, bool, bool>> segs; bool wide; int y, h; };   // seg: id, label, selected, enabled
+    struct RowSpec { std::string label, hint; std::vector<std::tuple<int, std::string, bool, bool>> segs; bool wide; int y, h, hintW; };   // seg: id, label, selected, enabled; hintW: the width the hint may use (the room the controls leave)
     std::vector<RowSpec> rows_; std::vector<std::pair<Rect, std::string>> sections_; Rect readout_; std::string foot_left_, foot_right_;
     int S(int v) const { return (int)(v * s_ + 0.5); }
 

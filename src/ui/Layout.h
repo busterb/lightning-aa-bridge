@@ -6,11 +6,24 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ui {
 
 enum class Mode { FullAA, FullCam, Split, Pip, Energy };   // Energy: full-screen vehicle data page (OBD-II), no video pane; beta of the data view
 enum class Corner { TL, TR, BL, BR };
+// Split: the phone's share of the height. 0.85 leaves the second pane a slim 1/6 bar, enough for the Energy / Radio panels drawn as one dense strip.
+constexpr double kSplitMin = 0.25, kSplitMax = 0.85;
+
+// What the second pane of Window and Split shows. Camera is the picture, Energy and Radio are compact panels drawn by the UI (opaque, laid out like a 16:9 picture).
+enum class PaneContent { None, Camera, Energy, Radio };
+// `pref` is Prefs::pane_content: -1 automatic, 0 camera, 1 Energy, 2 Radio. A choice that is not available (no camera, OBD off, radio off) falls back to automatic, so a
+// saved preference can never leave the pane empty. Automatic is what the bridge always did: the camera if there is one, else Energy when the OBD poller is on; Radio last.
+inline PaneContent resolvePane(bool camera, bool energy, bool radio, int pref) {
+    const PaneContent want = pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : pref == 2 ? PaneContent::Radio : PaneContent::None;
+    if ((want == PaneContent::Camera && camera) || (want == PaneContent::Energy && energy) || (want == PaneContent::Radio && radio)) return want;
+    return camera ? PaneContent::Camera : energy ? PaneContent::Energy : radio ? PaneContent::Radio : PaneContent::None;
+}
 enum class PipSize { S, M, L };
 
 struct Rect {
@@ -55,7 +68,11 @@ struct Prefs {
     bool cam_mirror = false, cam_flip = false;   // horizontal / vertical flip (how the camera is mounted)
     double cam_zoom = 1.0;               // 1..4, pinch in the full-screen camera
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
-    int audio_relay = -1;                // Settings > Phone audio in the truck: -1 follow the config file, 0 off, 1 on (relay_audio + bt_call_aa); applied at start-up (AudioPref.h)
+    int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio (resolvePane; unavailable choices fall back to automatic)
+    // internet radio (src/radio)
+    static constexpr size_t kMaxRadioFav = 50;
+    std::vector<std::string> radio_fav;  // favorite stream URLs, oldest first (at most kMaxRadioFav; every one passes radio::validStreamUrl)
+    std::string radio_last;              // the stream URL played last ("" = none)
     std::string obd_addr;                // paired Bluetooth OBD-II adapter chosen on the Settings page ("AA:BB:CC:DD:EE:FF"); empty = none. Config obd_port wins when set.
 };
 
@@ -170,8 +187,8 @@ inline Layout compute(Mode mode, const Prefs& p, int W, int H, int cam_w, int ca
         break;
     case Mode::Split: {
         // Stacked: the phone on top in a 16:9 pane (like the Ottocast), the camera in what is left below.
-        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : 0.5, 0.25, 0.75));
-        ph = std::clamp(even(ph), even(H / 4), even(H * 3 / 4));
+        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : 0.5, kSplitMin, kSplitMax));
+        ph = std::clamp(even(ph), even((int)(H * kSplitMin)), even((int)(H * kSplitMax)));
         const Rect top{0, 0, W, ph}, bottom{0, ph, W, H - ph};
         L.phone_pane = top;
         L.phone = {true, phone_reshaped ? top : fit(top, W, H)};   // reshaped: the phone's UI fills the pane. Otherwise the whole window picture is scaled down into it
