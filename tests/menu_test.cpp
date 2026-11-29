@@ -380,6 +380,14 @@ int main(int argc, char** argv) {
             CHECK(findBtn(rm, ID_RADIO_PLAY) && cnt == 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
+        // the window with the radio is half the height of a 16:9 picture (UiController gives it 640x180): logo tile at the left, the buttons right below the text and right of the tile
+        {
+            Model w = radioModel(Mode::Pip, 2); w.layout.camera.rect = {W - 370, 30, 360, 101};
+            Menu rm(W, H); Canvas rc(W, H); rm.render(rc, w, t); const Rect pr = w.layout.camera.rect;
+            const UiButton* l = findBtn(rm, ID_RADIO_LIST); const UiButton* p = findBtn(rm, ID_RADIO_PLAY); CHECK(l && p);
+            if (l && p) { CHECK(l->rect.x >= pr.x + pr.w / 3 && l->rect.y >= pr.y + pr.h / 2 && p->rect.x + p->rect.w <= pr.x + pr.w && p->rect.y + p->rect.h <= pr.y + pr.h && l->rect.y == p->rect.y && l->rect.x + l->rect.w <= p->rect.x && l->rect.h >= 28); }
+            save("radio-window-half", rc, bg);
+        }
         // a small window (short but not wide, like the overlay on the truck): text on top, a row of small buttons below it, never text beside the buttons
         {
             Model sw = radioModel(Mode::Pip, 2); sw.layout.camera.rect = {W - 330, 30, 300, 190};

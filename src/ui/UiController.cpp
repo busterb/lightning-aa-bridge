@@ -617,7 +617,8 @@ void UiController::applyLayoutOnlyLocked() {
     if (panePanel() && (m == Mode::Pip || m == Mode::Split)) cam = false;          // the second pane is a drawn panel (Energy / Radio): the camera picture is not shown there
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
     const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
-    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? 360 : cfg_.camera_height;   // a panel is laid out like a 16:9 picture
+    const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
+    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture
     const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_;      // phone_: its first picture is up (the session is ready for control messages)
     layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
     if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, panel);

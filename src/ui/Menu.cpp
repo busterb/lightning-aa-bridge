@@ -93,18 +93,23 @@ void Menu::build(const Model& m, int64_t now) {
         // ---- Radio pane controls: List | Play / Stop (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
             const Rect cr = L.camera.rect;
-            const bool bar = radioIsBar(cr);
+            const bool bar = radioIsBar(cr), win = m.mode == Mode::Pip;        // the window (Pip) has its own layout: the buttons sit under the text, right of the logo
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
-            const int bw = bar ? radioBarBtnW(cr.w) : (cr.w - 2 * pad - gap) / 2;
-            const bool overlay = m.mode == Mode::Pip;
-            const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h, overlay);
-            const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
-            int x = bar ? cr.x + cr.w - pad - 2 * bw - gap : cr.x + pad;
+            Rect rl, rp; int fpx;
+            if (win) {
+                const RadioWin g = radioWinGeom(cr); const int bw = (g.btns.w - gap) / 2;
+                rl = {g.btns.x, g.btns.y, bw, g.btns.h}; rp = {g.btns.x + bw + gap, g.btns.y, bw, g.btns.h}; fpx = S(18);
+            } else {
+                const int bw = bar ? radioBarBtnW(cr.w) : (cr.w - 2 * pad - gap) / 2;
+                const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h);
+                const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
+                const int x = bar ? cr.x + cr.w - pad - 2 * bw - gap : cr.x + pad;
+                rl = {x, y, bw, bh}; rp = {x + bw + gap, y, bw, bh}; fpx = bw < S(84) ? S(18) : S(22);
+            }
             const bool active = m.radio_phase != 0;                           // connecting, playing, or retrying after an error: the button stops it
             const bool any = m.radio_has_station || !m.radio_rows.empty();
-            const int fpx = bw < S(84) || (overlay && !bar) ? S(18) : S(22);
-            add(ID_RADIO_LIST, {x, y, bw, bh}, "List", fpx, false, true, ICON_NONE, ST_BUTTON); x += bw + gap;
-            add(ID_RADIO_PLAY, {x, y, bw, bh}, active ? "Stop" : "Play", fpx + S(2), active, active || any, active ? ICON_STOP : ICON_PLAY, ST_BUTTON);
+            add(ID_RADIO_LIST, rl, "List", fpx, false, true, ICON_NONE, ST_BUTTON);
+            add(ID_RADIO_PLAY, rp, active ? "Stop" : "Play", fpx + S(2), active, active || any, active ? ICON_STOP : ICON_PLAY, ST_BUTTON);
         }
         // ---- full-screen camera bar: three toggles (state dot) | divider | two actions ----
         if (m.mode == Mode::FullCam && !m.energy_shown) {   // (energy_shown only hides nothing: guard kept simple)
@@ -767,8 +772,8 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
 // The Radio pane (compact, opaque like the Energy pane): a status line, the station, what the stream says is playing, and (drawn as widgets by build()) the controls
 // along the bottom. Top-right stays clear of text: the window buttons (Max / Close / PiP) appear there for a few seconds after a touch.
 // The slim bar gives the text 45% of its width: the controls get the rest, two buttons (List, Play / Stop) of 64 to 100 px.
-int Menu::radioBtnH(int paneH, bool overlay) const {
-    return overlay ? std::clamp((int)(paneH * 0.15), S(34), S(48)) : std::clamp((int)(paneH * 0.26), S(44), S(72));
+int Menu::radioBtnH(int paneH) const {
+    return std::clamp((int)(paneH * 0.26), S(44), S(72));
 }
 
 int Menu::radioBarBtnW(int paneW) const {
@@ -793,9 +798,29 @@ void Menu::drawRadioTile(Canvas& c, const Model& m, const Rect& t) {
     c.textCentered({t.x + S(3), by, t.w - S(6), bh}, sts, px, m.radio_phase == 3 ? kWarm : m.radio_phase == 2 ? kAccent : kText);
 }
 
+Menu::RadioWin Menu::radioWinGeom(const Rect& r) const {
+    const int pad = std::max(S(6), r.h / 16), bh = std::clamp(r.h * 30 / 100, S(28), S(44)), tsz = r.h - 2 * pad;
+    const int tw = std::min(tsz * 3 / 2, r.w * 36 / 100), cx = r.x + pad + tw + pad;
+    RadioWin g; g.tile = {r.x + pad, r.y + pad, tw, tsz}; g.btns = {cx, r.y + r.h - pad - bh, r.x + r.w - pad - cx, bh};
+    g.text = {cx, r.y + pad, g.btns.w, g.btns.y - S(4) - (r.y + pad)};
+    return g;
+}
+
 void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;
     c.fillRoundRect(r, radius, bg);
+    if (m.mode == Mode::Pip) {   // the floating window: logo tile at the left; name and title above the buttons (see build()) in the column beside it
+        const RadioWin g = radioWinGeom(r);
+        drawRadioTile(c, m, g.tile);
+        const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
+        const int npx = std::clamp(g.text.h * 50 / 100, S(18), S(26)), tpx = std::clamp(g.text.h * 32 / 100, S(13), S(18));
+        int n2 = npx; while (n2 > S(15) && c.textWidth(name, n2) > g.text.w) n2 -= S(2);
+        const int tp = std::min(tpx, n2);                                              // the title is never bigger than the name
+        c.text(g.text.x, g.text.y + n2 / 2 + S(2), clipText(c, name, n2, g.text.w), n2, kText);
+        const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station" : m.radio_msg) : "";
+        if (!line2.empty()) c.text(g.text.x, g.text.y + n2 + S(6) + tp / 2, clipText(c, line2, tp, g.text.w), tp, m.radio_title.empty() ? kWarm : kDim);
+        return;
+    }
     if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
         const int pad = std::max(S(8), r.h / 22);
         const int tsz = r.h - 2 * pad, tw = tsz * 3 / 2;
@@ -809,7 +834,7 @@ void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
         if (!l2.empty()) c.text(left, y2, clipText(c, l2, px2, right - left), px2, m.radio_title.empty() && m.radio_phase == 3 ? kWarm : kDim);
         return;
     }
-    const int pad = std::max(S(8), r.h / 22), bh = radioBtnH(r.h, m.mode == Mode::Pip);
+    const int pad = std::max(S(8), r.h / 22), bh = radioBtnH(r.h);
     const int avail = std::max(S(40), r.h - bh - 3 * pad);
     const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station tile (logo + status) left of the name and the title
     drawRadioTile(c, m, {r.x + pad, r.y + pad, lw, lh});

@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
         Model m = ui->modelSnapshot();
         CHECK(m.radio_available && m.pane_radio && m.radio_phase == 0 && m.radio_name.empty() && m.radio_has_station && m.radio_pages == 1);
         CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_LIST).w > 0);
+        { const Rect r = m.layout.camera.rect; CHECK(r.w > 0 && r.w * 2 >= r.h * 7); }                       // the window with the radio is short: at least 3.5 : 1 (half the height of a 16:9 window)
     }
     // Play with nothing selected starts the first station, and remembers it
     tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('a'));
