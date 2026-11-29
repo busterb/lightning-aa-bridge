@@ -116,7 +116,7 @@ inline Layout shifted(Layout L, int dx, int dy) {
 inline Rect handleRect(int W, int H) {
     double s = H / 720.0;
     int w = (int)(84 * s + 0.5), h = (int)(340 * s + 0.5);     // 5 buttons of 56 + gaps + two group dividers
-    return {W - w, H / 2 - h / 2, w, h};
+    return {W - w, H / 2 - h / 2 - (int)(56 * s + 0.5), w, h};     // one button (56) above the centre: the lower half stays clear of the media player's Next button in Android Auto
 }
 
 // Largest rectangle with aspect ratio aw:ah that fits inside `box`, centred.
