@@ -71,6 +71,18 @@ GIF = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 
 
+class Exclusion(unittest.TestCase):
+    def test_word_list(self):
+        S.EXCLUDE[:] = list(S.DEFAULT_EXCLUDE)
+        ok = rec("Jazz 88", "https://j.example/s")
+        self.assertIsNotNone(S.pick(ok))
+        self.assertIsNone(S.pick(rec("Infowars Network", "https://x.example/s")))                       # by name
+        self.assertIsNone(S.pick(rec("Talk 1", "https://y.example/s", tags="news,talk,Conservative")))   # by tag, any case
+        self.assertIsNone(S.pick(rec("Radio Z", "https://z.example/s", homepage="https://www.newsmax.com/")))   # by homepage
+        self.assertIsNotNone(S.pick(rec("Conservatory Classics", "https://c.example/s")))                 # a longer word is not a match
+        S.EXCLUDE.append("jazz"); self.assertIsNone(S.pick(ok)); S.EXCLUDE[:] = list(S.DEFAULT_EXCLUDE)   # the user's own words work the same way
+
+
 class Logos(unittest.TestCase):
     def test_slug_matches_the_cpp_rule(self):
         self.assertEqual(S.art_slug("KUT 90.5"), "station-kut-90-5")

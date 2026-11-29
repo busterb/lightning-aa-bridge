@@ -119,6 +119,7 @@ struct Config {
     std::string radio_helper   = "/usr/local/bin/aa-bridge-stations";    // the Nearby lookup (scripts/aa-bridge-stations.py); run as a separate process
     std::string radio_country;                                            // for the Nearby lookup: ISO 3166 country code ("US") and region name ("Texas")
     std::string radio_region;
+    std::string radio_exclude;                                                // extra words the Nearby lookup leaves out of its list (comma separated); read by the helper from the config file itself
     bool bt_call_bridge        = false;   // relay the phone's Bluetooth hands-free calls to the vehicle through a second (USB dongle) adapter: needs the dongle plugged in
     std::string bt_call_name   = "Bridge Phone";   // how the dongle appears in the vehicle's Bluetooth list
     int  bt_call_discoverable  = -1;      // dongle visible for pairing: -1 = only while it has no paired vehicle, 0 = never, 1 = always
@@ -298,6 +299,7 @@ struct Config {
             else if (key == "art_dir") c.art_dir = val;
             else if (key == "radio_country") c.radio_country = val;
             else if (key == "radio_region") c.radio_region = val;
+            else if (key == "radio_exclude") c.radio_exclude = val;
             else if (key == "bt_call_aa_duck") c.bt_call_aa_duck = (val == "1" || val == "true");
             else if (key == "bt_call_bridge") c.bt_call_bridge = (val == "1" || val == "true");
             else if (key == "bt_call_name") c.bt_call_name = val;

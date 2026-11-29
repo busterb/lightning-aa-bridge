@@ -191,7 +191,7 @@ void Menu::build(const Model& m, int64_t now) {
 void Menu::buildRows(const Model& m, bool settings) {
     Canvas tmp(1, 1);
     auto add = [&](int id, Rect r, std::string label, int px, bool sel, bool en, int icon = ICON_NONE, int style = ST_BUTTON) { widgets_.push_back({id, r, std::move(label), px, sel, en, icon, style}); };
-    rows_.clear(); sections_.clear(); readout_ = {}; foot_left_.clear(); foot_right_.clear();
+    rows_.clear(); sections_.clear(); readout_ = {}; pager_label_ = {}; foot_left_.clear(); foot_right_.clear();
     const int pad = S(12);
     card_ = {pad, pad, W_ - 2 * pad, H_ - 2 * pad};
     const int ix = card_.x + S(30), iw = card_.w - 2 * S(30);                           // inner column
@@ -259,7 +259,7 @@ void Menu::buildRows(const Model& m, bool settings) {
         row("Now", !m.radio_name.empty() ? clip(m.radio_name + (m.radio_title.empty() ? "" : "  -  " + m.radio_title), S(15), S(600)) : "No station selected. Tap a station below.",
             {{ID_RADIO_PLAY, busy ? "Stop" : "Play", false, busy || m.radio_has_station}, {ID_RADIO_NEARBY, m.radio_searching ? "Searching" : "Nearby", m.radio_searching, !m.radio_searching}});
         {   // the stations: two columns of buttons, tap one to play it (the playing one is lit)
-            const int cols = 2, cg = S(12), rg = S(10), gh = S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
+            const int cols = 2, cg = S(12), rg = S(10), gh = m.radio_pages > 1 ? S(58) : S(64), cw = (iw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
             y += S(6);
             for (int i = 0; i < n; ++i) {
                 add(ID_RADIO_ROW0 + i, {ix + (i % cols) * (cw + cg), y + (i / cols) * (gh + rg), cw, gh}, clipText(tmp, m.radio_rows[i].name, spx, cw - S(28) - gh * 3 / 2), spx, m.radio_rows[i].playing, true, ICON_NONE, ST_SEGMENT);
@@ -268,9 +268,13 @@ void Menu::buildRows(const Model& m, bool settings) {
             y += ((n + cols - 1) / cols) * (gh + rg) + S(6);
         }
         if (m.radio_rows.empty()) row("No stations", "Put \"Name | https://stream-url\" lines in the stations file, or tap Nearby", {});
-        if (m.radio_pages > 1)
-            row("Page " + std::to_string(m.radio_page + 1) + " of " + std::to_string(m.radio_pages), "",
-                {{ID_RADIO_PAGE_PREV, "Previous", false, m.radio_page > 0}, {ID_RADIO_PAGE_NEXT, "Next", false, m.radio_page + 1 < m.radio_pages}});
+        if (m.radio_pages > 1) {          // Previous | Page 1 of 4 | Next, one row, the count in the middle (the rows above are a little shorter so this clears the footer)
+            const int bw = S(130);
+            add(ID_RADIO_PAGE_PREV, {ix, y, bw, sh}, "Previous", spx, false, m.radio_page > 0, ICON_NONE, ST_SEGMENT);
+            add(ID_RADIO_PAGE_NEXT, {ix + iw - bw, y, bw, sh}, "Next", spx, false, m.radio_page + 1 < m.radio_pages, ICON_NONE, ST_SEGMENT);
+            pager_label_ = {{ix + bw, y, iw - 2 * bw, sh}, "Page " + std::to_string(m.radio_page + 1) + " of " + std::to_string(m.radio_pages)};
+            y += sh + S(8);
+        }
         foot_left_ = m.radio_msg; foot_right_ = m.build;
     } else if (screen_ == Screen::Wifi) {
         const bool busy = m.wifi_connecting;
@@ -915,6 +919,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
             }
         }
         for (const auto& s : sections_) c.text(s.first.x, s.first.y + s.first.h / 2, s.second, S(16), kDim);
+        if (!pager_label_.second.empty()) c.textCentered(pager_label_.first, pager_label_.second, S(20), kDim);
         if (!readout_.empty()) {
             c.fillRoundRect(readout_, S(14), P_->readout);
             c.text(readout_.x + S(18), readout_.y + S(12) + S(12), m.truck_line1.empty() ? "no sensor data yet" : m.truck_line1, S(19), kText);
@@ -923,7 +928,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
         }
         {   // footer: status dots (Settings) or the recovery hint (Debug), build tag on the right
             const int fy = card_.y + card_.h - S(36);
-            c.fillRoundRect({ix, fy - S(16), iw, std::max(1, S(1))}, 0, P_->line);
+            if (screen_ != Screen::Radio) c.fillRoundRect({ix, fy - S(16), iw, std::max(1, S(1))}, 0, P_->line);   // the Radio page has no footer rule: the pager sits just above
             if (screen_ == Screen::Settings) {
                 int x = ix;
                 struct D { bool ok; std::string t; } ds[3] = {{m.phone, m.phone ? "Phone connected" : "No phone"}, {m.camera, m.camera ? "Camera OK" : "No camera"}, {true, "Vehicle"}};

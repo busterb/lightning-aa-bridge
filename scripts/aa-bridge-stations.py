@@ -33,6 +33,11 @@ MAX_NAME_BYTES = 60             # same cut as radio::cleanName in src/radio/Stat
 CODECS = {"MP3", "AAC", "AAC+"}  # what the bridge's player decodes (libav in the runtime bundle); HLS streams are accepted whatever they carry
 DEFAULT_CONF = "/etc/aa-bridge/aa-bridge.conf"
 DEFAULT_OUT = "/var/lib/aa-bridge/stations.nearby"
+# Stations the Nearby lookup leaves out: any of these words (lower case) in a station's name, tags, homepage or stream URL. Only a word list: it can not tell politics from a name,
+# so it is deliberately plain. Add more with radio_exclude=word,word in the config (or --exclude); the user's own stations file is never filtered.
+DEFAULT_EXCLUDE = ("infowars", "info wars", "alex jones", "newsmax", "limbaugh", "hannity", "glenn beck", "ben shapiro", "fox news",
+                   "conservative", "right wing", "right-wing", "rightwing", "republican")
+EXCLUDE = list(DEFAULT_EXCLUDE)
 DEFAULT_ART = "/etc/aa-bridge/art"
 DEFAULT_MINE = "/etc/aa-bridge/stations.conf"
 MAX_ICON = 512 << 10            # bytes of one logo file
@@ -73,6 +78,11 @@ def valid_url(url):
     return not any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "|" for c in url)
 
 
+def excluded(rec):
+    text = " ".join(str(rec.get(k) or "") for k in ("name", "tags", "homepage", "url", "url_resolved")).lower()
+    return any(w in text for w in EXCLUDE)
+
+
 def pick(rec):
     """(name, url) for a directory record the bridge can play, else None."""
     if not isinstance(rec, dict):
@@ -81,6 +91,8 @@ def pick(rec):
         return None
     url = rec.get("url_resolved") or rec.get("url")
     if not valid_url(url):
+        return None
+    if excluded(rec):
         return None
     hls = rec.get("hls") in (1, "1", True)
     if not hls and str(rec.get("codec", "")).upper() not in CODECS:
@@ -328,6 +340,7 @@ def main(argv=None):
     ap.add_argument("--from-file", help="read the directory's JSON answer from this file instead of the network (offline use and tests)")
     ap.add_argument("--art-dir", help="where station logos are saved as station-<name>.png (default: art_dir from the config, else %s)" % DEFAULT_ART)
     ap.add_argument("--mine", help="the user's own station list, to fetch logos for too (default: radio_stations from the config)")
+    ap.add_argument("--exclude", help="more words to leave out (comma separated), besides the built-in list and radio_exclude from the config")
     ap.add_argument("--no-icons", action="store_true", help="do not fetch station logos")
     ap.add_argument("--timeout", type=float, default=10.0, help="seconds per request")
     a = ap.parse_args(argv)
@@ -335,6 +348,7 @@ def main(argv=None):
     country = a.country if a.country is not None else conf.get("radio_country", "")
     region = a.region if a.region is not None else conf.get("radio_region", "")
     out = a.out or conf.get("radio_nearby") or DEFAULT_OUT
+    EXCLUDE[:] = list(DEFAULT_EXCLUDE) + [w.strip().lower() for w in ((conf.get("radio_exclude") or "") + "," + (a.exclude or "")).split(",") if w.strip()]
     limit = min(max(a.limit, 1), 100)
     if not (country or region or a.name):
         print("nothing to search for: give --country / --region / --name, or set radio_country / radio_region in the config", file=sys.stderr)

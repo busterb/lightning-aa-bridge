@@ -199,7 +199,7 @@ private:
     const Pal* P_ = nullptr;
     void buildRows(const Model& m, bool settings);              // Settings / Debug page rows
     struct RowSpec { std::string label, hint; std::vector<std::tuple<int, std::string, bool, bool>> segs; bool wide; int y, h, hintW; };   // seg: id, label, selected, enabled; hintW: the width the hint may use (the room the controls leave)
-    std::vector<RowSpec> rows_; std::vector<std::pair<Rect, std::string>> sections_; Rect readout_; std::string foot_left_, foot_right_;
+    std::vector<RowSpec> rows_; std::vector<std::pair<Rect, std::string>> sections_; Rect readout_; std::pair<Rect, std::string> pager_label_; std::string foot_left_, foot_right_;
     int S(int v) const { return (int)(v * s_ + 0.5); }
 
     int W_, H_; double s_;
