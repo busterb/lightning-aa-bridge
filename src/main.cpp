@@ -29,6 +29,9 @@
 #include "Watchdog.h"
 #include "NavRelay.h"
 #include "RawRelay.h"
+#include <sys/timex.h>
+#include <unistd.h>
+#include <cstring>
 #include "AvRelay.h"
 #include "NavDecode.h"
 #include <openssl/bio.h>
@@ -227,12 +230,18 @@ int main(int argc, char* argv[]) {
 
     int tick = 0, ckpt_tick = 0; trip::Consumption cons; int64_t next_point_ms = 0;
     trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
-    // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
-    auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
+    // Trip and charge log (needs the OBD poller). The Pi has no clock battery, and the clock it restores at boot is the time it was last switched off: wall time is only
+    // given out once NTP has really synced it (systemd-timesyncd's flag file, or the kernel's own "clock is synchronised" state), and the trip log records nothing before that.
+    auto wallNow = []() -> int64_t {
+        const time_t t = time(nullptr); if (t <= 1735689600) return 0;
+        struct timex tx; std::memset(&tx, 0, sizeof tx);
+        const bool synced = ::access("/run/systemd/timesync/synchronized", F_OK) == 0 || (::adjtimex(&tx) != TIME_ERROR && !(tx.status & STA_UNSYNC));
+        return synced ? (int64_t)t : 0; };
     std::unique_ptr<trip::TripStore> tstore; std::unique_ptr<trip::TripLog> tlog; std::string boot_id;
     trip::AsyncWriter writer;                                           // file writes happen here, never on the main loop. Declared AFTER the store: locals are destroyed in reverse order, so the writer finishes its queue while the store still exists
     if (config.obd_enable) {
         tstore = std::make_unique<trip::TripStore>(config.trip_log_dir, config.telemetry_conf);   // queues records for upload only when the user created telemetry.conf
+        tstore->setMergeGap(config.trip_merge_gap_s);
         if (!tstore->init()) std::cout << "[Trip] log directory " << config.trip_log_dir << " is not usable: trips are shown but not saved" << std::endl;
         trip::TripLog::Cfg tc; tc.park_s = config.trip_park_s; tc.pack_sign = config.ev_pack_sign;
         { std::ifstream bf("/proc/sys/kernel/random/boot_id"); std::string b; std::getline(bf, b); b.erase(std::remove(b.begin(), b.end(), '-'), b.end()); tc.boot_id = b.empty() ? "unknownboot" : b; }

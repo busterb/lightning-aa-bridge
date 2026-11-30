@@ -147,8 +147,9 @@ void TripLog::tick(const obd::Snapshot& obd_s, const vehicle::Snapshot* v, int64
     const bool awake = s.vehicle_awake, plugged = s.plugged(), charging = s.charging(), moving = awake && speed > 1.0;
     const bool state_ok = s.chg_state.fresh(now, 30000);
 
-    // ---- start candidates
-    if (!trip_.active && !charge_.active) {
+    // ---- start candidates (never without a trusted wall clock: see the header)
+    if (!trip_.active && !charge_.active && wall_s <= 0) { move_ticks_ = 0; chg_cand_ = false; }
+    else if (!trip_.active && !charge_.active) {
         move_ticks_ = (moving && !plugged) ? move_ticks_ + 1 : 0;
         if (move_ticks_ >= 3) { startTrip(s, wall_s); move_ticks_ = 0; chg_cand_ = false; }
         else if (plugged && charging) {
@@ -199,6 +200,46 @@ void TripLog::tick(const obd::Snapshot& obd_s, const vehicle::Snapshot* v, int64
         else if (fault_since_ && now - fault_since_ >= 30000) finish(o, &s, wall_s, "fault", fault_since_);
         else if (asleep_since_ && now - asleep_since_ >= 600000) finish(o, nullptr, wall_s, "asleep", asleep_since_);
     }
+}
+
+// ---- merging consecutive records -----------------------------------------------------------------------------------------------------------------------
+bool canMerge(const Record& a, const Record& b, int gap_s) {
+    if (gap_s <= 0 || a.kind != b.kind || a.start_wall_s <= 0 || a.end_wall_s <= 0 || b.start_wall_s <= 0) return false;
+    const int64_t gap = b.start_wall_s - a.end_wall_s;
+    return gap >= 0 && gap <= gap_s;
+}
+
+Record mergeRecords(const Record& a, const Record& b) {
+    auto later = [](double x, double y, double none) { return y > none ? y : x; };           // b's end value when b has one, else a's
+    Record m = a;
+    const double da = a.duration_s(), db = b.duration_s(), gap = (double)(b.start_wall_s - a.end_wall_s);
+    m.end_mono_ms = a.start_mono_ms + (int64_t)((da + gap + db) * 1000.0);                    // one timeline for the whole record, the parked gap included (a restart changes the boot's clock)
+    m.end_wall_s = b.end_wall_s; m.end_reason = b.end_reason; m.flags = a.flags | b.flags;
+    m.soc_end = later(a.soc_end, b.soc_end, -0.5); m.kwh_rem_end = later(a.kwh_rem_end, b.kwh_rem_end, -0.5); m.odo_end_km = later(a.odo_end_km, b.odo_end_km, -0.5);
+    m.t_ext_end_c = later(a.t_ext_end_c, b.t_ext_end_c, -900); m.t_pack_end_c = later(a.t_pack_end_c, b.t_pack_end_c, -900); m.t_pack_max_c = std::max(a.t_pack_max_c, b.t_pack_max_c);
+    m.max_kph = std::max(a.max_kph, b.max_kph); m.peak_kw = std::max(a.peak_kw, b.peak_kw); m.evse_a_max = std::max(a.evse_a_max, b.evse_a_max);
+    m.coverage = da + db > 0 ? (a.coverage * da + b.coverage * db) / (da + db) : a.coverage;   // of the time spent on the two parts, not the parked gap
+    if (a.kind == Record::TRIP) {
+        m.dist_km = a.dist_km + b.dist_km; m.kwh_out = a.kwh_out + b.kwh_out; m.kwh_regen = a.kwh_regen + b.kwh_regen;
+        const int shift = (int)(b.start_wall_s - a.start_wall_s);
+        for (Point p : b.track) { p.t_s += shift; m.track.push_back(p); }
+    } else {
+        m.kwh_pack = a.kwh_pack + b.kwh_pack; m.charge_s = a.charge_s + b.charge_s; m.precond_s = a.precond_s + b.precond_s;
+        m.evse_v_avg = m.charge_s > 0 ? (a.evse_v_avg * a.charge_s + b.evse_v_avg * b.charge_s) / m.charge_s : a.evse_v_avg;
+        m.avg_kw = m.charge_s > 0 ? m.kwh_pack / (m.charge_s / 3600.0) : 0;
+        m.soc_target = b.soc_target > 0 ? b.soc_target : a.soc_target;
+        m.kwh_by_soc = (m.kwh_rem_start >= 0 && m.kwh_rem_end >= 0) ? m.kwh_rem_end - m.kwh_rem_start : 0;
+    }
+    m.flags &= ~(F_SIGN_SUSPECT | F_DIST_MISMATCH | F_LOW_COVERAGE);                          // these follow the totals: decided again
+    if (m.kind == Record::TRIP) {
+        if (m.odo_start_km >= 0 && m.odo_end_km >= 0 && m.dist_km > 5.0) {
+            const double diff = m.odo_end_km - m.odo_start_km;
+            if (diff > 0 && std::fabs(diff - m.dist_km) / std::max(diff, m.dist_km) > 0.15) m.flags |= F_DIST_MISMATCH;
+        }
+        if (m.kwh_regen > m.kwh_out && m.kwh_regen > 0.1) m.flags |= F_SIGN_SUSPECT;
+    } else if (m.kwh_by_soc > 1.0 && m.kwh_pack < 0.2 * m.kwh_by_soc) m.flags |= F_SIGN_SUSPECT;
+    if (m.coverage < 0.5) m.flags |= F_LOW_COVERAGE;
+    return m;
 }
 
 // ---- serialisation (the checkpoint) -------------------------------------------------------------------------------------------------------------------
