@@ -15,6 +15,7 @@ struct Config {
 
     // Bluetooth
     std::string bt_name        = "AA-Bridge";
+    bool aa_requires_truck     = true;   // offer wireless Android Auto to the phone (the AA Wireless Bluetooth profile) only while the truck link is up: without a truck the phone would join the Pi's Wi-Fi and then be dropped every 30 s. Pairing and calls are not affected
     bool bt_bootstrap          = true;   // run the BlueZ wireless-AA bootstrap (BtBootstrap); off for truck tests that need no phone
 
     // USB gadget
@@ -279,6 +280,7 @@ struct Config {
             else if (key == "split_reshape") c.split_reshape = (val == "1" || val == "true");
             else if (key == "split_touch_region") c.split_touch_region = std::atoi(val.c_str());
             else if (key == "mic_max_unacked") c.mic_max_unacked = std::atoi(val.c_str());
+            else if (key == "aa_requires_truck") c.aa_requires_truck = (val == "1" || val == "true");
             else if (key == "bt_pair_proxy") c.bt_pair_proxy = (val == "1" || val == "true");
             else if (key == "bt_pair_initiate") c.bt_pair_initiate = (val == "1" || val == "true");
             else if (key == "bt_call_model") c.bt_call_model = val;

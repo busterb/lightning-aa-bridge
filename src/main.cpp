@@ -222,6 +222,7 @@ int main(int argc, char* argv[]) {
     if (config.wifi_watch) wifi_watch.start();
     if (config.bt_pair_proxy && config.bt_pair_initiate) device->setCarAddressCallback([&bt](const std::string& a) { bt.pairWithCar(a); });
     if (config.bt_pair_proxy) device->setBtAddressProvider([&bt]() { return bt.pairAddress(); });
+    if (config.aa_requires_truck) device->setTruckLinkCallback([&bt](bool up) { bt.setAaAvailable(up); });   // wireless Android Auto is offered to the phone only while the truck is on the USB link
     if (config.bt_bootstrap) bt.start(); else std::cout << "[aa-bridge] Bluetooth bootstrap disabled by config (bt_bootstrap=0)" << std::endl;
     device->start();
 

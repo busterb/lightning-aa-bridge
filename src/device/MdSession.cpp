@@ -180,7 +180,8 @@ void MdSession::parseIncoming() {
         size_t hdr = 4;
         if ((flags & 0x03) == FT_FIRST) hdr += 4;         // total length, unused
         if (rx_acc_.size() - off < hdr + len) break;       // partial frame, wait
-        last_rx_ms_ = msNow();
+        const bool first = last_rx_ms_ == 0; last_rx_ms_ = msNow();
+        if (first && onTruckHeard) onTruckHeard();
         if (trace::ok()) LOG("t=" << msNow() << "ms RXFRAME ch=" << (int)channel << " flags=0x" << std::hex << (int)flags << std::dec << " len=" << len);
         std::vector<uint8_t> payload(h + hdr, h + hdr + len);
         off += hdr + len;

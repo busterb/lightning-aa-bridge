@@ -124,7 +124,7 @@ static const char* kAgentXml =
 
 class BtBootstrap::Impl {
 public:
-    explicit Impl(const Config& c) : cfg_(c) {}
+    explicit Impl(const Config& c) : cfg_(c) { aa_wanted_ = !c.aa_requires_truck; if (const char* g = getenv("AA_BT_AA_GRACE_S")) aa_grace_s_ = std::max(1, atoi(g)); }   // AA is offered from the start unless the truck link is required first (test hook: the grace)
 
     void start() { thread_ = std::thread([this] { run(); }); }
     void stop() {
@@ -384,6 +384,7 @@ private:
     }
     void nudgePairedPhones() {
         healDiscoverable();
+        if (!aaw_registered_) return;                                      // no truck link: Android Auto is not offered, so the phone is neither woken nor bounced (pairing still works)
         if (sessions_ > 0) return;
         GVariant* r = call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", nullptr);
         if (!r) return;
@@ -593,6 +594,27 @@ private:
         }
         g_variant_unref(objs); g_variant_unref(r); return n;
     }
+    // The AA Wireless profile is what tells the phone "wireless Android Auto is available here"; it is registered only while the truck link is up (aa_requires_truck).
+    // All of this runs on the GLib thread; setAaAvailable() hands over to it.
+    bool aa_wanted_ = true, aaw_registered_ = false; int aa_grace_s_ = 10;
+    void applyAaw() {
+        if (aa_wanted_ && !aaw_registered_) { registerProfile("/aabridge/aaw", kAawUuid, "AA Wireless", true); aaw_registered_ = true; }
+        else if (!aa_wanted_ && aaw_registered_) {
+            GVariant* r = call("/org/bluez", "org.bluez.ProfileManager1", "UnregisterProfile", g_variant_new("(o)", "/aabridge/aaw"));
+            if (r) g_variant_unref(r);
+            aaw_registered_ = false; LOG("truck link is gone: wireless Android Auto is no longer offered to the phone");
+        }
+    }
+    static gboolean onApplyAaw(gpointer self) { static_cast<Impl*>(self)->applyAaw(); return G_SOURCE_REMOVE; }
+public:
+    void setAaAvailable(bool on) {
+        if (!cfg_.aa_requires_truck) return;
+        aa_wanted_ = on;                                                    // read on the GLib thread (a flag: the race is harmless, the later call wins)
+        if (!loop_) return;                                                 // not started yet: run() reads the flag
+        if (on) g_main_context_invoke(g_main_loop_get_context(loop_), onApplyAaw, this);
+        else g_timeout_add_seconds(aa_grace_s_, onApplyAaw, this);          // a USB re-attach drops the link for a few seconds: withdraw only if it stays gone
+    }
+private:
     void registerHfp(const char* path, const char* uuid, const char* name) {
         GVariantBuilder b; g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&b, "{sv}", "Name", g_variant_new_string(name));
@@ -692,7 +714,7 @@ private:
         if (r) g_variant_unref(r);
         r = call("/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent", g_variant_new("(o)", "/aabridge/agent"));
         if (r) { LOG("pairing agent registered (" << cfg_.bt_io_cap << ", auto-accept)"); g_variant_unref(r); }
-        registerProfile("/aabridge/aaw", kAawUuid, "AA Wireless", true);
+        if (aa_wanted_) applyAaw(); else LOG("wireless Android Auto is not offered to the phone until the truck link is up (aa_requires_truck)");
         registerProfile("/aabridge/hsp", kHspHs, "HSP HS", false);
         if (cfg_.bt_call_aa && !cfg_.bt_call_bridge && aa_) setupCallAa();
         if (cfg_.bt_call_bridge) dongle_thread_ = std::thread([this] {      // the USB dongle may enumerate a few seconds after boot (or be plugged in later): look for up to 3 minutes
@@ -726,4 +748,5 @@ void BtBootstrap::setAaCall(std::shared_ptr<btcall::AaCall> a) { if (impl_) impl
 void BtBootstrap::pairWithCar(const std::string& a) { if (impl_) impl_->pairWithCar(a); }
 std::string BtBootstrap::pairAddress() { return impl_ ? impl_->pairAddress() : std::string(); }
 void BtBootstrap::forgetPhones(std::function<void(int)> done) { if (impl_) impl_->forgetPhones(std::move(done)); else if (done) done(-1); }
+void BtBootstrap::setAaAvailable(bool on) { if (impl_) impl_->setAaAvailable(on); }
 void BtBootstrap::setPhoneActive(bool on) { if (impl_) impl_->setPhoneActive(on); }

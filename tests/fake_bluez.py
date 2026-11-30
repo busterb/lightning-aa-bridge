@@ -39,6 +39,10 @@ class Org(dbus.service.Object):
     def RegisterProfile(self, path, uuid, opts, sender=None):
         say('RegisterProfile %s %s' % (path, uuid))
         if str(uuid).startswith('4de17a00'): state['aaw'] = str(path); state['client'] = sender
+    @dbus.service.method('org.bluez.ProfileManager1', in_signature='o')
+    def UnregisterProfile(self, path):
+        say('UnregisterProfile %s' % path)
+        if str(path) == state.get('aaw'): state['aaw'] = None
     @dbus.service.method('org.bluez.AgentManager1', in_signature='os')
     def RegisterAgent(self, p, c): pass
     @dbus.service.method('org.bluez.AgentManager1', in_signature='o')
