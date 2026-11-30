@@ -1,4 +1,13 @@
-# Only the position endpoint is public. Caddy gets and renews the certificate by itself.
+# Public: the OsmAnd position endpoint (Traccar) and, under /aa-bridge/, the trip receiver (token-protected, 8 MiB per request). Nothing else. Caddy gets and renews the
+# certificate by itself.
 {$TRACCAR_HOST} {
-	reverse_proxy traccar:5055
+	handle_path /aa-bridge/* {
+		request_body {
+			max_size 9MB
+		}
+		reverse_proxy receiver:8099
+	}
+	handle {
+		reverse_proxy traccar:5055
+	}
 }
