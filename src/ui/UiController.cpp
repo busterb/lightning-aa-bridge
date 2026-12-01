@@ -528,7 +528,7 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
-    if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; m.door_text = door_verb_ + " " + door_name_ + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
+    if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; std::string nm = door_name_; std::replace(nm.begin(), nm.end(), '_', ' '); m.door_text = door_verb_ + " " + nm + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
     m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
     m.phones_available = (bool)phone_reset_; m.phones_msg = phones_msg_;
     if (menu_.screen() == Screen::ObdPair) {
@@ -1273,7 +1273,7 @@ void UiController::commandLocked(const std::string& line, bool& save, bool& ok) 
     if (c == "door") {
         int sec = 0; std::string verb; is >> sec >> verb;
         if (a == "clear") { door_name_.clear(); door_shown_s_ = -1; }
-        else if ((ok = !a.empty() && a.size() <= 24 && sec > 0 && sec <= 60)) { door_name_ = a; door_verb_ = verb == "closing" ? "Closing" : "Opening"; door_until_ms_ = nowMs() + sec * 1000; door_shown_s_ = -1; std::cout << "[Ui] door prompt: " << door_verb_ << " " << a << " in " << sec << " s" << std::endl; }
+        else if ((ok = !a.empty() && a.size() <= 24 && sec > 0 && sec <= 60)) { door_name_ = a; door_verb_ = verb == "closing" ? "Closing" : "Opening"; door_until_ms_ = nowMs() + sec * 1000; door_shown_s_ = -1; std::cout << "[Ui] door prompt: " << door_verb_ << " " << a << " in " << sec << " s" << std::endl; if (door_sound_) door_sound_(verb != "closing"); }
     }
     else if (c == "mode") { Mode m; if ((ok = parseMode(a, m))) { mode_ = prev_mode_ = allowedMode(m); } }
     else if (c == "start") { if (a == "settings") { prefs_.start_settings = true; save = true; } else { Mode m; if ((ok = parseMode(a, m))) { prefs_.start_mode = m; prefs_.start_settings = false; save = true; } } }

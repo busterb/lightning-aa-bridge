@@ -187,6 +187,8 @@ struct Config {
     std::string prefs_path     = "/etc/aa-bridge/prefs.conf";
     std::string control_fifo   = "/run/aa-bridge/control";
     std::string status_path    = "/run/aa-bridge/status.json";
+    bool door_chime            = true;    // a two-note chime on the truck's speakers when the door prompt appears (the camera can hide the toast): rising = opening, falling = closing
+    int  door_chime_gain_pct   = 50;      // its volume, 5..100
     std::string door_cancel_path = "/run/aa-bridge/door-cancel";   // the Cancel button of the gate / garage prompt writes the door name here (aa-bridge-door watch reads it)
 
     // Video
@@ -368,6 +370,8 @@ struct Config {
             else if (key == "phone_test")    c.phone_test = (val == "1" || val == "true");
             else if (key == "prefs_path")    c.prefs_path = val;
             else if (key == "door_cancel_path") c.door_cancel_path = val;
+            else if (key == "door_chime") c.door_chime = (val == "1" || val == "true");
+            else if (key == "door_chime_gain_pct") c.door_chime_gain_pct = std::stoi(val);
             else if (key == "usb_two_stage") c.usb_two_stage = (val == "1" || val == "true");
             else if (key == "md_cert")      c.md_cert = val;
             else if (key == "hu_cert")      c.hu_cert = val;

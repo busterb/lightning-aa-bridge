@@ -23,7 +23,7 @@ Geofence (watch): a door with <door>_lat and <door>_lon is opened when the truck
 GPS fixes the bridge writes to the `points` table of trips.db (one per ~5 s, so a segment between two fixes is tested, not only the fixes). It only fires after a fix OUTSIDE the
 circle (a truck parked inside never opens it), then counts down <door>_delay_s (default 4) while the truck screen shows "Opening <door> in N s" with a Cancel button
 (`door <name> <s>` on the bridge's control FIFO; Cancel writes /run/aa-bridge/door-cancel). Cancelled or opened, it stays quiet for <door>_cooldown_s (default 300). With <door>_close_on_exit=1 it is also CLOSED (same countdown and Cancel) when the truck drives out of the circle again (for openers that do not
-close themselves). A failed open or close (no network) is retried on the next fix, while the truck is inside / within three radii. <door>_auto=0 turns a door off. The bridge never opens anything itself.
+close themselves). A failed open or close (no network) is retried on the next fix, while the truck is inside / within three radii (at least 50 m). <door>_auto=0 turns a door off. The bridge never opens anything itself.
 Tests redirect: AA_DOOR_CONF AA_DB AA_DOOR_FIFO AA_DOOR_CANCEL.
 Keys are never printed or logged. Needs python3-cryptography.
 """
@@ -279,10 +279,11 @@ def run(conf, door, action):
 class Fence:
     """Enter / leave detector on a stream of fixes. feed() returns "open" (the truck drove into the circle), "close" (it drove out again; only with close_on_exit) or None.
     Entering only counts after a fix OUTSIDE, leaving only after a fix INSIDE (a truck that starts inside never opens it; one that starts outside never closes it).
-    done(event, now) starts that event's quiet time; a failed attempt stays armed and is retried on the next fix (leaving: only within 3 radii, then it gives up)."""
+    done(event, now) starts that event's quiet time; a failed attempt stays armed and is retried on the next fix (leaving: only within 3 radii or 50 m, whichever is more, then it gives up)."""
     def __init__(self, lat, lon, radius_m, cooldown_s, close_on_exit=False):
         self.lat, self.lon, self.r, self.cool, self.close_on_exit = lat, lon, radius_m, cooldown_s, close_on_exit
         self.prev = None; self.armed = False; self.exit_armed = False; self.quiet_until = {"open": 0.0, "close": 0.0}
+        self.exit_limit = max(3 * radius_m, 50.0)           # a close is tried out to here: a tight circle (6 m) with fixes 5 s apart (up to 25 m at driveway speed) must not step over it
 
     def _xy(self, lat, lon):                                # metres east / north of the door (flat earth: fine over a few hundred metres)
         return ((lon - self.lon) * 111320.0 * math.cos(math.radians(self.lat)), (lat - self.lat) * 110574.0)
@@ -299,7 +300,7 @@ class Fence:
         ev = None
         if self.armed and near and now >= self.quiet_until["open"]:
             ev = "open"
-        elif self.close_on_exit and self.exit_armed and not inside and d <= 3 * self.r and now >= self.quiet_until["close"]:
+        elif self.close_on_exit and self.exit_armed and not inside and d <= self.exit_limit and now >= self.quiet_until["close"]:
             ev = "close"
         if not inside: self.armed = True                    # seen outside: the next entry counts
         else: self.exit_armed = True                        # seen inside: the next exit counts

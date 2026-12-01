@@ -14,6 +14,7 @@
 #include "headunit/BtObdPairer.h"
 #include "headunit/NmWifi.h"
 #include "radio/RadioController.h"
+#include "DoorChime.h"
 #include "trip/Consumption.h"
 #include "trip/EventDetector.h"
 #include "vehicle/Merge.h"
@@ -173,6 +174,8 @@ int main(int argc, char* argv[]) {
         if (av && config.relay_audio) { radio_ctl = std::make_shared<radio::RadioController>(config, av); radio_ctl->setMediaRelay(media_relay); uictl->setRadio(radio_ctl); std::cout << "[aa-bridge] internet radio enabled (radio_enable=1)" << std::endl; }
         else std::cout << "[aa-bridge] radio_enable needs relay_audio=1; the radio stays off" << std::endl;
     }
+    if (config.door_chime && av && config.relay_audio)          // the door prompt's chime: the camera can hide the toast, the speakers cannot be hidden
+        uictl->setDoorSound([av, gain = config.door_chime_gain_pct](bool opening) { std::thread([av, pcm = doorChime(opening, gain)] { av->chime(pcm); }).detach(); });
     uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones
     ui::setArtDir(config.art_dir);
     uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen

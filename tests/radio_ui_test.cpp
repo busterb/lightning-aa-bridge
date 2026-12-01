@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
         CHECK(u3->buttonRect(ID_DOOR_CANCEL).w > 0);
         tap(*u3, ID_DOOR_CANCEL);
         CHECK(!u3->modelSnapshot().door_on && slurp(cancel) == "gate\n");
-        u3->command("door garage 5 closing"); wait(200); { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Closing garage in ", 0) == 0); }   // the verb
+        u3->command("door taylor_gdo 5 closing"); wait(200); { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Closing taylor gdo in ", 0) == 0); }   // underscores read as spaces   // the verb
         u3->command("door clear");
         u3->command("door gate 1"); wait(1500); CHECK(!u3->modelSnapshot().door_on && u3->buttonRect(ID_DOOR_CANCEL).w == 0);   // runs out: gone, nothing written
         std::remove(cancel.c_str()); u3->command("door gate 5"); u3->command("door clear"); CHECK(!u3->modelSnapshot().door_on);

@@ -57,6 +57,7 @@ public:
 
     // state inputs
     void setPhonePresent(bool v);
+    void setDoorSound(std::function<void(bool opening)> f) { std::lock_guard<std::mutex> l(m_); door_sound_ = std::move(f); }   // the door prompt appeared: play the chime (must not block: it runs under the UI lock)
     void setUiConfigSender(std::function<void(int l, int r, int t, int b)> f) { std::lock_guard<std::mutex> l(m_); ui_config_cb_ = std::move(f); }   // asks the phone for a new UI region
     void reshapeReply();                                                                                                                      // the phone answered UpdateUiConfig
     void onPhoneVideo();
@@ -232,6 +233,7 @@ private:
     bool energyTabTickLocked(int64_t now);
     // The gate / garage countdown prompt: `door <name> <seconds>` on the control FIFO (from aa-bridge-door watch) shows "Opening <name> in N s" with a Cancel button; Cancel writes
     // cfg_.door_cancel_path (the watcher reads it before it opens anything). `door clear` removes the prompt. The bridge never opens a door itself.
+    std::function<void(bool opening)> door_sound_;
     std::string door_name_, door_verb_ = "Opening"; int64_t door_until_ms_ = 0; int door_shown_s_ = -1;   // `door <name> <seconds> [opening|closing]`
     bool doorTickLocked(int64_t now);
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
