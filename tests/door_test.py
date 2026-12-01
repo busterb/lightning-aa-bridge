@@ -159,21 +159,21 @@ dev = Fake(SEC, AUTH, "closed"); wc = conf(dev.port); wc.update(gate_lat=str(GLA
 fix(300); w = door.Watcher(wc)                       # an old fix before start-up
 fix(120); w.poll(); fix(40); w.poll(); check(not dev.log and not fifo_lines(), "outside the circle: nothing happens")
 fix(10); t0 = time.time(); w.poll()
-check(fifo_lines() == ["door gate 1 opening"] and dev.log == ["QUERY", "OPEN"] and time.time() - t0 >= 0.9, "entering: countdown shown on the FIFO, then the gate opens after the delay")
-fix(5); w.poll(); check(dev.log == ["QUERY", "OPEN"], "inside afterwards / cooldown: no second open")
+check(fifo_lines() == ["door gate 1 opening"] and dev.log == ["QUERY", "QUERY", "OPEN"] and time.time() - t0 >= 0.9, "entering: countdown shown on the FIFO, then the gate opens after the delay")
+fix(5); w.poll(); check(dev.log == ["QUERY", "QUERY", "OPEN"], "inside afterwards / cooldown: no second open")
 
 def latched(c):                                       # a watcher that has taken its start-up look at the table
     fix(300); w = door.Watcher(c); w.poll(); return w
-dev2 = Fake(SEC, AUTH, "closed"); w2 = latched(dict(wc, gate_port=str(dev2.port)))
+dev2 = Fake(SEC, AUTH, "closed"); w2 = latched(dict(wc, gate_port=str(dev2.port), gate_delay_s="3"))      # 3 s: the state check runs before the countdown starts
 fix(200); w2.poll(); fifo_lines(); fix(15)
-threading.Timer(0.3, lambda: open(door.CANCEL, "w").write("gate\n")).start(); w2.poll()
-check(not dev2.log and fifo_lines()[-1:] == ["door gate 1 opening"], "Cancel during the countdown: the gate does not open")
-fix(200); w2.poll(); fix(15); w2.poll(); check(not dev2.log, "... and stays quiet for the cooldown")
+threading.Timer(1.5, lambda: open(door.CANCEL, "w").write("gate\n")).start(); w2.poll()
+check(dev2.log == ["QUERY"] and fifo_lines()[-1:] == ["door gate 3 opening"], "Cancel during the countdown: the gate does not open")
+fix(200); w2.poll(); fix(15); w2.poll(); check(dev2.log == ["QUERY"], "... and stays quiet for the cooldown")
 
 dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dport = dead.getsockname()[1]; dead.close()
 w3 = latched(dict(wc, gate_port=str(dport))); fix(200); w3.poll(); fix(15); w3.poll()
 dev3 = Fake(SEC, AUTH, "closed"); w3.conf["gate_port"] = str(dev3.port); fix(12); w3.poll()
-check(dev3.log == ["QUERY", "OPEN"], "unreachable at first: retried on the next fix and then opens")
+check(dev3.log == ["QUERY", "QUERY", "OPEN"], "unreachable at first: retried on the next fix and then opens")
 dev4 = Fake(SEC, AUTH, "closed"); w4 = latched(dict(wc, gate_port=str(dev4.port))); fix(200, wall=1); w4.poll(); fix(15, wall=1); w4.poll()
 check(not dev4.log, "a stale fix (old timestamp) never opens the gate")
 wc5 = dict(wc, gate_port=str(dev4.port), gate_auto="0"); check(not door.Watcher(wc5).doors, "gate_auto=0 switches a door off")
@@ -260,8 +260,25 @@ fix(5); wg.poll(); check(len(ry2.cmds) == n, "parked inside: nothing")
 fix(40); wg.poll()
 check(len(ry2.cmds) == n + 1 and ry2.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and fifo_lines()[-1:] == ["door garage 1 closing"], "garage: driving out shows 'closing' and sends the close command")
 ry3 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry3.port
-fix(300); wg3 = door.Watcher(gc); wg3.poll(); fix(5); wg3.poll(); fifo_lines()
-threading.Timer(0.3, lambda: open(door.CANCEL, "w").write("garage\n")).start(); fix(40); wg3.poll()
-check(not ry3.cmds and fifo_lines()[-1:] == ["door garage 1 closing"], "garage: Cancel during the closing countdown: it stays open")
+fix(300); wg3 = door.Watcher(dict(gc, garage_delay_s="3")); wg3.poll(); fix(5); wg3.poll(); fifo_lines()
+threading.Timer(1.5, lambda: open(door.CANCEL, "w").write("garage\n")).start(); fix(40); wg3.poll()
+check(not ry3.cmds and fifo_lines()[-1:] == ["door garage 3 closing"], "garage: Cancel during the closing countdown: it stays open")
+
+# ---- a door that is already where we want it is left alone, and nothing is shown ----
+ry4 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry4.port           # open
+fix(300); w4a = door.Watcher(gc); w4a.poll(); fifo_lines(); fix(60); w4a.poll(); fix(10); w4a.poll()
+check(not ry4.cmds and not fifo_lines(), "drive up to an OPEN garage: no countdown, no command (it stays open)")
+fix(8); w4a.poll(); check(not ry4.cmds and not fifo_lines(), "... and it does not look again on every fix (quiet time)")
+fix(40); w4a.poll(); check(len(ry4.cmds) == 1 and ry4.cmds[0]["moduleMsg"] == {"doorCommand": 0} and fifo_lines() == ["door garage 1 closing"], "... but leaving closes it as asked")
+ry5 = FakeRyobi("0"); door.RYOBI = "http://127.0.0.1:%d" % ry5.port           # closed
+fix(300); w5 = door.Watcher(gc); w5.poll(); fix(5); w5.poll(); fifo_lines(); fix(40); w5.poll()
+check(not ry5.cmds and not fifo_lines(), "drive away from a CLOSED garage: no countdown, no command (it stays closed)")
+ry6 = FakeRyobi("2"); door.RYOBI = "http://127.0.0.1:%d" % ry6.port           # closing
+fix(300); w6 = door.Watcher(gc); w6.poll(); fix(60); w6.poll(); fix(10); w6.poll()
+check(not ry6.cmds and not fifo_lines(), "a door that is moving is not commanded and nothing is shown")
+ry6.state = "0"; fix(9); w6.poll(); check(len(ry6.cmds) == 1 and ry6.cmds[0]["moduleMsg"] == {"doorCommand": 1}, "... it looks again on the next fix and opens once it is closed")
+dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dport = dead.getsockname()[1]; dead.close(); door.RYOBI = "http://127.0.0.1:%d" % dport
+fix(300); w7 = door.Watcher(gc); w7.poll(); fix(60); w7.poll(); fifo_lines(); fix(10); w7.poll()
+check(not fifo_lines(), "state unreadable (no network): no countdown for a command that cannot be sent")
 
 print("FAILED: %d" % fails if fails else "ALL PASSED"); sys.exit(1 if fails else 0)

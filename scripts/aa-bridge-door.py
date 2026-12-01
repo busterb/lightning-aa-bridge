@@ -358,6 +358,13 @@ class Watcher:
                 ev = fence.feed(lat, lon, now)
                 if not (ev and last and (not wall or abs(now - wall) < 60)): continue       # act on the newest, fresh fix only
                 print("[Door] %s: %s the circle (fix %.6f,%.6f) -> %s" % (d, "entering" if ev == "open" else "leaving", lat, lon, ev), flush=True)
+                try: st = run(self.conf, d, "query")
+                except (OSError, ValueError, KeyError, TimeoutError) as e: st = {"ok": False, "error": str(e)}
+                state = st.get("state") if st.get("ok") else None
+                if state == ("open" if ev == "open" else "closed"):                          # already where we want it: nothing to do, nothing to show (unlike an RF remote, which sends blindly)
+                    print("[Door] %s: already %s: leaving it" % (d, state), flush=True); fence.done(ev, now); continue
+                if state != ("closed" if ev == "open" else "open"):                          # unreadable / moving / fault / no sensor: nothing sensible to command; the next fix looks again
+                    print("[Door] %s: state is %s: not %s" % (d, state or st.get("error"), ev), flush=True); continue
                 if not prompt(d, delay, "opening" if ev == "open" else "closing"):
                     print("[Door] %s: %s CANCELLED by the driver" % (d, ev), flush=True); fence.done(ev, now); continue
                 try: out = run(self.conf, d, ev)
