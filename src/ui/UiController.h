@@ -7,7 +7,7 @@
 // Control FIFO commands (one per line):  echo "mode pip" > /run/aa-bridge/control
 //   mode aa|cam|split|pip      switch display mode now
 //   start aa|cam|split|pip     "always start on" preference (saved)
-//   corner tl|tr|bl|br | size s|m|l | split 0.25..0.85 | autocam 0|1   (saved)
+//   corner tl|tr|bl|br | size s|m|l | split 0.25..0.85 (Debug divider drag; 0 = automatic) | autocam 0|1   (saved)
 //   roi x y w h  /  roi reset  camera safe zone, normalised 0..1 (saved)
 //   phone 0|1 | camera 0|1     presence (until HeadUnit/RTSP report it)
 //   reverse 0|1                gear = reverse (auto-camera when enabled)
@@ -97,8 +97,9 @@ public:
     // automatic = the camera if there is one, else Energy when the OBD poller is on). With camera_enable=0 a request for the full-screen camera opens the Energy page;
     // with no pane content at all every pane-bearing mode falls back to Android Auto.
     PaneContent paneContent() const { return resolvePane(cfg_.camera_enable, cfg_.obd_enable, cfg_.radio_enable, pane_pref_.load()); }
-    bool panePanel() const { const PaneContent c = paneContent(); return c == PaneContent::Energy || c == PaneContent::Radio; }     // a drawn panel instead of the camera picture
-    bool paneEnergy() const { return paneContent() == PaneContent::Energy; }
+    bool panePanel() const { const PaneContent c = paneContent(); return c == PaneContent::Energy || c == PaneContent::Radio || c == PaneContent::Both; }     // drawn panel(s) instead of the camera picture
+    bool paneEnergy() const { const PaneContent c = paneContent(); return c == PaneContent::Energy || c == PaneContent::Both; }
+    bool paneRadio() const { const PaneContent c = paneContent(); return c == PaneContent::Radio || c == PaneContent::Both; }
     // the camera picture is what the user sees and drags: full-screen, or in Split while the pane shows the camera
     bool camPaneShown() const { return mode_ == Mode::FullCam || (mode_ == Mode::Split && paneContent() == PaneContent::Camera); }
     Mode allowedMode(Mode m) const {
@@ -179,7 +180,7 @@ private:
     std::shared_ptr<RadioControl> radio_; unsigned radio_serial_ = 0; int radio_page_ = 0;
     mutable std::vector<RadioRow> radio_rows_;                // the list as last drawn: a tap picks from what the user saw
     bool radioTickLocked();                                    // radio progress -> redraw (only while its pane or page is up)
-    bool radioShownLocked() const { return radio_ && ((paneContent() == PaneContent::Radio && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio); }
+    bool radioShownLocked() const { return radio_ && ((paneRadio() && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio); }
     std::vector<RadioRow> radioList(const RadioState& s) const;   // the stations in list order
     void radioPlayLocked(const std::string& url);              // play it and remember it as the last station
     void applyIntentLocked(const Intent& it);
@@ -204,6 +205,9 @@ private:
     Prefs prefs_;
     std::atomic<int> pane_pref_{-1};      // prefs_.pane_content, mirrored so paneContent() needs no lock (it is read from const helpers on any thread)
     Mode mode_ = Mode::FullCam, prev_mode_ = Mode::FullCam;
+    Mode pane_return_ = Mode::Split;     // where the Energy page's minimize button goes back to: the window / split it was opened from
+    bool ptap_ = false; int ptap_x_ = 0, ptap_y_ = 0;   // a press on a panel pane that has not moved yet: lifting the finger there maximizes the panel
+    void paneTapLocked(int ox, int oy, int action);
     int64_t phone_session_ms_ = 0;
     // truck sensors as reported (-1 = not reported) and what we last told the phone
     bool truck_reverse_ = false, truck_moving_ = false;

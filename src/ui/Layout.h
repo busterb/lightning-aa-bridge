@@ -16,12 +16,12 @@ enum class Corner { TL, TR, BL, BR };
 constexpr double kSplitMin = 0.25, kSplitMax = 0.85;
 
 // What the second pane of Window and Split shows. Camera is the picture, Energy and Radio are compact panels drawn by the UI (opaque, laid out like a 16:9 picture).
-enum class PaneContent { None, Camera, Energy, Radio };
-// `pref` is Prefs::pane_content: -1 automatic, 0 camera, 1 Energy, 2 Radio. A choice that is not available (no camera, OBD off, radio off) falls back to automatic, so a
+enum class PaneContent { None, Camera, Energy, Radio, Both };   // Both: Energy above Radio, stacked
+// `pref` is Prefs::pane_content: -1 automatic, 0 camera, 1 Energy, 2 Radio, 3 Energy + Radio stacked. A choice that is not available (no camera, OBD off, radio off) falls back to automatic, so a
 // saved preference can never leave the pane empty. Automatic is what the bridge always did: the camera if there is one, else Energy when the OBD poller is on; Radio last.
 inline PaneContent resolvePane(bool camera, bool energy, bool radio, int pref) {
-    const PaneContent want = pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : pref == 2 ? PaneContent::Radio : PaneContent::None;
-    if ((want == PaneContent::Camera && camera) || (want == PaneContent::Energy && energy) || (want == PaneContent::Radio && radio)) return want;
+    const PaneContent want = pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : pref == 2 ? PaneContent::Radio : pref == 3 ? PaneContent::Both : PaneContent::None;
+    if ((want == PaneContent::Camera && camera) || (want == PaneContent::Energy && energy) || (want == PaneContent::Radio && radio) || (want == PaneContent::Both && energy && radio)) return want;
     return camera ? PaneContent::Camera : energy ? PaneContent::Energy : radio ? PaneContent::Radio : PaneContent::None;
 }
 enum class PipSize { S, M, L };
@@ -49,7 +49,8 @@ struct Prefs {
     double pip_px = 1.0, pip_py = 0.0;   // where the PiP sits, as a fraction of its free travel: 0 = left/top edge (with margin), 1 = right/bottom. Set by dropping it anywhere (no snapping).
     PipSize pip_size = PipSize::L;       // nearest preset to pip_frac (kept for the Settings buttons)
     double pip_frac = 0.52;              // PiP width as a fraction of the window width (pinch-zoom sets this; persisted)
-    double split_ratio = 0.5;            // Split is stacked (phone on top, camera below): fraction of the HEIGHT for the phone
+    double split_ratio = 0.0;            // Split is stacked (phone on top, panes below): fraction of the HEIGHT for the phone. 0 = automatic (split_panels); only the Debug divider drag sets it
+    int split_panels = 0;                // transient (set by the controller): 0 camera / nothing, 1 one drawn panel (slim bar: phone 5/6), 2 Energy + Radio stacked (phone 2/3)
     bool auto_cam_reverse = false;
     Roi roi;                             // camera safe zone
     // transient (never saved): the PiP is being dragged and follows the finger; on release it snaps to the nearest corner
@@ -68,7 +69,7 @@ struct Prefs {
     bool cam_mirror = false, cam_flip = false;   // horizontal / vertical flip (how the camera is mounted)
     double cam_zoom = 1.0;               // 1..4, pinch in the full-screen camera
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
-    int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio (resolvePane; unavailable choices fall back to automatic)
+    int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio, 3 Energy + Radio (resolvePane; unavailable choices fall back to automatic)
     // internet radio (src/radio)
     std::string radio_last;              // the stream URL played last ("" = none)
     std::string obd_addr;                // paired Bluetooth OBD-II adapter chosen on the Settings page ("AA:BB:CC:DD:EE:FF"); empty = none. Config obd_port wins when set.
@@ -94,6 +95,16 @@ struct Layout {
 inline int even(int v) { return v & ~1; }
 inline int& camCropAlign() { static int a = 16; return a; }           // set from config cam_crop_align (process-wide; the layout is a pure function otherwise)
 inline int alignDown(int v, int a) { a = std::max(2, a); return std::max(a, v - v % a); }
+
+// A pane holding the Energy and the Radio panel at once: Energy on top, Radio below, half the height each. One panel alone fills the whole rect.
+struct PaneRects { Rect energy, radio; };
+inline PaneRects stackPanes(const Rect& r, bool energy, bool radio) {
+    PaneRects o;
+    if (energy && radio) { const int h1 = even(r.h / 2); o.energy = {r.x, r.y, r.w, h1}; o.radio = {r.x, r.y + h1, r.w, r.h - h1}; }
+    else if (energy) o.energy = r;
+    else if (radio) o.radio = r;
+    return o;
+}
 
 // What the compositor may draw: live panes only (placeholders are drawn by the UI overlay).
 inline Layout liveOnly(Layout L) {
@@ -185,7 +196,8 @@ inline Layout compute(Mode mode, const Prefs& p, int W, int H, int cam_w, int ca
         break;
     case Mode::Split: {
         // Stacked: the phone on top in a 16:9 pane (like the Ottocast), the camera in what is left below.
-        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : 0.5, kSplitMin, kSplitMax));
+        const double autoRatio = p.split_panels >= 2 ? 0.67 : p.split_panels == 1 ? 0.83 : 0.5;
+        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : autoRatio, kSplitMin, kSplitMax));
         ph = std::clamp(even(ph), even((int)(H * kSplitMin)), even((int)(H * kSplitMax)));
         const Rect top{0, 0, W, ph}, bottom{0, ph, W, H - ph};
         L.phone_pane = top;

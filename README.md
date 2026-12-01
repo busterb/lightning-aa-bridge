@@ -19,7 +19,7 @@ It started as a replacement for an Ottocast adapter that kept failing. It is my 
 | Phone calls through Sync's own phone UI (caller ID on the cluster, steering-wheel answer/hang-up), phone never paired with Sync | Works; stability under long calls still being proven |
 | Battery preconditioning button on the AA screen | Works |
 | Energy page: live power (kW), 30-second mi/kWh, pack temperatures, battery health, 12 V battery, preconditioning state, from the truck's modules over OBD-II | **Beta** (first drives now) |
-| Energy data as a window or split pane (in the camera's place when `camera_enable=0` and `obd_enable=1`) | Beta |
+| Energy and Radio as a window or split pane (in the camera's place when `camera_enable=0`): each right-menu icon turns its panel on or off, both on stack Energy above Radio; tap a panel (or its maximize icon) for the full page, minimize to come back. The split sizes itself (slim bar for one panel, two bars for both) | Beta |
 | HD voice (wideband calls) | Planned, depends on hardware tests |
 | Read-only root, signed updates, in-vehicle certificate refresh | Planned (needed before this is "a device you don't think about") |
 
