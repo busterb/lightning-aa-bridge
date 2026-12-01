@@ -124,15 +124,26 @@ GLAT, GLON = 30.0, -97.0
 def at(east_m, north_m=0.0): return (GLAT + north_m / 110574.0, GLON + east_m / (111320.0 * math.cos(math.radians(GLAT))))
 def fence(): return door.Fence(GLAT, GLON, 22.86, 300)
 f1 = fence(); fired = [f1.feed(*at(x), 1000 + i * 5) for i, x in enumerate([200, 140, 80, 20, -40])]
-check(fired == [False, False, False, True, False] or fired == [False, False, False, True, True], "approach from the east: fires on the first fix inside 75 ft (%s)" % fired)
-f2 = fence(); f2.feed(*at(100), 0); check(f2.feed(*at(-100), 5), "a fix pair that jumps across the circle still fires (segment test)")
+check(fired[:4] == [None, None, None, "open"] and "close" not in fired, "approach from the east: opens on the first fix inside 75 ft (%s)" % fired)
+f2 = fence(); f2.feed(*at(100), 0); check(f2.feed(*at(-100), 5) == "open", "a fix pair that jumps across the circle still fires (segment test)")
 f3 = fence(); check(not f3.feed(*at(5), 0) and not f3.feed(*at(8), 5) and not f3.feed(*at(2), 10), "parked inside at start: never fires")
-f3.feed(*at(60), 15); check(f3.feed(*at(10), 20), "... until it has been seen outside and comes back in")
-f4 = fence(); f4.feed(*at(60), 0); check(f4.feed(*at(10), 5), "fires"); f4.done(5); f4.feed(*at(60), 10); check(not f4.feed(*at(10), 15), "cooldown: no second fire")
-f4.feed(*at(60), 400); check(f4.feed(*at(10), 405), "after the cooldown it fires again")
-f5 = fence(); f5.feed(*at(60), 0); check(f5.feed(*at(10), 5) and f5.feed(*at(8), 10), "a failed open (no done) is retried on the next fix inside")
-f6 = fence(); f6.feed(*at(60), 0); f6.feed(*at(10), 5); f6.done(5); f6.feed(*at(60), 400); check(f6.feed(*at(0, 80), 401) is False, "far off to the side: no fire")
-f7 = fence(); f7.feed(*at(-60), 0); check(f7.feed(*at(-5), 5), "from the west it works too")
+f3.feed(*at(60), 15); check(f3.feed(*at(10), 20) == "open", "... until it has been seen outside and comes back in")
+f4 = fence(); f4.feed(*at(60), 0); check(f4.feed(*at(10), 5) == "open", "fires"); f4.done("open", 5); f4.feed(*at(60), 10); check(not f4.feed(*at(10), 15), "cooldown: no second fire")
+f4.feed(*at(60), 400); check(f4.feed(*at(10), 405) == "open", "after the cooldown it fires again")
+f5 = fence(); f5.feed(*at(60), 0); check(f5.feed(*at(10), 5) == "open" and f5.feed(*at(8), 10) == "open", "a failed open (no done) is retried on the next fix inside")
+f6 = fence(); f6.feed(*at(60), 0); f6.feed(*at(10), 5); f6.done("open", 5); f6.feed(*at(60), 400); check(not f6.feed(*at(0, 80), 401), "far off to the side: no fire")
+# leaving (close_on_exit): a garage door that does not close itself
+def gfence(): return door.Fence(GLAT, GLON, 15.24, 300, True)
+g1 = gfence(); g1.feed(*at(5), 0); check(g1.feed(*at(10), 5) is None and g1.feed(*at(40), 10) == "close", "parked inside, then driving out: closes once it is outside 50 ft")
+g1.done("close", 10); check(g1.feed(*at(60), 15) is None and g1.feed(*at(90), 20) is None, "... once; the next fixes outside do nothing")
+g2 = gfence(); g2.feed(*at(40), 0); check(g2.feed(*at(60), 5) is None and g2.feed(*at(90), 10) is None, "never inside: no close")
+g3 = gfence(); g3.feed(*at(5), 0); check(g3.feed(*at(40), 5) == "close" and g3.feed(*at(44), 10) == "close", "a failed close is retried on the next fix")
+check(g3.feed(*at(47), 15) is None and g3.feed(*at(40), 20) == "close", "... but not beyond three radii (45.7 m)")
+g4 = gfence(); g4.feed(*at(60), 0); check(g4.feed(*at(10), 5) == "open" and g4.feed(*at(5), 10) == "open", "enter: opens (the exit trigger is armed by being inside now)")
+g4.done("open", 10); check(g4.feed(*at(5), 12) is None and g4.feed(*at(30), 15) == "close", "arrive, park, leave: open, then close")
+g5 = gfence(); g5.feed(*at(5), 0); g5.done("open", 0); check(g5.feed(*at(40), 2) == "close", "the opening cooldown does not hold back the close")
+g6 = door.Fence(GLAT, GLON, 15.24, 300, False); g6.feed(*at(5), 0); check(g6.feed(*at(40), 5) is None, "close_on_exit off (the gate): never closes")
+f7 = fence(); f7.feed(*at(-60), 0); check(f7.feed(*at(-5), 5) == "open", "from the west it works too")
 
 # ---- watcher: points table -> countdown on the FIFO -> open (or cancel) ----
 tmp = tempfile.mkdtemp(); door.DB = os.path.join(tmp, "trips.db"); door.FIFO = os.path.join(tmp, "control"); door.CANCEL = os.path.join(tmp, "door-cancel")
@@ -148,7 +159,7 @@ dev = Fake(SEC, AUTH, "closed"); wc = conf(dev.port); wc.update(gate_lat=str(GLA
 fix(300); w = door.Watcher(wc)                       # an old fix before start-up
 fix(120); w.poll(); fix(40); w.poll(); check(not dev.log and not fifo_lines(), "outside the circle: nothing happens")
 fix(10); t0 = time.time(); w.poll()
-check(fifo_lines() == ["door gate 1"] and dev.log == ["QUERY", "OPEN"] and time.time() - t0 >= 0.9, "entering: countdown shown on the FIFO, then the gate opens after the delay")
+check(fifo_lines() == ["door gate 1 opening"] and dev.log == ["QUERY", "OPEN"] and time.time() - t0 >= 0.9, "entering: countdown shown on the FIFO, then the gate opens after the delay")
 fix(5); w.poll(); check(dev.log == ["QUERY", "OPEN"], "inside afterwards / cooldown: no second open")
 
 def latched(c):                                       # a watcher that has taken its start-up look at the table
@@ -156,7 +167,7 @@ def latched(c):                                       # a watcher that has taken
 dev2 = Fake(SEC, AUTH, "closed"); w2 = latched(dict(wc, gate_port=str(dev2.port)))
 fix(200); w2.poll(); fifo_lines(); fix(15)
 threading.Timer(0.3, lambda: open(door.CANCEL, "w").write("gate\n")).start(); w2.poll()
-check(not dev2.log and fifo_lines()[-1:] == ["door gate 1"], "Cancel during the countdown: the gate does not open")
+check(not dev2.log and fifo_lines()[-1:] == ["door gate 1 opening"], "Cancel during the countdown: the gate does not open")
 fix(200); w2.poll(); fix(15); w2.poll(); check(not dev2.log, "... and stays quiet for the cooldown")
 
 dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dport = dead.getsockname()[1]; dead.close()
@@ -166,5 +177,91 @@ check(dev3.log == ["QUERY", "OPEN"], "unreachable at first: retried on the next 
 dev4 = Fake(SEC, AUTH, "closed"); w4 = latched(dict(wc, gate_port=str(dev4.port))); fix(200, wall=1); w4.poll(); fix(15, wall=1); w4.poll()
 check(not dev4.log, "a stale fix (old timestamp) never opens the gate")
 wc5 = dict(wc, gate_port=str(dev4.port), gate_auto="0"); check(not door.Watcher(wc5).doors, "gate_auto=0 switches a door off")
+
+# ---- Ryobi (TiwiConnect cloud) against a fake: HTTP login + device state, WebSocket command ----
+class FakeRyobi(threading.Thread):
+    def __init__(self, state="0", age_s=60, module="garageDoor_7"):
+        super().__init__(daemon=True)
+        self.srv = socket.socket(); self.srv.bind(("127.0.0.1", 0)); self.srv.listen(4); self.port = self.srv.getsockname()[1]
+        self.state, self.age_s, self.module = state, age_s, module; self.cmds = []; self.auth = None; self.logins = 0; self.ack = "OK"
+        self.start()
+    def run(self):
+        while True:
+            try: c, _ = self.srv.accept()
+            except OSError: return
+            try: self.serve(c)
+            except Exception: pass
+            finally: c.close()
+    def serve(self, c):
+        head = b""
+        while b"\r\n\r\n" not in head: head += c.recv(1)
+        line = head.split(b"\r\n")[0].decode(); method, path = line.split()[:2]
+        n = [int(l.split(b": ")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")]
+        if n: c.recv(n[0])
+        def reply(obj):
+            b = json.dumps(obj).encode(); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(b) + b)
+        if path.startswith("/api/login"):
+            self.logins += 1; reply({"result": {"metaData": {"wskAuthAttempts": [{"apiKey": "KEY123"}]}}})
+        elif path.startswith("/api/devices/"):
+            reply({"result": [{"varName": "dev1", "deviceTypeMap": {"masterUnit": {"at": {"lastSeen": {"value": int((time.time() - self.age_s) * 1000)}}}, self.module: {"at": {"doorState": {"value": int(self.state)}}}}}]})
+        elif path.startswith("/api/wsrpc"):
+            key = [l.split(b": ")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0].decode()
+            acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            c.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
+            helper = Fake.__new__(Fake)                                  # reuse the framing helpers of the Remootio fake
+            while True:
+                op, t = Fake._read(helper, c)
+                if op == 8: return
+                m = json.loads(t)
+                if m["method"] == "srvWebSocketAuth":
+                    self.auth = m["params"]; Fake._write(helper, c, json.dumps({"jsonrpc": "2.0", "method": "authorizedWebSocket", "params": {"authorized": True}}))
+                elif m["method"] == "gdoModuleCommand":
+                    self.cmds.append(m["params"])
+                    if self.ack: Fake._write(helper, c, json.dumps({"jsonrpc": "2.0", "result": {"result": self.ack}}))
+        else:
+            c.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+def rconf(**kw):
+    c = {"ryobi_user": "me@example.com", "ryobi_password": "hunter2-secret", "garage_type": "ryobi", "garage_device": "dev1"}; c.update(kw); return c
+ry = FakeRyobi("0"); door.RYOBI = "http://127.0.0.1:%d" % ry.port
+r = door.run(rconf(), "garage", "query"); check(r["ok"] and r["state"] == "closed" and not r["triggered"] and not ry.cmds and ry.logins == 0, "ryobi query: state only, no login, nothing sent")
+r = door.run(rconf(), "garage", "open")
+check(r["ok"] and r["triggered"] and ry.cmds == [{"msgType": 16, "moduleType": 5, "portId": 7, "moduleMsg": {"doorCommand": 1}, "topic": "dev1"}] and ry.auth == {"varName": "me@example.com", "apiKey": "KEY123"}, "ryobi open on a closed door sends doorCommand 1 with the right port / topic / auth")
+r = door.run(rconf(), "garage", "close"); check(r["ok"] and not r["triggered"] and len(ry.cmds) == 1 and r["state"] == "closed", "close on a closed door is left alone")
+ry.state = "1"; r = door.run(rconf(), "garage", "close"); check(r["ok"] and r["triggered"] and ry.cmds[-1]["moduleMsg"] == {"doorCommand": 0}, "close on an open door sends doorCommand 0")
+n = len(ry.cmds); r = door.run(rconf(), "garage", "open"); check(r["ok"] and not r["triggered"] and len(ry.cmds) == n, "open on an open door is left alone")
+ry.state = "2"; r = door.run(rconf(), "garage", "open"); check(len(ry.cmds) == n, "a moving door (closing) is not commanded")
+ry.state = "0"; ry.age_s = 4000; n = len(ry.cmds); r = door.run(rconf(), "garage", "open")
+check(r["ok"] and r["triggered"] and len(ry.cmds) == n + 1 and r["connected_s"] >= 4000, "an opener that connected long ago is still commanded (lastSeen is not a heartbeat)")
+ry.age_s = 60; ry.ack = "NO"; r = door.run(rconf(), "garage", "open"); check(not r["ok"] and r["triggered"] is False and "refused" in r["error"], "a command the cloud refuses is reported as failed")
+ry.ack = None; ry.state = "0"; t0 = time.time(); r = door.run(rconf(), "garage", "open")
+check(not r["ok"] and r["triggered"] and "did not move" in r["error"] and time.time() - t0 > 12, "no ack and the door never moves: failed (after waiting for it)")
+ry.ack = None; ry.state = "0"; threading.Timer(1.0, lambda: setattr(ry, "state", "3")).start(); r = door.run(rconf(), "garage", "open")
+check(r["ok"] and r["triggered"] and r["state"] == "opening", "no ack but the door starts opening: success")
+ry.ack = "OK"; ry.module = "garageLight_7"
+try: door.run(rconf(), "garage", "query"); check(False, "a device with no door module must fail")
+except IOError: pass
+try: door.run({"garage_type": "ryobi"}, "garage", "query"); check(False, "missing credentials must fail")
+except SystemExit: pass
+out = io.StringIO()
+with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t2: t2.write("\n".join("%s=%s" % kv for kv in rconf().items()) + "\n")
+door.CONF = t2.name; ry.module = "garageDoor_7"
+with contextlib.redirect_stdout(out): rc = door.main(["x", "garage", "query"])
+check(rc == 0 and "hunter2-secret" not in out.getvalue() and "KEY123" not in out.getvalue(), "CLI: no password or api key in the output"); os.unlink(t2.name)
+
+# ---- watcher with a Ryobi garage: opens on the way in, closes on the way out, each with its own countdown ----
+ry2 = FakeRyobi("0"); door.RYOBI = "http://127.0.0.1:%d" % ry2.port
+gc = rconf(garage_lat=str(GLAT), garage_lon=str(GLON), garage_radius_m="15.24", garage_delay_s="1", garage_close_on_exit="1", garage_cooldown_s="300")
+fix(300); wg = door.Watcher(gc); wg.poll(); fifo_lines()
+fix(60); wg.poll(); fix(10); wg.poll()
+check(ry2.cmds and ry2.cmds[-1]["moduleMsg"] == {"doorCommand": 1} and fifo_lines()[-1:] == ["door garage 1 opening"], "garage: entering shows 'opening' and sends the open command")
+ry2.state = "1"; n = len(ry2.cmds)
+fix(5); wg.poll(); check(len(ry2.cmds) == n, "parked inside: nothing")
+fix(40); wg.poll()
+check(len(ry2.cmds) == n + 1 and ry2.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and fifo_lines()[-1:] == ["door garage 1 closing"], "garage: driving out shows 'closing' and sends the close command")
+ry3 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry3.port
+fix(300); wg3 = door.Watcher(gc); wg3.poll(); fix(5); wg3.poll(); fifo_lines()
+threading.Timer(0.3, lambda: open(door.CANCEL, "w").write("garage\n")).start(); fix(40); wg3.poll()
+check(not ry3.cmds and fifo_lines()[-1:] == ["door garage 1 closing"], "garage: Cancel during the closing countdown: it stays open")
 
 print("FAILED: %d" % fails if fails else "ALL PASSED"); sys.exit(1 if fails else 0)

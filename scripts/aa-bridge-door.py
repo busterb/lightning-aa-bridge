@@ -15,18 +15,23 @@ One line of JSON on stdout, exit 0 only when the device answered success. Separa
   gate_api_secret_key=<64 hex>  gate_api_auth_key=<64 hex>     (the Remootio app > Websocket API screen)
 Which of the two keys encrypts the challenge and which signs the frames is documented two ways in Remootio's spec (a real Multiconnect: the secret key encrypts the challenge,
 the auth key signs), so both assignments are tried in turn (a device that gets the wrong one just answers with an error or closes the session). The one that worked is reported as "keys".
+Ryobi garage door openers (the TiwiConnect cloud) instead of Remootio: <door>_type=ryobi, <door>_device=<the opener's device id> (`query` on a door lists nothing; the id is the
+"varName" of GET api/devices), plus ryobi_user= and ryobi_password= once for the account. `open` / `close` only move a door that is closed / open, never one that is
+moving. The cloud has no online flag, so an opener that dropped off the network is only noticed when a command gets no acknowledgement and the door does not move within ~12 s (reported as a failure).
+
 Geofence (watch): a door with <door>_lat and <door>_lon is opened when the truck ENTERS (or drives across) the circle <door>_radius_m (default 22.86 = 75 ft), judged on the
 GPS fixes the bridge writes to the `points` table of trips.db (one per ~5 s, so a segment between two fixes is tested, not only the fixes). It only fires after a fix OUTSIDE the
 circle (a truck parked inside never opens it), then counts down <door>_delay_s (default 4) while the truck screen shows "Opening <door> in N s" with a Cancel button
-(`door <name> <s>` on the bridge's control FIFO; Cancel writes /run/aa-bridge/door-cancel). Cancelled or opened, it stays quiet for <door>_cooldown_s (default 300). A failed
-open (no network) is retried on the next fix while the truck is still inside. <door>_auto=0 turns a door off. The bridge never opens anything itself.
+(`door <name> <s>` on the bridge's control FIFO; Cancel writes /run/aa-bridge/door-cancel). Cancelled or opened, it stays quiet for <door>_cooldown_s (default 300). With <door>_close_on_exit=1 it is also CLOSED (same countdown and Cancel) when the truck drives out of the circle again (for openers that do not
+close themselves). A failed open or close (no network) is retried on the next fix, while the truck is inside / within three radii. <door>_auto=0 turns a door off. The bridge never opens anything itself.
 Tests redirect: AA_DOOR_CONF AA_DB AA_DOOR_FIFO AA_DOOR_CANCEL.
 Keys are never printed or logged. Needs python3-cryptography.
 """
-import base64, hashlib, hmac, json, math, os, socket, sqlite3, struct, sys, time
+import base64, hashlib, hmac, json, math, os, socket, sqlite3, ssl, struct, sys, time, urllib.error, urllib.parse, urllib.request
 
 CONF = os.environ.get("AA_DOOR_CONF", "/etc/aa-bridge/door.conf")
 DEADLINE_S = 10.0
+RYOBI = os.environ.get("AA_RYOBI_BASE", "https://tti.tiwiconnect.com")   # tests point this at a fake (http:// -> ws://)
 DB = os.environ.get("AA_DB", "/var/lib/aa-bridge/trips.db")
 FIFO = os.environ.get("AA_DOOR_FIFO", "/run/aa-bridge/control")
 CANCEL = os.environ.get("AA_DOOR_CANCEL", "/run/aa-bridge/door-cancel")
@@ -43,11 +48,13 @@ def readconf(path):
 
 # ---- minimal WebSocket client (RFC 6455, text frames only: all this API uses) ----
 class WS:
-    def __init__(self, host, port, deadline):
+    def __init__(self, host, port, deadline, path="/", tls=False):
         self.deadline = deadline
         self.s = socket.create_connection((host, port), timeout=self._left())
+        if tls:
+            self.s = ssl.create_default_context().wrap_socket(self.s, server_hostname=host)    # verification stays on
         key = base64.b64encode(os.urandom(16)).decode()
-        self.s.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (host, port, key)).encode())
+        self.s.sendall(("GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (path, host, port, key)).encode())
         head = b""
         while b"\r\n\r\n" not in head:
             head += self._recv(1)
@@ -164,7 +171,86 @@ class Session:
                 return r
 
 
+# ---- Ryobi garage door openers (TiwiConnect cloud): HTTPS login / state, secure WebSocket for the open / close command ----
+RYOBI_STATES = {"0": "closed", "1": "open", "2": "closing", "3": "opening", "4": "fault"}
+
+
+def _ryobi_url(path, query=None):
+    return RYOBI + "/" + path + (("?" + urllib.parse.urlencode(query)) if query else "")
+
+
+def _ryobi_json(req):
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=max(1.0, DEADLINE_S)))
+    except urllib.error.HTTPError as e:
+        raise IOError("Ryobi cloud said HTTP %d" % e.code)
+
+
+def run_ryobi(conf, door, action):
+    user, pw, dev = conf.get("ryobi_user"), conf.get("ryobi_password"), conf.get(door + "_device")
+    if not (user and pw and dev):
+        raise SystemExit("door.conf: ryobi_user, ryobi_password and %s_device are required" % door)
+    cred = {"username": user, "password": pw}
+    d = _ryobi_json(_ryobi_url("api/devices/" + dev, cred))["result"][0]
+    mods = d.get("deviceTypeMap") or {}
+    key = next((k for k in mods if k.startswith("garageDoor_")), None)
+    if not key:
+        raise IOError("device %s has no garage door module" % dev)
+    port = int(key.split("_")[1])
+    seen = (mods.get("masterUnit", {}).get("at", {}).get("lastSeen") or {}).get("value")
+    age = time.time() - int(seen) / 1000.0 if seen else None
+    state = RYOBI_STATES.get(str((mods[key]["at"].get("doorState") or {}).get("value")), "fault")
+    out = {"ok": True, "door": door, "action": action, "state": state, "triggered": False, "keys": "ryobi", "connected_s": None if age is None else int(age)}   # lastSeen is when the opener last CONNECTED to the cloud, not a heartbeat: no use as an online test
+    want = {"open": "closed", "close": "open"}.get(action)     # only move it when it is in the state the command makes sense for; trigger has no such check
+    if action == "query" or (want and state != want):
+        return out
+    if action == "trigger" or want:
+        ack = _ryobi_command(user, cred, dev, port, 0 if action == "close" else 1)
+        out["triggered"] = ack is not False
+        if ack is False:
+            out.update(ok=False, error="the opener's cloud refused the command")
+        elif ack is None:                                    # the cloud often sends no ack at all: judge by what the door does (first change of state, up to ~12 s)
+            end = time.monotonic() + 12
+            while time.monotonic() < end and out["state"] == state:
+                time.sleep(2)
+                try:
+                    now = _ryobi_json(_ryobi_url("api/devices/" + dev, cred))["result"][0]["deviceTypeMap"][key]["at"].get("doorState") or {}
+                    out["state"] = RYOBI_STATES.get(str(now.get("value")), "fault")
+                except (OSError, KeyError, ValueError, IndexError):
+                    pass
+            if out["state"] == state:
+                out.update(ok=False, error="no acknowledgement and the door did not move")
+    return out
+
+
+def _ryobi_command(user, cred, dev, port, value):
+    j = _ryobi_json(urllib.request.Request(_ryobi_url("api/login"), urllib.parse.urlencode(cred).encode()))
+    api_key = j["result"]["metaData"]["wskAuthAttempts"][0]["apiKey"]
+    u = urllib.parse.urlparse(RYOBI); tls = u.scheme == "https"
+    ws = WS(u.hostname, u.port or (443 if tls else 80), time.monotonic() + DEADLINE_S, "/api/wsrpc", tls)
+    try:
+        ws.send(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "srvWebSocketAuth", "params": {"varName": user, "apiKey": api_key}}))
+        while True:
+            m = json.loads(ws.recv())
+            if m.get("method") == "authorizedWebSocket":
+                if not (m.get("params") or {}).get("authorized"): raise IOError("Ryobi websocket login refused")
+                break
+        ws.send(json.dumps({"jsonrpc": "2.0", "method": "gdoModuleCommand", "params": {"msgType": 16, "moduleType": 5, "portId": port, "moduleMsg": {"doorCommand": value}, "topic": dev}}))
+        ws.deadline = time.monotonic() + 3                   # the ack carries no id (and a real cloud often sends none): wait briefly for the first result
+        try:
+            while True:
+                r = json.loads(ws.recv()).get("result")
+                if isinstance(r, dict) and "result" in r:
+                    return r["result"] == "OK"
+        except (TimeoutError, socket.timeout):
+            return None                                      # sent, not acknowledged: the caller checks the door
+    finally:
+        ws.close()
+
+
 def run(conf, door, action):
+    if conf.get(door + "_type") == "ryobi":
+        return run_ryobi(conf, door, action)
     host = conf.get(door + "_host"); sec = conf.get(door + "_api_secret_key"); auth = conf.get(door + "_api_auth_key")
     if not (host and sec and auth):
         raise SystemExit("door.conf: %s_host, %s_api_secret_key and %s_api_auth_key are required" % (door, door, door))
@@ -191,10 +277,12 @@ def run(conf, door, action):
 
 
 class Fence:
-    """Enter-the-circle detector on a stream of fixes. Fires only after a fix outside; done() starts the quiet time, failed attempts stay armed (retry while inside)."""
-    def __init__(self, lat, lon, radius_m, cooldown_s):
-        self.lat, self.lon, self.r, self.cool = lat, lon, radius_m, cooldown_s
-        self.prev = None; self.armed = False; self.quiet_until = 0.0
+    """Enter / leave detector on a stream of fixes. feed() returns "open" (the truck drove into the circle), "close" (it drove out again; only with close_on_exit) or None.
+    Entering only counts after a fix OUTSIDE, leaving only after a fix INSIDE (a truck that starts inside never opens it; one that starts outside never closes it).
+    done(event, now) starts that event's quiet time; a failed attempt stays armed and is retried on the next fix (leaving: only within 3 radii, then it gives up)."""
+    def __init__(self, lat, lon, radius_m, cooldown_s, close_on_exit=False):
+        self.lat, self.lon, self.r, self.cool, self.close_on_exit = lat, lon, radius_m, cooldown_s, close_on_exit
+        self.prev = None; self.armed = False; self.exit_armed = False; self.quiet_until = {"open": 0.0, "close": 0.0}
 
     def _xy(self, lat, lon):                                # metres east / north of the door (flat earth: fine over a few hundred metres)
         return ((lon - self.lon) * 111320.0 * math.cos(math.radians(self.lat)), (lat - self.lat) * 110574.0)
@@ -206,25 +294,31 @@ class Fence:
         return math.hypot(a[0] + t * dx, a[1] + t * dy)
 
     def feed(self, lat, lon, now):
-        cur = self._xy(lat, lon); d = math.hypot(*cur)
-        near = d <= self.r or (self.prev is not None and self._seg_dist(self.prev, cur) <= self.r)
-        fire = self.armed and near and now >= self.quiet_until
-        if d > self.r:
-            self.armed = True                               # seen outside: the next entry counts
+        cur = self._xy(lat, lon); d = math.hypot(*cur); inside = d <= self.r
+        near = inside or (self.prev is not None and self._seg_dist(self.prev, cur) <= self.r)
+        ev = None
+        if self.armed and near and now >= self.quiet_until["open"]:
+            ev = "open"
+        elif self.close_on_exit and self.exit_armed and not inside and d <= 3 * self.r and now >= self.quiet_until["close"]:
+            ev = "close"
+        if not inside: self.armed = True                    # seen outside: the next entry counts
+        else: self.exit_armed = True                        # seen inside: the next exit counts
         self.prev = cur
-        return fire
+        return ev
 
-    def done(self, now):
-        self.armed = False; self.quiet_until = now + self.cool
+    def done(self, ev, now):
+        if ev == "open": self.armed = False
+        else: self.exit_armed = False
+        self.quiet_until[ev] = now + self.cool
 
 
-def prompt(door, delay):
+def prompt(door, delay, verb="opening"):
     """Show the countdown on the truck screen and wait it out; False if the driver cancelled. No bridge / no screen: nobody can cancel, so it just waits."""
     try: os.unlink(CANCEL)
     except OSError: pass
     try:
         fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
-        try: os.write(fd, ("door %s %d\n" % (door, delay)).encode())
+        try: os.write(fd, ("door %s %d %s\n" % (door, delay, verb)).encode())
         finally: os.close(fd)
     except OSError:
         pass
@@ -244,7 +338,7 @@ class Watcher:
         for k in conf:
             if k.endswith("_lat") and conf.get(k[:-4] + "_lon") and conf.get(k[:-4] + "_auto", "1") != "0":
                 d = k[:-4]
-                self.doors[d] = (Fence(float(conf[k]), float(conf[d + "_lon"]), float(conf.get(d + "_radius_m", "22.86")), float(conf.get(d + "_cooldown_s", "300"))), int(conf.get(d + "_delay_s", "4")))
+                self.doors[d] = (Fence(float(conf[k]), float(conf[d + "_lon"]), float(conf.get(d + "_radius_m", "22.86")), float(conf.get(d + "_cooldown_s", "300")), conf.get(d + "_close_on_exit", "0") == "1"), int(conf.get(d + "_delay_s", "4")))
 
     def poll(self):
         """Look at the fixes written since the last call. Returns after any countdown / open attempt."""
@@ -261,15 +355,15 @@ class Watcher:
             if lat is None or lon is None: continue
             now = time.time(); last = i == len(rows) - 1
             for d, (fence, delay) in self.doors.items():
-                fire = fence.feed(lat, lon, now)
-                if not (fire and last and (not wall or abs(now - wall) < 60)): continue     # act on the newest, fresh fix only
-                print("[Door] %s: entering the circle (fix %.6f,%.6f)" % (d, lat, lon), flush=True)
-                if not prompt(d, delay):
-                    print("[Door] %s: CANCELLED by the driver" % d, flush=True); fence.done(now); continue
-                try: out = run(self.conf, d, "open")
+                ev = fence.feed(lat, lon, now)
+                if not (ev and last and (not wall or abs(now - wall) < 60)): continue       # act on the newest, fresh fix only
+                print("[Door] %s: %s the circle (fix %.6f,%.6f) -> %s" % (d, "entering" if ev == "open" else "leaving", lat, lon, ev), flush=True)
+                if not prompt(d, delay, "opening" if ev == "open" else "closing"):
+                    print("[Door] %s: %s CANCELLED by the driver" % (d, ev), flush=True); fence.done(ev, now); continue
+                try: out = run(self.conf, d, ev)
                 except (OSError, ValueError, KeyError, TimeoutError) as e: out = {"ok": False, "error": str(e)}
-                print("[Door] %s: open -> %s" % (d, json.dumps({k: v for k, v in out.items() if k != "keys"})), flush=True)
-                if out.get("ok"): fence.done(time.time())                                # else: stays armed, retried on the next fix while inside
+                print("[Door] %s: %s -> %s" % (d, ev, json.dumps({k: v for k, v in out.items() if k != "keys"})), flush=True)
+                if out.get("ok"): fence.done(ev, time.time())                              # else: stays armed, retried on the next fix
 
 
 def watch(conf):

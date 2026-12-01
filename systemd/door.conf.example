@@ -12,3 +12,12 @@ gate_radius_m=22.86
 gate_delay_s=4
 gate_cooldown_s=300
 # gate_auto=0 turns the automatic opening off (the keys stay usable by hand)
+
+# A Ryobi garage door opener (TiwiConnect cloud) instead: one door block per opener, one Ryobi account for all of them.
+# ryobi_user=you@example.com
+# ryobi_password=
+# garage_type=ryobi
+# garage_device=<device id: the "varName" of the opener in the Ryobi cloud>
+# garage_lat=30.000000
+# garage_lon=-97.000000
+# garage_radius_m=45

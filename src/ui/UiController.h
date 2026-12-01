@@ -232,7 +232,7 @@ private:
     bool energyTabTickLocked(int64_t now);
     // The gate / garage countdown prompt: `door <name> <seconds>` on the control FIFO (from aa-bridge-door watch) shows "Opening <name> in N s" with a Cancel button; Cancel writes
     // cfg_.door_cancel_path (the watcher reads it before it opens anything). `door clear` removes the prompt. The bridge never opens a door itself.
-    std::string door_name_; int64_t door_until_ms_ = 0; int door_shown_s_ = -1;
+    std::string door_name_, door_verb_ = "Opening"; int64_t door_until_ms_ = 0; int door_shown_s_ = -1;   // `door <name> <seconds> [opening|closing]`
     bool doorTickLocked(int64_t now);
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };
