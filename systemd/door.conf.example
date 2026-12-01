@@ -1,0 +1,14 @@
+# aa-bridge door opener. Copy to /etc/aa-bridge/door.conf and chmod 600 (it holds the opener's API keys). Nothing is opened until this file exists.
+# Each door has its own set of keys, named by the door (here "gate"). Remootio-based openers (Ghost Controls Multiconnect): enable the Websocket API in the Remootio app
+# and copy the API Secret Key and API Auth Key (64 hex characters each). Test by hand:  sudo aa-bridge-door gate query   (never moves anything)   /   open   /   close
+gate_host=192.168.1.50
+gate_port=8080
+gate_api_secret_key=
+gate_api_auth_key=
+# Opens by itself when the truck drives into the circle (radius in metres; 22.86 = 75 ft) around this point, after a countdown that the driver can cancel on the truck screen.
+gate_lat=30.000000
+gate_lon=-97.000000
+gate_radius_m=22.86
+gate_delay_s=4
+gate_cooldown_s=300
+# gate_auto=0 turns the automatic opening off (the keys stay usable by hand)

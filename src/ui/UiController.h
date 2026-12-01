@@ -230,6 +230,10 @@ private:
     trip::TripView trip_view_; int trip_page_ = 0; bool trip_sel_ = false; std::string trip_sel_id_;
     std::function<bool(const std::string&, std::vector<trip::Point>&)> track_lookup_;                    // the Vehicle tab: everything on the sensor channel
     bool energyTabTickLocked(int64_t now);
+    // The gate / garage countdown prompt: `door <name> <seconds>` on the control FIFO (from aa-bridge-door watch) shows "Opening <name> in N s" with a Cancel button; Cancel writes
+    // cfg_.door_cancel_path (the watcher reads it before it opens anything). `door clear` removes the prompt. The bridge never opens a door itself.
+    std::string door_name_; int64_t door_until_ms_ = 0; int door_shown_s_ = -1;
+    bool doorTickLocked(int64_t now);
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };
     std::deque<ToastItem> toast_q_; std::string toast_text_; int toast_level_ = 0, toast_icon_ = 0; int64_t toast_until_ms_ = 0, toast_end_ms_ = 0;                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw

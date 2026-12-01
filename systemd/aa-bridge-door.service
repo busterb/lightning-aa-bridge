@@ -1,0 +1,16 @@
+[Unit]
+Description=aa-bridge door opener (opens a gate / garage door when the truck drives up to it)
+# Idle unless /etc/aa-bridge/door.conf exists (it holds the opener's API keys: root only, mode 600). Reads the GPS fixes the bridge writes to trips.db; the countdown with its
+# Cancel button is shown by the bridge on the truck screen. Talks to the opener over the network (the WireGuard tunnel when away from home); the bridge itself never does.
+ConditionPathExists=/etc/aa-bridge/door.conf
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/aa-bridge-door watch
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

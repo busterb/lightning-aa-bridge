@@ -64,7 +64,7 @@ static void paneToggle(const Model& m, bool energy, bool radio, Intent& it) {
 
 bool Menu::needsPanel(const Model& m) const {
     if (rowsPage() || screen_ == Screen::ZoneEdit) return true;
-    if (m.toast_on) return true;                                         // the toast is outside the edge strip: it needs the full-window layer while it is up
+    if (m.toast_on || m.door_on) return true;                            // the toast / door prompt is outside the edge strip: it needs the full-window layer while it is up
     const Layout& L = m.layout;
     if ((L.phone.visible && !L.phone.live && !m.base_art) || (L.camera.visible && !L.camera.live)) return true;   // placeholder art in the overlay somewhere
     return m.mode != Mode::FullAA;                                                                   // camera bar / window buttons
@@ -99,6 +99,7 @@ void Menu::build(const Model& m, int64_t now) {
             add(ID_PANE_MAX, {x, y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE); x -= sz + gp;
             if (m.mode == Mode::Split) add(ID_PANE_PIP, {x, y, sz, sz}, "", 0, false, true, ICON_PIP, ST_PANE);
         }
+        if (m.door_on) add(ID_DOOR_CANCEL, doorCancelBtn(), "Cancel", S(26), true, true, ICON_NONE, ST_BUTTON);   // the countdown prompt: the only way to stop the gate opening
         // ---- Split: one Maximize per panel (a tap on the panel itself does the same) ----
         if (awake && m.mode == Mode::Split && !m.split_dragging && L.camera.visible && !L.camera.rect.empty() && (m.pane_energy || m.pane_radio)) {
             const PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio);
@@ -723,6 +724,23 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
 // window shows just the two readouts); text is shrunk until it fits its cell, so nothing runs outside the rectangle.
 // Event toast: one line in a rounded chip, top centre (bottom centre on the Energy page, whose tabs are at the top). Warnings get a warm border and a "!",
 // faults the red scheme. It is not a widget: touches go through to whatever is underneath, and it never wakes the pill.
+Rect Menu::doorCard() const {
+    const int free = W_ - handleRect(W_, H_).w, w = std::min(S(640), free - S(48)), h = S(88);
+    return {(free - w) / 2, S(100), w, h};
+}
+Rect Menu::doorCancelBtn() const {
+    const Rect k = doorCard(); const int bw = S(190);
+    return {k.x + k.w - bw - S(10), k.y + S(10), bw, k.h - S(20)};
+}
+void Menu::drawDoorPrompt(Canvas& c, const Model& m) {
+    if (!m.door_on || m.door_text.empty()) return;
+    const Rect k = doorCard(), b = doorCancelBtn();
+    c.fillRoundRect(k, S(24), kPillBg); c.strokeRoundRect(k, S(24), std::max(1, S(3)), kWarm);
+    const int px = S(26);
+    c.text(k.x + S(24), k.y + k.h / 2, clipText(c, m.door_text, px, b.x - k.x - S(40)), px, kText);
+    for (const auto& w : widgets_) if (w.id == ID_DOOR_CANCEL) drawWidget(c, w);   // after the card: it is drawn over everything else
+}
+
 void Menu::drawToast(Canvas& c, const Model& m) {
     if (!m.toast_on || m.toast_text.empty()) return;
     const int th = S(56), pad = S(22), isz = m.toast_icon ? S(28) : 0, gap = isz ? S(12) : 0;
@@ -952,6 +970,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
             }
         }
         drawToast(c, m);                                                              // above the content, below the pill
+        drawDoorPrompt(c, m);
         if (pillOpen(m) && !m.split_dragging) {
             const Rect R = pill_;
             c.fillRoundRect({R.x, R.y, R.w + S(30), R.h}, S(28), kPillBg);
@@ -1083,6 +1102,7 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_PANE_MAX_E: it.kind = Intent::SetMode; it.i = (int)Mode::Energy; break;
     case ID_PANE_MAX_R: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_PANE_MIN: it.kind = Intent::PaneMin; break;
+    case ID_DOOR_CANCEL: it.kind = Intent::DoorCancel; break;
     case ID_RADIO_OPEN: if (swapsPane(m)) { paneToggle(m, false, true, it); break; }
         screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_LIST: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;

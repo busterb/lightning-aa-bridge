@@ -128,6 +128,22 @@ int main(int argc, char** argv) {
         u2->stop();
     }
 
+    {   // the gate countdown prompt: `door gate 2` on the control FIFO shows it with a Cancel button; Cancel writes the marker the watcher reads; it times out by itself
+        const std::string cancel = "/tmp/radio-ui-test-door-cancel"; std::remove(cancel.c_str());
+        Config c3 = cfg; c3.door_cancel_path = cancel;
+        auto u3 = std::make_shared<UiController>(c3, std::make_shared<Compositor>(c3)); u3->start(); wait(300);
+        CHECK(!u3->modelSnapshot().door_on && u3->buttonRect(ID_DOOR_CANCEL).w == 0);
+        u3->command("door gate 0"); u3->command("door gate x"); CHECK(!u3->modelSnapshot().door_on);                  // bad commands: no prompt
+        u3->command("door gate 3"); wait(300);
+        { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Opening gate in ", 0) == 0 && m.door_text.find(" s") != std::string::npos); }
+        CHECK(u3->buttonRect(ID_DOOR_CANCEL).w > 0);
+        tap(*u3, ID_DOOR_CANCEL);
+        CHECK(!u3->modelSnapshot().door_on && slurp(cancel) == "gate\n");
+        u3->command("door gate 1"); wait(1500); CHECK(!u3->modelSnapshot().door_on && u3->buttonRect(ID_DOOR_CANCEL).w == 0);   // runs out: gone, nothing written
+        std::remove(cancel.c_str()); u3->command("door gate 5"); u3->command("door clear"); CHECK(!u3->modelSnapshot().door_on);
+        u3->stop();
+    }
+
     std::printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
     return fails != 0;
 }

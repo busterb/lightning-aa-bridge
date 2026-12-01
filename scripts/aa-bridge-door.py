@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""aa-bridge-door -- query or open a Remootio-based gate / door opener (Ghost Controls Multiconnect) over its local WebSocket API (v3).
+
+  aa-bridge-door.py <door> query     what state is it in (open / closed / no sensor); never moves anything
+  aa-bridge-door.py <door> open      open it, only if it is closed (the device decides: an open door is left alone)
+  aa-bridge-door.py <door> close     close it, only if it is open
+  aa-bridge-door.py <door> trigger   toggle the relay whatever the state is (for openers without a sensor)
+
+  aa-bridge-door.py watch            the geofence loop (aa-bridge-door.service): opens a door when the truck drives up to it, after a countdown the driver can cancel
+
+One line of JSON on stdout, exit 0 only when the device answered success. Separate from the bridge on purpose: it needs a network, the bridge never does.
+
+/etc/aa-bridge/door.conf (root only, mode 600; AA_DOOR_CONF overrides the path), key=value, one set of keys per door name:
+  gate_host=192.168.1.50        gate_port=8080 (default)
+  gate_api_secret_key=<64 hex>  gate_api_auth_key=<64 hex>     (the Remootio app > Websocket API screen)
+Which of the two keys encrypts the challenge and which signs the frames is documented two ways in Remootio's spec (a real Multiconnect: the secret key encrypts the challenge,
+the auth key signs), so both assignments are tried in turn (a device that gets the wrong one just answers with an error or closes the session). The one that worked is reported as "keys".
+Geofence (watch): a door with <door>_lat and <door>_lon is opened when the truck ENTERS (or drives across) the circle <door>_radius_m (default 22.86 = 75 ft), judged on the
+GPS fixes the bridge writes to the `points` table of trips.db (one per ~5 s, so a segment between two fixes is tested, not only the fixes). It only fires after a fix OUTSIDE the
+circle (a truck parked inside never opens it), then counts down <door>_delay_s (default 4) while the truck screen shows "Opening <door> in N s" with a Cancel button
+(`door <name> <s>` on the bridge's control FIFO; Cancel writes /run/aa-bridge/door-cancel). Cancelled or opened, it stays quiet for <door>_cooldown_s (default 300). A failed
+open (no network) is retried on the next fix while the truck is still inside. <door>_auto=0 turns a door off. The bridge never opens anything itself.
+Tests redirect: AA_DOOR_CONF AA_DB AA_DOOR_FIFO AA_DOOR_CANCEL.
+Keys are never printed or logged. Needs python3-cryptography.
+"""
+import base64, hashlib, hmac, json, math, os, socket, sqlite3, struct, sys, time
+
+CONF = os.environ.get("AA_DOOR_CONF", "/etc/aa-bridge/door.conf")
+DEADLINE_S = 10.0
+DB = os.environ.get("AA_DB", "/var/lib/aa-bridge/trips.db")
+FIFO = os.environ.get("AA_DOOR_FIFO", "/run/aa-bridge/control")
+CANCEL = os.environ.get("AA_DOOR_CANCEL", "/run/aa-bridge/door-cancel")
+
+
+def readconf(path):
+    out = {}
+    for line in open(path):
+        k, eq, v = line.strip().partition("=")
+        if eq and not k.lstrip().startswith("#"):
+            out.setdefault(k.strip(), v.strip())
+    return out
+
+
+# ---- minimal WebSocket client (RFC 6455, text frames only: all this API uses) ----
+class WS:
+    def __init__(self, host, port, deadline):
+        self.deadline = deadline
+        self.s = socket.create_connection((host, port), timeout=self._left())
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (host, port, key)).encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self._recv(1)
+        want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        if not head.startswith(b"HTTP/1.1 101") or want.lower() not in head.decode("latin1").lower():
+            raise IOError("websocket upgrade refused")
+
+    def _left(self):
+        t = self.deadline - time.monotonic()
+        if t <= 0:
+            raise TimeoutError("timed out")
+        return t
+
+    def _recv(self, n):
+        buf = b""
+        while len(buf) < n:
+            self.s.settimeout(self._left())
+            c = self.s.recv(n - len(buf))
+            if not c:
+                raise IOError("connection closed")
+            buf += c
+        return buf
+
+    def _send(self, op, payload):
+        n = len(payload)
+        hdr = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n) if n < 65536 else bytes([0x80 | 127]) + struct.pack(">Q", n))
+        mask = os.urandom(4)
+        self.s.settimeout(self._left())
+        self.s.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def send(self, text):
+        self._send(1, text.encode())
+
+    def recv(self):
+        """The next text message (control frames are answered / skipped)."""
+        msg = b""
+        while True:
+            b0, b1 = self._recv(2)
+            n = b1 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._recv(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._recv(8))[0]
+            data = self._recv(n)                     # the server never masks
+            op = b0 & 0x0F
+            if op == 9:
+                self._send(10, data)
+            elif op == 8:
+                raise IOError("closed by the device")
+            elif op in (1, 0):
+                msg += data
+                if b0 & 0x80:
+                    return msg.decode("latin1")
+
+    def close(self):
+        try:
+            self._send(8, b"")
+        except Exception:
+            pass
+        self.s.close()
+
+
+# ---- Remootio API v3 frames: AES-CBC + PKCS7, HMAC-SHA256 over the JSON of "data" ----
+def _aes(key, iv, data, encrypt):
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    c = Cipher(algorithms.AES(key), modes.CBC(iv))
+    if encrypt:
+        p = padding.PKCS7(128).padder(); e = c.encryptor()
+        return e.update(p.update(data) + p.finalize()) + e.finalize()
+    d = c.decryptor(); u = padding.PKCS7(128).unpadder()
+    return u.update(d.update(data) + d.finalize()) + u.finalize()
+
+
+def seal(obj, aes_key, mac_key):
+    iv = os.urandom(16)
+    data = json.dumps({"iv": base64.b64encode(iv).decode(), "payload": base64.b64encode(_aes(aes_key, iv, json.dumps(obj, separators=(",", ":")).encode("latin1"), True)).decode()}, separators=(",", ":"))
+    mac = base64.b64encode(hmac.new(mac_key, data.encode(), hashlib.sha256).digest()).decode()
+    return '{"type":"ENCRYPTED","data":%s,"mac":"%s"}' % (data, mac)
+
+
+def unseal(text, aes_key, mac_key):
+    f = json.loads(text)
+    if f.get("type") != "ENCRYPTED":
+        raise IOError("device said: %s" % (f.get("errorMessage") or f.get("type")))
+    data = json.dumps(f["data"], separators=(",", ":"))
+    if not hmac.compare_digest(base64.b64decode(f["mac"]), hmac.new(mac_key, data.encode(), hashlib.sha256).digest()):
+        raise IOError("bad MAC")
+    return json.loads(_aes(aes_key, base64.b64decode(f["data"]["iv"]), base64.b64decode(f["data"]["payload"]), False).decode("latin1"))
+
+
+class Session:
+    def __init__(self, host, port, aes0, mac_key, deadline):
+        self.ws = WS(host, port, deadline)
+        self.mac = mac_key
+        try:
+            self.ws.send('{"type":"AUTH"}')
+            ch = unseal(self.ws.recv(), aes0, mac_key)
+            if ch.get("type") != "CHALLENGE":
+                raise IOError("no challenge")
+            self.key = base64.b64decode(ch["challenge"]["sessionKey"])
+            self.last = int(ch["challenge"]["initialActionId"])
+        except Exception:
+            self.ws.close()                                # the device serves one connection at a time: a failed try must let go of it
+            raise
+
+    def act(self, kind):
+        self.last = (self.last + 1) % 0x7FFFFFFF           # exactly +1 per action or the device drops the session
+        self.ws.send(seal({"action": {"type": kind, "id": self.last}}, self.key, self.mac))
+        while True:                                        # events (state changes) may arrive first
+            m = unseal(self.ws.recv(), self.key, self.mac)
+            r = m.get("response")
+            if r and r.get("id") == self.last:
+                return r
+
+
+def run(conf, door, action):
+    host = conf.get(door + "_host"); sec = conf.get(door + "_api_secret_key"); auth = conf.get(door + "_api_auth_key")
+    if not (host and sec and auth):
+        raise SystemExit("door.conf: %s_host, %s_api_secret_key and %s_api_auth_key are required" % (door, door, door))
+    port = int(conf.get(door + "_port", "8080"))
+    deadline = time.monotonic() + DEADLINE_S
+    last = None
+    for name, aes0, mac in (("secret-key encrypts the challenge", sec, auth), ("auth-key encrypts the challenge", auth, sec)):   # the first is what a real Multiconnect uses (checked on the device)
+        try:
+            s = Session(host, port, bytes.fromhex(aes0), bytes.fromhex(mac), deadline)
+        except (IOError, ValueError, KeyError) as e:
+            last = e; continue                             # wrong assignment: the device answers with an ERROR or closes
+        try:
+            q = s.act("QUERY")
+            out = {"ok": bool(q.get("success")), "door": door, "action": action, "state": q.get("state"), "triggered": False, "keys": name}
+            if q.get("success") and action != "query":
+                r = s.act(action.upper())
+                out.update(ok=bool(r.get("success")), triggered=bool(r.get("relayTriggered")), error=r.get("errorCode") or None)
+            elif not q.get("success"):
+                out["error"] = q.get("errorCode") or None
+            return out
+        finally:
+            s.ws.close()
+    raise IOError("could not authenticate (%s)" % last)
+
+
+class Fence:
+    """Enter-the-circle detector on a stream of fixes. Fires only after a fix outside; done() starts the quiet time, failed attempts stay armed (retry while inside)."""
+    def __init__(self, lat, lon, radius_m, cooldown_s):
+        self.lat, self.lon, self.r, self.cool = lat, lon, radius_m, cooldown_s
+        self.prev = None; self.armed = False; self.quiet_until = 0.0
+
+    def _xy(self, lat, lon):                                # metres east / north of the door (flat earth: fine over a few hundred metres)
+        return ((lon - self.lon) * 111320.0 * math.cos(math.radians(self.lat)), (lat - self.lat) * 110574.0)
+
+    @staticmethod
+    def _seg_dist(a, b):                                    # distance from the origin to the segment a-b
+        dx, dy = b[0] - a[0], b[1] - a[1]; n = dx * dx + dy * dy
+        t = 0.0 if n == 0 else max(0.0, min(1.0, -(a[0] * dx + a[1] * dy) / n))
+        return math.hypot(a[0] + t * dx, a[1] + t * dy)
+
+    def feed(self, lat, lon, now):
+        cur = self._xy(lat, lon); d = math.hypot(*cur)
+        near = d <= self.r or (self.prev is not None and self._seg_dist(self.prev, cur) <= self.r)
+        fire = self.armed and near and now >= self.quiet_until
+        if d > self.r:
+            self.armed = True                               # seen outside: the next entry counts
+        self.prev = cur
+        return fire
+
+    def done(self, now):
+        self.armed = False; self.quiet_until = now + self.cool
+
+
+def prompt(door, delay):
+    """Show the countdown on the truck screen and wait it out; False if the driver cancelled. No bridge / no screen: nobody can cancel, so it just waits."""
+    try: os.unlink(CANCEL)
+    except OSError: pass
+    try:
+        fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
+        try: os.write(fd, ("door %s %d\n" % (door, delay)).encode())
+        finally: os.close(fd)
+    except OSError:
+        pass
+    end = time.monotonic() + delay
+    while time.monotonic() < end:
+        try:
+            if open(CANCEL).read().strip() == door: return False
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return True
+
+
+class Watcher:
+    def __init__(self, conf):
+        self.conf = conf; self.seq = None; self.doors = {}
+        for k in conf:
+            if k.endswith("_lat") and conf.get(k[:-4] + "_lon") and conf.get(k[:-4] + "_auto", "1") != "0":
+                d = k[:-4]
+                self.doors[d] = (Fence(float(conf[k]), float(conf[d + "_lon"]), float(conf.get(d + "_radius_m", "22.86")), float(conf.get(d + "_cooldown_s", "300"))), int(conf.get(d + "_delay_s", "4")))
+
+    def poll(self):
+        """Look at the fixes written since the last call. Returns after any countdown / open attempt."""
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=2)
+            try:
+                if self.seq is None: self.seq = db.execute("SELECT COALESCE(MAX(seq),0) FROM points").fetchone()[0]    # start from now: old fixes never fire
+                rows = db.execute("SELECT seq, wall_s, lat, lon FROM points WHERE seq > ? ORDER BY seq", (self.seq,)).fetchall()
+            finally: db.close()
+        except sqlite3.Error:
+            return
+        for i, (q, wall, lat, lon) in enumerate(rows):
+            self.seq = q
+            if lat is None or lon is None: continue
+            now = time.time(); last = i == len(rows) - 1
+            for d, (fence, delay) in self.doors.items():
+                fire = fence.feed(lat, lon, now)
+                if not (fire and last and (not wall or abs(now - wall) < 60)): continue     # act on the newest, fresh fix only
+                print("[Door] %s: entering the circle (fix %.6f,%.6f)" % (d, lat, lon), flush=True)
+                if not prompt(d, delay):
+                    print("[Door] %s: CANCELLED by the driver" % d, flush=True); fence.done(now); continue
+                try: out = run(self.conf, d, "open")
+                except (OSError, ValueError, KeyError, TimeoutError) as e: out = {"ok": False, "error": str(e)}
+                print("[Door] %s: open -> %s" % (d, json.dumps({k: v for k, v in out.items() if k != "keys"})), flush=True)
+                if out.get("ok"): fence.done(time.time())                                # else: stays armed, retried on the next fix while inside
+
+
+def watch(conf):
+    w = Watcher(conf)
+    print("[Door] watching: %s" % (", ".join(sorted(w.doors)) or "nothing (no door has _lat / _lon)"), flush=True)
+    while True:
+        w.poll(); time.sleep(1)
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] == "watch":
+        try: watch(readconf(CONF))
+        except KeyboardInterrupt: pass
+        return 0
+    if len(argv) != 3 or argv[2] not in ("query", "open", "close", "trigger"):
+        print(__doc__.split("\n\n")[0], file=sys.stderr); return 2
+    try:
+        out = run(readconf(CONF), argv[1], argv[2])
+    except (OSError, ValueError, KeyError, TimeoutError) as e:
+        print(json.dumps({"ok": False, "door": argv[1], "action": argv[2], "error": str(e)})); return 1
+    print(json.dumps(out)); return 0 if out["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

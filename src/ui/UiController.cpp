@@ -291,6 +291,14 @@ void UiController::pushToast(const std::string& text, int level, int icon) {
     toast_q_.push_back({text, level, icon, level >= 2 ? cfg_.toast_fault_ms : cfg_.toast_ms});
 }
 
+bool UiController::doorTickLocked(int64_t now) {
+    if (door_name_.empty()) return false;
+    if (now >= door_until_ms_) { door_name_.clear(); door_shown_s_ = -1; return true; }
+    const int s = (int)((door_until_ms_ - now + 999) / 1000);
+    if (s == door_shown_s_) return false;
+    door_shown_s_ = s; return true;                                         // the countdown changed: redraw
+}
+
 bool UiController::toastTickLocked(int64_t now) {
     bool changed = false;
     if (!toast_text_.empty() && now >= toast_until_ms_) { toast_text_.clear(); toast_end_ms_ = now; changed = true; }
@@ -520,6 +528,7 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; m.door_text = "Opening " + door_name_ + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
     m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
     m.phones_available = (bool)phone_reset_; m.phones_msg = phones_msg_;
     if (menu_.screen() == Screen::ObdPair) {
@@ -1068,6 +1077,13 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SetMode:
         if ((mode_ == Mode::Pip || mode_ == Mode::Split) && (Mode)it.i == Mode::Energy) pane_return_ = mode_;   // the Energy page's minimize button goes back here
         mode_ = prev_mode_ = allowedMode((Mode)it.i); break;
+    case Intent::DoorCancel:
+        if (!door_name_.empty()) {
+            std::ofstream(cfg_.door_cancel_path, std::ios::trunc) << door_name_ << "\n";
+            std::cout << "[Ui] door prompt: " << door_name_ << " CANCELLED by the user" << std::endl;
+            door_name_.clear(); door_shown_s_ = -1;
+        }
+        break;
     case Intent::PaneMin: {   // leave the full Energy page: back to the window / split, with the Energy panel on
         const PaneContent pc = paneContent(); const bool rd = pc == PaneContent::Radio || pc == PaneContent::Both;
         if (cfg_.obd_enable) { const int v = rd && cfg_.radio_enable ? 3 : 1; prefs_.pane_content = v; pane_pref_ = v; save = true; }
@@ -1254,7 +1270,12 @@ void UiController::command(const std::string& line) {
 void UiController::commandLocked(const std::string& line, bool& save, bool& ok) {
     std::istringstream is(line);
     std::string c, a; is >> c >> a;
-    if (c == "mode") { Mode m; if ((ok = parseMode(a, m))) { mode_ = prev_mode_ = allowedMode(m); } }
+    if (c == "door") {
+        int sec = 0; is >> sec;
+        if (a == "clear") { door_name_.clear(); door_shown_s_ = -1; }
+        else if ((ok = !a.empty() && a.size() <= 24 && sec > 0 && sec <= 60)) { door_name_ = a; door_until_ms_ = nowMs() + sec * 1000; door_shown_s_ = -1; std::cout << "[Ui] door prompt: " << a << " in " << sec << " s" << std::endl; }
+    }
+    else if (c == "mode") { Mode m; if ((ok = parseMode(a, m))) { mode_ = prev_mode_ = allowedMode(m); } }
     else if (c == "start") { if (a == "settings") { prefs_.start_settings = true; save = true; } else { Mode m; if ((ok = parseMode(a, m))) { prefs_.start_mode = m; prefs_.start_settings = false; save = true; } } }
     else if (c == "camfill") { prefs_.cam_fill = (a == "1"); save = true; }
     else if (c == "mirror") { prefs_.cam_mirror = (a == "1"); save = true; }
@@ -1349,6 +1370,7 @@ void UiController::loop() {
         if (phones_dirty_) { phones_dirty_ = false; if (menu_.screen() == Screen::Settings) changed = true; }
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
+        if (doorTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;

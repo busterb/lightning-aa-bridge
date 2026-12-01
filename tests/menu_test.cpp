@@ -357,6 +357,17 @@ int main(int argc, char** argv) {
           CHECK(mn && t0 && t3 && t3->rect.x + t3->rect.w <= mn->rect.x && mn->rect.x + mn->rect.w <= W - handleRect(W, H).w);               // the tabs do not run under it
           save("energy-page-min", ec, bg); }
     }
+    // ---- the gate countdown prompt ----
+    {
+        Model d = mk(Mode::FullAA, true, false); d.door_on = true; d.door_text = "Opening gate in 3 s";
+        Menu dm(W, H); Canvas dc(W, H); dm.render(dc, d, t);
+        const UiButton* cb = findBtn(dm, ID_DOOR_CANCEL); CHECK(cb != nullptr && dm.needsPanel(d));
+        if (cb) { const Rect free{0, 0, W - handleRect(W, H).w, H}; CHECK(cb->rect.x >= free.x && cb->rect.x + cb->rect.w <= free.w && cb->rect.y >= 0 && cb->rect.h >= 40);   // clear of the edge strip, big enough for a finger
+                  CHECK(alphaAt(dc, cb->rect.x - 6, cb->rect.y + cb->rect.h / 2) >= 200); }                                                               // the card behind it is opaque
+        CHECK(dm.activate(ID_DOOR_CANCEL, d).kind == Intent::DoorCancel);
+        save("door-prompt", dc, bg);
+        Model off = d; off.door_on = false; Menu om(W, H); Canvas oc(W, H); om.render(oc, off, t); CHECK(!findBtn(om, ID_DOOR_CANCEL));
+    }
     // ---- Radio: controls along the bottom of the pane, and the Radio page (list, paging) ----
     {
         auto radioModel = [&](Mode md, int phase) {

@@ -187,6 +187,7 @@ struct Config {
     std::string prefs_path     = "/etc/aa-bridge/prefs.conf";
     std::string control_fifo   = "/run/aa-bridge/control";
     std::string status_path    = "/run/aa-bridge/status.json";
+    std::string door_cancel_path = "/run/aa-bridge/door-cancel";   // the Cancel button of the gate / garage prompt writes the door name here (aa-bridge-door watch reads it)
 
     // Video
     int video_width            = 1280;
@@ -366,6 +367,7 @@ struct Config {
             else if (key == "camera_enable") c.camera_enable = (val == "1" || val == "true");
             else if (key == "phone_test")    c.phone_test = (val == "1" || val == "true");
             else if (key == "prefs_path")    c.prefs_path = val;
+            else if (key == "door_cancel_path") c.door_cancel_path = val;
             else if (key == "usb_two_stage") c.usb_two_stage = (val == "1" || val == "true");
             else if (key == "md_cert")      c.md_cert = val;
             else if (key == "hu_cert")      c.hu_cert = val;
