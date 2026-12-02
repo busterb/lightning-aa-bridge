@@ -1,5 +1,6 @@
 // Host test for Menu: state machine + rendering.
 // g++ -std=c++17 tests/menu_test.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp -o menu_test
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -29,6 +30,7 @@ static void save(const char* name, const Canvas& c, std::vector<uint8_t> bg) {
     std::fprintf(f, "P6\n%d %d\n255\n", W, H); std::fwrite(bg.data(), 1, bg.size(), f); std::fclose(f);
 }
 static const UiButton* findBtn(const Menu& m, int id) { for (auto& b : m.buttons()) if (b.id == id) return &b; return nullptr; }
+static int c_at(const Canvas& c, int x, int y, int k) { return c.data()[((size_t)y * c.w() + x) * 4 + k]; }
 static uint8_t alphaAt(const Canvas& c, int x, int y) { return c.data()[((size_t)y * c.w() + x) * 4 + 3]; }
 static Model mk(Mode mode, bool phone, bool cam, const Prefs& p = Prefs()) {
     Model m; m.mode = mode; m.prefs = p; m.phone = phone; m.camera = cam;
@@ -413,6 +415,22 @@ int main(int argc, char** argv) {
         { Model b = cm(false, ""); b.pane_radio = false; Prefs one; one.split_panels = 1; b.prefs = one; b.layout = compute(Mode::Split, one, W, H, 640, 360, true, false, true, true);
           Rect r = b.layout.camera.rect; r.h = std::max(r.h, 130); b.layout.camera.rect = r;                                      // room for two rows
           Menu em(W, H); Canvas ec(W, H); em.render(ec, b, t); save("energy-bar-2rows", ec, bg); }
+    }
+    // ---- the Trips list: a row's touch area is exactly where the row is drawn (it was 42 px low once, after the tiles were made shorter) ----
+    {
+        Model tm = mk(Mode::Energy, true, false); tm.energy_shown = true; tm.energy_tabs = {"Energy", "Charging", "Trips", "Settings"}; tm.energy_tab = 2;
+        for (int k = 0; k < 4; ++k) { Model::TripRow r; r.title = "Trip  Dec 1  06:4" + std::to_string(k); r.summary = "12.0 mi   3.1 mi/kWh"; r.kind = 0; tm.trip_rows.push_back(r); }
+        Menu tmenu(W, H); Canvas tc(W, H); tmenu.noteActivity(t); tmenu.render(tc, tm, t);
+        const int mg = (int)std::lround(28.0 * H / 720);
+        for (int i = 0; i < 4; ++i) {
+            const UiButton* rb = findBtn(tmenu, ID_TRIP_ROW0 + i); CHECK(rb != nullptr);
+            if (!rb) continue;
+            const int top = rb->rect.y + (int)std::lround(10.0 * H / 720);                         // each row draws a small coloured bar at its left, 10 px below its top
+            auto px = [&](int x, int y, int k) { return c_at(tc, x, y, k); };
+            const bool barHere = std::abs(px(mg + 3, top + 4, 0) - px(mg - 8, top + 4, 0)) + std::abs(px(mg + 3, top + 4, 1) - px(mg - 8, top + 4, 1)) + std::abs(px(mg + 3, top + 4, 2) - px(mg - 8, top + 4, 2)) > 30;
+            const bool barNotAbove = std::abs(px(mg + 3, top - 8, 0) - px(mg - 8, top - 8, 0)) + std::abs(px(mg + 3, top - 8, 1) - px(mg - 8, top - 8, 1)) + std::abs(px(mg + 3, top - 8, 2) - px(mg - 8, top - 8, 2)) < 12;
+            CHECK(barHere && barNotAbove);
+        }
     }
     // ---- the window with Energy + Radio and the door strip; the Energy-only window with the slim bar's order ----
     {

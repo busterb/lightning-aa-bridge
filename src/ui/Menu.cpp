@@ -42,6 +42,8 @@ enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // `s` cut at a character boundary and ended with "..." so that it is at most maxw pixels wide at px (a long station name must never run into the buttons beside it).
 static void fillPaneBg(Canvas& c, const Rect& r, int radius, int flat, Color bg);   // (defined with the panes below)
+// The Energy page's Trips tab: its two tiles are this tall and this far above what follows. The rows are DRAWN from these and their touch areas are BUILT from them: one place, so they cannot drift apart.
+constexpr int kTripTileH = 112, kTripTileGap = 14;
 static std::string clipText(Canvas& c, std::string s, int px, int maxw) {
     if (c.textWidth(s, px) <= maxw) return s;
     while (!s.empty() && c.textWidth(s + "...", px) > maxw) { while (!s.empty()) { const unsigned char b = (unsigned char)s.back(); s.pop_back(); if ((b & 0xC0) != 0x80) break; } }   // drops one whole UTF-8 character
@@ -175,7 +177,7 @@ void Menu::build(const Model& m, int64_t now) {
         // ---- Trips tab: list rows (invisible hit areas over the drawn rows), paging, back ----
         if (m.mode == Mode::Energy && m.energy_shown && m.energy_tab == 2) {
             const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg;
-            const int ry0 = S(24) + S(56) + S(18) + S(150) + S(18), rh = S(56), by = H_ - S(120);
+            const int ry0 = S(24) + S(56) + S(18) + S(kTripTileH) + S(kTripTileGap), rh = S(56), by = H_ - S(120);
             if (!m.trip_detail) {
                 for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) add(ID_TRIP_ROW0 + (int)i, {mg, ry0 + (int)i * rh, cw, rh - S(4)}, "", 0, false, true, ICON_NONE, ST_BUTTON);
                 if (m.trip_pages > 1) {
@@ -592,7 +594,7 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
     // two big tiles (a Trips detail uses shorter ones: its statistics need the room)
     const bool det = m.trip_detail, compact = det || m.energy_tab == 2;       // the Trips tab (list and detail alike) has the same shorter tiles: the same numbers look the same in both
-    const int th = compact ? S(112) : S(150), tw = (cw - S(16)) / 2;
+    const int th = compact ? S(kTripTileH) : S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
         c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
@@ -602,7 +604,7 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
     tile(mg + tw + S(16), m.energy_big_b, m.energy_big_b_label, m.energy_big_b == "regen");
-    y += th + (compact ? S(14) : S(18));
+    y += th + (compact ? S(kTripTileGap) : S(18));
     if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
         const int trh = S(56);
         bool twoLine = false;                                                                      // one layout for the whole list: two lines for every row if any row will not fit on one
@@ -717,8 +719,8 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         if (m.truck_brake == 1) c.textCentered({box.x, box.y + S(6), box.w, S(36)}, "PARKING BRAKE", S(22), kWarm);
     }
     // rows: label left, value+unit right, in two columns when the width allows
-    const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
-    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);
+    const int rh = det ? S(34) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
+    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(3) : S(6);
     int col = 0, rowy = y;
     for (const auto& r : m.energy_rows) {
         if (rowy + rh > H_ - (m.trip_detail ? S(130) : S(56))) break;    // what does not fit is simply not shown (a detail keeps room for its Back button)

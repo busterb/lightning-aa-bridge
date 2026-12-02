@@ -394,7 +394,9 @@ void UiController::fillTripsLocked(Model& m) const {
         if (sel) {
             const trip::Record& r = *sel; m.trip_detail = true;
             const bool live = r.end_reason == "in progress";
-            m.energy_big_a_label = r.kind == trip::Record::TRIP ? "Distance  (" + tripWhen(r) + ")" : "Charge  " + tripWhen(r);
+            m.energy_big_a_label = r.kind == trip::Record::TRIP ? "Distance" : "Energy added";      // the date is a row below, not squeezed into the tile
+            row("Started", tripWhen(r));
+            { const std::string f = flagsText(r.flags); if (!f.empty()) row("Notes", f, "", 2); }      // right under the date: the last rows are the ones that go when the screen is short
             if (r.kind == trip::Record::TRIP) {
                 m.energy_big_a = fmtd("%.1f", r.dist_km * 0.621371) + " mi"; m.energy_big_b_label = "Efficiency"; m.energy_big_b = r.mi_per_kwh() > 0 ? fmtd("%.1f", r.mi_per_kwh()) + " mi/kWh" : std::string(dash);
                 row("Driving time", durText(r.duration_s()));                               // the sum of the drives: a merged trip does not count the time parked in between
@@ -415,7 +417,6 @@ void UiController::fillTripsLocked(Model& m) const {
                 if (r.precond_s > 30) row("Preconditioning", durText(r.precond_s));
             }
             row("Ended", (live ? std::string("in progress") : r.end_reason.empty() ? std::string(dash) : r.end_reason) + "  \xc2\xb7  data " + fmtd("%.0f", r.coverage * 100) + "%", "", r.coverage < 0.5 ? 2 : 0);
-            { const std::string f = flagsText(r.flags); if (!f.empty()) row("Notes", f, "", 2); }
             if (r.kind == trip::Record::TRIP) {
                 std::vector<trip::Point> pts; if (track_lookup_ && track_lookup_(r.id, pts) && pts.size() >= 2) {
                     const size_t step = std::max<size_t>(1, (pts.size() + 299) / 300);          // at most ~300 points for the mini-map

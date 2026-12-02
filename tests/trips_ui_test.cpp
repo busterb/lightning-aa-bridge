@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
         if (shots) for (int light = 0; light < 2; ++light) { Model sm = m; sm.light = light; sm.build = "aa-bridge test"; Menu mn(1920, 1080); Canvas c(1920, 1080); mn.render(c, sm, 5000); dump(std::string(shots) + "/charge-detail-1920" + (light ? "-light" : "-dark") + ".ppm", c); }
         tap(*ui, ID_TRIP_BACK);
         tap(*ui, ID_TRIP_ROW0); m = ui->modelSnapshot();                                                    // the live trip
-        CHECK(m.trip_detail && m.energy_big_a_label == "Distance  (Now)" && row(m, "Ended")->value.find("in progress") == 0);
+        CHECK(m.trip_detail && m.energy_big_a_label == "Distance" && row(m, "Started")->value == "Now" && row(m, "Ended")->value.find("in progress") == 0);
         CHECK(m.trip_track.empty() && m.trip_map_note == "Map appears when the trip ends");                         // the map's place is kept, and it says why it is empty
         tap(*ui, ID_TRIP_BACK);
         tap(*ui, ID_TRIP_ROW0 + 3); m = ui->modelSnapshot();                                                    // an older trip that has no track
