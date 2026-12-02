@@ -89,6 +89,7 @@ struct Model {
     std::vector<TripRow> trip_rows;
     int trip_page = 0, trip_pages = 1;
     bool trip_detail = false;
+    std::string trip_map_note;            // a trip's detail has no map: why ("No GPS track for this trip", "Map appears when the trip ends"); the map's place is kept so the layout never jumps
     std::vector<std::pair<double, double>> trip_track;
     bool door_on = false; std::string door_text;   // the gate / garage countdown prompt ("Opening gate in 4 s") with its Cancel button: drawn in every layout
     bool door_strip = false;              // the Energy + Radio window has the door strip along its bottom (config door_widget)

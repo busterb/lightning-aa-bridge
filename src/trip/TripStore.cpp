@@ -22,7 +22,7 @@ const DCol DCOLS[] = {
     {"t_pack_start_c", &Record::t_pack_start_c, -900}, {"t_pack_end_c", &Record::t_pack_end_c, -900},
 };
 constexpr int MAX_LIVE_POINTS = 100000;                        // ~6 days at one point per 5 s; the oldest are dropped past this
-constexpr int MAX_TRACK_POINTS = 500000;                       // ~25 MB of queued GPS points; past this the oldest tracks are dropped
+constexpr int MAX_TRACK_POINTS = 500000;                       // ~25 MB of stored GPS points (the trips' maps); past this the oldest tracks are dropped
 
 const std::string& fixedCols() { static const std::string s = "id,kind,boot_id,start_mono_ms,end_mono_ms,wall_start,wall_end,wall_est,flags,end_reason,track_points"; return s; }
 std::string dcolList() { std::string s; for (const DCol& c : DCOLS) s += std::string(",") + c.name; return s; }
@@ -128,7 +128,7 @@ bool TripStore::append(Record r) {
         }
     }
     const TelemetryFlags f = readTelemetryFlags(conf_);
-    const bool queue = f.enabled && !f.paused, with_track = queue && f.include_track && r.kind == Record::TRIP && !r.track.empty();
+    const bool queue = f.enabled && !f.paused, with_track = f.include_track && r.kind == Record::TRIP && !r.track.empty();   // the track is kept for the trip's map whether or not it is uploaded (include_track=0 turns location off altogether)
     bool ok = false;
     if (db_ && exec("BEGIN IMMEDIATE")) {
         if (merged_seq) { exec(("DELETE FROM track WHERE seq = " + std::to_string(merged_seq)).c_str()); exec(("DELETE FROM records WHERE seq = " + std::to_string(merged_seq)).c_str()); }
@@ -162,7 +162,7 @@ bool TripStore::append(Record r) {
         ok = ok && exec("COMMIT");
         if (!ok) exec("ROLLBACK");
     }
-    if (ok) {                                                  // keep the queued GPS points bounded: the oldest track goes first
+    if (ok) {                                                  // keep the stored GPS points bounded: the oldest track goes first
         for (;;) {
             Stmt c(db_, "SELECT count(*) FROM track");
             if (!c || sqlite3_step(c) != SQLITE_ROW || sqlite3_column_int(c, 0) <= MAX_TRACK_POINTS) break;

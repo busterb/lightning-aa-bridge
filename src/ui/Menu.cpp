@@ -589,18 +589,18 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     const int mg = S(28), cw = W_ - stripw - 2 * mg;
     int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
     // two big tiles (a Trips detail uses shorter ones: its statistics need the room)
-    const bool det = m.trip_detail;
-    const int th = det ? S(112) : S(150), tw = (cw - S(16)) / 2;
+    const bool det = m.trip_detail, compact = det || m.energy_tab == 2;       // the Trips tab (list and detail alike) has the same shorter tiles: the same numbers look the same in both
+    const int th = compact ? S(112) : S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
         c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
         c.text(x + S(20), y + S(26), label, S(22), kDim);
-        int px = det ? S(60) : S(84); while (px > S(18) && c.textWidth(big, px) > tw - S(40)) px -= S(2);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
-        c.text(x + S(20), y + th - (det ? S(40) : S(58)), big, px, accent ? kAccent : kText);
+        int px = compact ? S(60) : S(84); while (px > S(18) && c.textWidth(big, px) > tw - S(40)) px -= S(2);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
+        c.text(x + S(20), y + th - (compact ? S(40) : S(58)), big, px, accent ? kAccent : kText);
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
     tile(mg + tw + S(16), m.energy_big_b, m.energy_big_b_label, m.energy_big_b == "regen");
-    y += th + (det ? S(14) : S(18));
+    y += th + (compact ? S(14) : S(18));
     if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
         const int trh = S(56);
         bool twoLine = false;                                                                      // one layout for the whole list: two lines for every row if any row will not fit on one
@@ -631,10 +631,14 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     }
     // GPS track mini-map (trip detail): the polyline fitted into a box on the right, start and end marked
     int rows_cw = cw;
-    if (m.trip_detail && m.trip_track.size() >= 2) {
+    if (m.trip_detail && (m.trip_track.size() >= 2 || !m.trip_map_note.empty())) {      // a trip's detail always has the map's place (a note says why when there is none)
         rows_cw = cw * 55 / 100;
         const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
         c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        if (m.trip_track.size() < 2) c.textCentered(box, m.trip_map_note, S(22), kDim);
+    }
+    if (m.trip_detail && m.trip_track.size() >= 2) {
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
         double la0 = 1e9, la1 = -1e9, lo0 = 1e9, lo1 = -1e9;
         for (const auto& p : m.trip_track) { la0 = std::min(la0, p.first); la1 = std::max(la1, p.first); lo0 = std::min(lo0, p.second); lo1 = std::max(lo1, p.second); }
         const double kx = std::cos((la0 + la1) / 2.0 * 3.14159265358979 / 180.0);            // a degree of longitude is shorter away from the equator

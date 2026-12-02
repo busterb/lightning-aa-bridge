@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
         CHECK(m.trip_rows[1].level == 1 && m.trip_rows[1].title == "Charge  Now" && m.trip_rows[1].kind == 1 && m.trip_rows[1].summary.find("+31.2 kWh") == 0);
         CHECK(m.trip_rows[2].title.rfind("Trip  ", 0) == 0 && m.trip_rows[2].title.find("Now") == std::string::npos && m.trip_rows[2].summary.find("mi") != std::string::npos);
         CHECK(m.trip_rows[2].summary.find("mi/kWh") != std::string::npos && m.trip_rows[2].summary.find("\xe2\x86\x92") != std::string::npos);        // distance, efficiency, battery change
-        CHECK(m.energy_big_a_label == "This trip" && m.energy_big_a == "2.0 mi" && m.energy_big_b_label == "mi/kWh");
+        CHECK(m.energy_big_a_label == "Distance  (this trip)" && m.energy_big_a == "2.0 mi" && m.energy_big_b_label == "Efficiency" && m.energy_big_b.find(" mi/kWh") != std::string::npos);
         CHECK(m.energy_link == "14 records");
         CHECK(ui->buttonRect(ID_TRIP_ROW0).w > 0 && ui->buttonRect(ID_TRIP_ROW5).w > 0 && ui->buttonRect(ID_TRIP_NEXT).w > 0 && ui->buttonRect(ID_TRIP_PREV).w > 0);
         const Rect r0 = ui->buttonRect(ID_TRIP_ROW0), r1 = ui->buttonRect(ID_TRIP_ROW0 + 1), nx = ui->buttonRect(ID_TRIP_NEXT); const int strip = handleRect(1280, 720).w;
@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
         tap(*ui, ID_TRIP_PREV); CHECK(ui->modelSnapshot().trip_page == 0);
         tap(*ui, ID_TRIP_ROW0 + 2);                                                                         // recent[0] = trip 12 (it has the track)
         m = ui->modelSnapshot(); CHECK(m.trip_detail && m.energy_big_b_label == "Efficiency" && m.energy_big_a == "14.9 mi");
-        CHECK(row(m, "Duration") && row(m, "Duration")->value == "26 min");
+        CHECK(row(m, "Driving time") && row(m, "Driving time")->value == "26 min");
         CHECK(row(m, "Used / regen") && row(m, "Used / regen")->value == "5.80 / 0.90" && row(m, "Avg / top speed") && row(m, "Avg / top speed")->value == "34 / 65");
         CHECK(row(m, "Battery") && row(m, "Battery")->value == "68 \xe2\x86\x92 62" && row(m, "Remaining") && row(m, "Pack max"));
         CHECK(row(m, "Outside") && row(m, "Outside")->value == "41 \xe2\x86\x92 46" && row(m, "Ended") && row(m, "Ended")->value == "parked  \xc2\xb7  data 97%" && row(m, "Notes") == nullptr);
@@ -117,7 +117,11 @@ int main(int argc, char** argv) {
         if (shots) for (int light = 0; light < 2; ++light) { Model sm = m; sm.light = light; sm.build = "aa-bridge test"; Menu mn(1920, 1080); Canvas c(1920, 1080); mn.render(c, sm, 5000); dump(std::string(shots) + "/charge-detail-1920" + (light ? "-light" : "-dark") + ".ppm", c); }
         tap(*ui, ID_TRIP_BACK);
         tap(*ui, ID_TRIP_ROW0); m = ui->modelSnapshot();                                                    // the live trip
-        CHECK(m.trip_detail && m.energy_big_a_label == "Trip  Now" && row(m, "Ended")->value.find("in progress") == 0);
+        CHECK(m.trip_detail && m.energy_big_a_label == "Distance  (Now)" && row(m, "Ended")->value.find("in progress") == 0);
+        CHECK(m.trip_track.empty() && m.trip_map_note == "Map appears when the trip ends");                         // the map's place is kept, and it says why it is empty
+        tap(*ui, ID_TRIP_BACK);
+        tap(*ui, ID_TRIP_ROW0 + 3); m = ui->modelSnapshot();                                                    // an older trip that has no track
+        CHECK(m.trip_detail && m.trip_track.empty() && m.trip_map_note == "No GPS track for this trip");
         tap(*ui, ID_TRIP_BACK);
     }
     {   // the selection survives the 1 Hz refresh, and goes away when the user leaves the tab
@@ -127,7 +131,7 @@ int main(int argc, char** argv) {
         tap(*ui, ID_ETAB0); tap(*ui, ID_ETAB0 + 2); Model m = ui->modelSnapshot(); CHECK(!m.trip_detail && m.trip_page == 0 && m.trip_rows.size() == 6);
         // the live trip ends: its record moves into the finished list and the live rows disappear
         trip::TripView done = tv; done.trip_open = done.charge_open = false; trip::Record fin = tv.cur_trip; fin.end_reason = "parked"; fin.seq = 13; done.recent.insert(done.recent.begin(), fin);
-        ui->setTripView(done); wait(1100); m = ui->modelSnapshot(); CHECK(m.trip_rows.size() == 6 && m.trip_rows[0].level == 0 && m.energy_big_a_label == "Last trip" && m.energy_link == "13 records");
+        ui->setTripView(done); wait(1100); m = ui->modelSnapshot(); CHECK(m.trip_rows.size() == 6 && m.trip_rows[0].level == 0 && m.energy_big_a_label == "Distance  (last trip)" && m.energy_link == "13 records");
         if (shots) for (int W : {1920, 1280}) for (int light = 0; light < 2; ++light) { ui->setTripView(tv); wait(1100); Model sm = ui->modelSnapshot(); sm.light = light; sm.build = "aa-bridge test"; const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-list-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c); }
     }
     ui->stop();

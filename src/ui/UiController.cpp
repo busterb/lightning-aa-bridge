@@ -374,8 +374,9 @@ void UiController::fillTripsLocked(Model& m) const {
     const char* dash = "\xe2\x80\x94";
     // tiles: the live (or latest) trip's distance and efficiency
     const trip::Record* t = nullptr; for (const auto& r : items) if (r.kind == trip::Record::TRIP) { t = &r; break; }
-    m.energy_big_a_label = t ? (t->end_reason == "in progress" ? "This trip" : "Last trip") : "Trips"; m.energy_big_a = t ? fmtd("%.1f", t->dist_km * 0.621371) + " mi" : dash;
-    m.energy_big_b_label = "mi/kWh"; m.energy_big_b = (t && t->mi_per_kwh() > 0) ? fmtd("%.1f", t->mi_per_kwh()) : dash;
+    // the two tiles say the same in the list and in a trip's detail: Distance (mi) and Efficiency (mi/kWh); only what trip they are about differs
+    m.energy_big_a_label = std::string("Distance") + (t ? (t->end_reason == "in progress" ? "  (this trip)" : "  (last trip)") : ""); m.energy_big_a = t ? fmtd("%.1f", t->dist_km * 0.621371) + " mi" : dash;
+    m.energy_big_b_label = "Efficiency"; m.energy_big_b = (t && t->mi_per_kwh() > 0) ? fmtd("%.1f", t->mi_per_kwh()) + " mi/kWh" : std::string(dash);
     m.energy_link = !trip_view_.have ? "Trip log: starting" : std::to_string(items.size()) + " records";
     auto row = [&](const char* label, const std::string& val, const char* unit = "", int level = 0) {
         Model::EnergyRow r; r.label = label; r.unit = unit; r.value = val; r.level = level; m.energy_rows.push_back(r); };
@@ -384,10 +385,10 @@ void UiController::fillTripsLocked(Model& m) const {
         if (sel) {
             const trip::Record& r = *sel; m.trip_detail = true;
             const bool live = r.end_reason == "in progress";
-            m.energy_big_a_label = (r.kind == trip::Record::TRIP ? "Trip  " : "Charge  ") + tripWhen(r);
+            m.energy_big_a_label = r.kind == trip::Record::TRIP ? "Distance  (" + tripWhen(r) + ")" : "Charge  " + tripWhen(r);
             if (r.kind == trip::Record::TRIP) {
                 m.energy_big_a = fmtd("%.1f", r.dist_km * 0.621371) + " mi"; m.energy_big_b_label = "Efficiency"; m.energy_big_b = r.mi_per_kwh() > 0 ? fmtd("%.1f", r.mi_per_kwh()) + " mi/kWh" : std::string(dash);
-                row("Duration", durText(r.duration_s()));
+                row("Driving time", durText(r.duration_s()));                               // the sum of the drives: a merged trip does not count the time parked in between
                 row("Avg / top speed", (r.duration_s() > 0 ? fmtd("%.0f", r.dist_km * 0.621371 / (r.duration_s() / 3600.0)) : std::string("-")) + " / " + fmtd("%.0f", r.max_kph * 0.621371), "mph");
                 row("Used / regen", fmtd("%.2f", r.kwh_out) + " / " + fmtd("%.2f", r.kwh_regen), "kWh");
                 row("Battery", fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end), "%");
@@ -412,6 +413,7 @@ void UiController::fillTripsLocked(Model& m) const {
                     for (size_t i = 0; i < pts.size(); i += step) m.trip_track.push_back({pts[i].lat, pts[i].lon});
                     if ((pts.size() - 1) % step) m.trip_track.push_back({pts.back().lat, pts.back().lon});
                 }
+                if (m.trip_track.empty()) m.trip_map_note = live ? "Map appears when the trip ends" : "No GPS track for this trip";   // the map's place stays: the layout does not depend on it
             }
             return;
         }
