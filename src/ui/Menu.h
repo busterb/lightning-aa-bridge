@@ -94,6 +94,7 @@ struct Model {
     bool door_on = false; std::string door_text;   // the gate / garage countdown prompt ("Opening gate in 4 s") with its Cancel button: drawn in every layout
     bool door_strip = false;              // the Energy + Radio window has the door strip along its bottom (config door_widget)
     std::string door_auto;                // what the automatic part will do for the nearest door: "open" / "close" (pending), "skipped" (cancelled in advance), "armed" (re-enabled), or empty (nothing / not automatic)
+    bool in_park = true;                  // the truck is in Park (gear 101; before the truck reports a gear: not moving): only then can the door widget open / close by hand
     bool door_have = false; std::string door_name, door_label, door_state; int door_ft = 0;   // the nearest gate / garage opener as aa-bridge-door reports it (state: open / closed / opening / closing / working / unknown); none without the watcher
     bool toast_on = false;                // an event toast is showing (charging started, battery hot ...): drawn in every layout, never opens the pill
     std::string toast_text; int toast_level = 0;   // level: 0 info, 1 warning, 2 fault

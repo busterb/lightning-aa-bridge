@@ -1,5 +1,6 @@
 // The Radio pane and page through UiController with a fake radio: what the pane shows, Play/Stop, Next/Prev (wrapping), the page's station buttons and paging,
 // Nearby, that the last station is saved, and that nothing radio appears without a radio. Built by CMake as radio-ui-test.
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -173,17 +174,29 @@ int main(int argc, char** argv) {
         CHECK(u4->modelSnapshot().door_state == "working");                                         // until the watcher reports the new state
         status("open", "24.0"); wait(1800);
         { Model m = u4->modelSnapshot(); CHECK(m.door_state == "open"); }
-        u4->command("moving 1"); status("closed", "30.0", "open"); wait(1800);                      // driving, an automatic open pending: Skip takes the button                                                // an automatic open is pending: the Skip button
+        u4->command("truck 3 100"); status("closed", "30.0", "open"); wait(1800);                      // in Drive, an automatic open pending: Skip takes the button                                                // an automatic open is pending: the Skip button
         CHECK(u4->modelSnapshot().door_auto == "open" && u4->buttonRect(ID_DOOR_SKIP).w > 0 && u4->buttonRect(ID_DOOR_TOGGLE).w == 0);
         std::remove(rq.c_str()); tap(*u4, ID_DOOR_SKIP); CHECK(slurp(rq) == "home_garage skip\n" && u4->modelSnapshot().door_auto == "skipped");   // at once, before the watcher has answered
         wait(1500); CHECK(u4->modelSnapshot().door_auto == "skipped");                                // (the old status file does not undo it within a moment)
         status("closed", "28.0", "skipped"); wait(3500); CHECK(u4->modelSnapshot().door_auto == "skipped");
         std::remove(rq.c_str()); tap(*u4, ID_DOOR_SKIP); CHECK(slurp(rq) == "home_garage unskip\n");                                          // tap again: re-enabled
-        status("open", "24.0"); wait(3500); CHECK(u4->modelSnapshot().door_auto.empty() && u4->buttonRect(ID_DOOR_SKIP).w == 0 && u4->buttonRect(ID_DOOR_TOGGLE).w > 0);   // nothing pending: Open / Close again
+        status("open", "24.0"); wait(3500); CHECK(u4->modelSnapshot().door_auto.empty() && u4->buttonRect(ID_DOOR_SKIP).w == 0 && u4->buttonRect(ID_DOOR_TOGGLE).w == 0);   // in Drive, nothing pending: no button
+        u4->command("truck 3 101"); wait(300); CHECK(u4->modelSnapshot().in_park && u4->buttonRect(ID_DOOR_TOGGLE).w > 0);                    // in Park: Open / Close
         std::remove(rq.c_str()); tap(*u4, ID_DOOR_TOGGLE); CHECK(slurp(rq) == "home_garage close\n");
         struct utimbuf old = {1000000, 1000000}; utime(st.c_str(), &old); wait(1800);              // a status file the watcher stopped refreshing
         CHECK(!u4->modelSnapshot().door_have && u4->buttonRect(ID_DOOR_TOGGLE).w == 0);
         u4->stop();
+    }
+
+    {   // in Park the filesystem is synced at once (then every 30 s); never for an unknown gear, and again after the truck has been driven
+        std::atomic<int> syncs{0};
+        auto us = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); us->setSyncFn([&] { ++syncs; }); us->start(); wait(300);
+        CHECK(syncs == 0 && us->modelSnapshot().in_park);                                          // no gear reported yet: parked if not moving, but nothing is synced
+        us->command("truck 3 101"); wait(1200); CHECK(syncs == 1);                                 // Park: at once
+        wait(1500); CHECK(syncs == 1);                                                             // not again before 30 s
+        us->command("truck 3 100"); wait(300); CHECK(!us->modelSnapshot().in_park);                // Drive: nothing, and the timer resets
+        us->command("truck 3 101"); wait(1200); CHECK(syncs == 2);                                 // Park again: at once again
+        us->stop();
     }
 
     {   // the Energy + Radio window with the door strip (config door_widget): the same status file and button; without the setting no strip and no button

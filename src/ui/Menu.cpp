@@ -105,11 +105,13 @@ void Menu::build(const Model& m, int64_t now) {
             const int pad = std::max(S(6), d.h / 16), bh = strip ? d.h - 2 * pad : std::clamp(d.h * 36 / 100, S(40), S(64));
             const bool open = m.door_state == "open", can = open || m.door_state == "closed";
             const Rect br = strip ? Rect{d.x + d.w - pad - std::min(d.w * 40 / 100, S(150)), d.y + pad, std::min(d.w * 40 / 100, S(150)), bh} : Rect{d.x + pad, d.y + d.h - pad - bh, d.w - 2 * pad, bh};
-            // One button, one place. Driving (and an automatic action pending): Skip - cancel the next automatic open / close of this door in advance, tap again to undo.
-            // Stopped (or nothing automatic pending): Open / Close the door by hand.
-            if (m.moving && !m.door_auto.empty()) {
-                const bool skipped = m.door_auto == "skipped";
-                add(ID_DOOR_SKIP, br, skipped ? "Skipped" : m.door_auto == "open" ? "Skip open" : m.door_auto == "close" ? "Skip close" : "Skip", S(24), skipped, true, ICON_NONE, ST_BUTTON);
+            // One button, one place. In Park: Open / Close the door by hand. In any other gear: Skip - cancel the next automatic open / close of this door in advance (tap again to undo),
+            // and nothing at all when no automatic action is pending (no opening a door by hand while driving).
+            if (!m.in_park) {
+                if (!m.door_auto.empty()) {
+                    const bool skipped = m.door_auto == "skipped";
+                    add(ID_DOOR_SKIP, br, skipped ? "Skipped" : m.door_auto == "open" ? "Skip open" : m.door_auto == "close" ? "Skip close" : "Skip", S(24), skipped, true, ICON_NONE, ST_BUTTON);
+                }
             } else
                 add(ID_DOOR_TOGGLE, br, m.door_state == "working" ? "..." : open ? "Close" : m.door_state == "closed" ? "Open" : "...", S(24), false, can, ICON_NONE, ST_BUTTON);
         }

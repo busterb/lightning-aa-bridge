@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <algorithm>
 #include <cmath>
@@ -291,6 +292,14 @@ void UiController::pushToast(const std::string& text, int level, int icon) {
     toast_q_.push_back({text, level, icon, level >= 2 ? cfg_.toast_fault_ms : cfg_.toast_ms});
 }
 
+void UiController::parkSyncTickLocked(int64_t now) {
+    if (truck_gear_ != 101) { park_sync_ms_ = 0; return; }                       // only a reported Park counts (an unknown gear does not)
+    if (park_sync_ms_ && now - park_sync_ms_ < 30000) return;
+    park_sync_ms_ = now;
+    std::cout << "[Ui] in Park: syncing the filesystem" << std::endl;
+    std::thread(sync_fn_ ? sync_fn_ : std::function<void()>([] { ::sync(); })).detach();        // sync() can take a while: never on the UI loop
+}
+
 bool UiController::doorNearTickLocked(int64_t now) {
     if (!doorWidgetShown()) { door_near_read_ms_ = 0; return false; }
     if (now - door_near_read_ms_ < 1000) return false;
@@ -563,6 +572,7 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    m.in_park = inParkLocked();
     m.door_strip = stripShown();
     if (doorWidgetShown() && door_have_) { m.door_have = true; m.door_name = door_near_name_; m.door_label = door_near_label_; m.door_ft = door_near_ft_; m.door_state = nowMs() < door_busy_until_ms_ ? "working" : door_near_state_; m.door_auto = door_near_auto_; }
     if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; std::string nm = door_label_; if (nm.empty()) { nm = door_name_; std::replace(nm.begin(), nm.end(), '_', ' '); } m.door_text = door_verb_ + " " + nm + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
@@ -1430,6 +1440,7 @@ void UiController::loop() {
         if (toastTickLocked(now)) changed = true;
         if (doorTickLocked(now)) changed = true;
         if (doorNearTickLocked(now)) changed = true;
+        parkSyncTickLocked(now);
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;

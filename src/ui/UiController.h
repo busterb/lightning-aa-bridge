@@ -57,6 +57,7 @@ public:
 
     // state inputs
     void setPhonePresent(bool v);
+    void setSyncFn(std::function<void()> f) { std::lock_guard<std::mutex> l(m_); sync_fn_ = std::move(f); }
     void setDoorSound(std::function<void(bool opening)> f) { std::lock_guard<std::mutex> l(m_); door_sound_ = std::move(f); }   // the door prompt appeared: play the chime (must not block: it runs under the UI lock)
     void setUiConfigSender(std::function<void(int l, int r, int t, int b)> f) { std::lock_guard<std::mutex> l(m_); ui_config_cb_ = std::move(f); }   // asks the phone for a new UI region
     void reshapeReply();                                                                                                                      // the phone answered UpdateUiConfig
@@ -243,6 +244,10 @@ private:
     bool stripWanted() const { return cfg_.door_widget && mode_ == Mode::Pip && paneEnergy() && paneRadio(); }      // the Energy + Radio window could show the door strip
     bool stripShown() const { return stripWanted() && door_have_; }                                              // ... and does: a door is near (the window is taller by the strip then)
     bool doorWidgetShown() const { return comboShown() || stripWanted(); }                                       // the status file is read for either
+    // In Park (gear 101) the filesystem is synced at once and every 30 s: the truck cuts the Pi's power some time after the ignition goes off. sync_fn_ is ::sync (tests replace it).
+    std::function<void()> sync_fn_; int64_t park_sync_ms_ = 0;
+    bool inParkLocked() const { return truck_gear_ == 101 || (truck_gear_ < 0 && !moving_); }   // before the truck has reported a gear: parked if it is not moving
+    void parkSyncTickLocked(int64_t now);
     bool door_have_ = false; std::string door_near_name_, door_near_state_; int door_near_ft_ = 0; std::string door_near_auto_, door_near_label_; int64_t door_auto_hold_until_ms_ = 0; int64_t door_near_read_ms_ = 0, door_busy_until_ms_ = 0; bool door_busy_shown_ = false;
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };

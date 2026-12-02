@@ -392,14 +392,15 @@ int main(int argc, char** argv) {
           }
           Intent q = bm.activate(ID_DOOR_TOGGLE, b); CHECK(q.kind == Intent::DoorToggle);                                       // closed: the button opens it
           save("combo-split", bc, bg); }
-        { Model b = cm(true, "closed"); b.door_auto = "open"; b.moving = true; Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);   // driving, an automatic open pending: Skip - and only Skip
+        { Model b = cm(true, "closed"); b.door_auto = "open"; b.in_park = false; Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);   // driving, an automatic open pending: Skip - and only Skip
           const ComboRects cb = comboRects(b.layout.camera.rect); const UiButton *sk = findBtn(bm, ID_DOOR_SKIP);
           CHECK(sk && !findBtn(bm, ID_DOOR_TOGGLE) && cb.door.contains(sk->rect.x, sk->rect.y) && cb.door.contains(sk->rect.x + sk->rect.w - 1, sk->rect.y + sk->rect.h - 1) && sk->rect.h >= 40);
           CHECK(bm.activate(ID_DOOR_SKIP, b).kind == Intent::DoorSkip); save("combo-split-skip", bc, bg);
-          Model st2 = b; st2.moving = false; Menu bs(W, H); Canvas cs2(W, H); bs.noteActivity(t); bs.render(cs2, st2, t);                                   // stopped: Open / Close in the very same place
+          Model st2 = b; st2.in_park = true; Menu bs(W, H); Canvas cs2(W, H); bs.noteActivity(t); bs.render(cs2, st2, t);                                   // stopped: Open / Close in the very same place
           const UiButton* tg = findBtn(bs, ID_DOOR_TOGGLE); CHECK(tg && !findBtn(bs, ID_DOOR_SKIP) && sk && tg->rect.x == sk->rect.x && tg->rect.y == sk->rect.y && tg->rect.w == sk->rect.w && tg->rect.h == sk->rect.h);
           b.door_auto = "skipped"; Menu bm2(W, H); Canvas bc2(W, H); bm2.noteActivity(t); bm2.render(bc2, b, t); CHECK(findBtn(bm2, ID_DOOR_SKIP) && bm2.activate(ID_DOOR_SKIP, b).kind == Intent::DoorSkip);   // tap again: undo
-          b.door_auto = ""; Menu bm3(W, H); Canvas bc3(W, H); bm3.noteActivity(t); bm3.render(bc3, b, t); CHECK(!findBtn(bm3, ID_DOOR_SKIP) && findBtn(bm3, ID_DOOR_TOGGLE) && bm3.activate(ID_DOOR_SKIP, b).kind == Intent::None); }   // driving, nothing automatic pending: Open / Close
+          b.door_auto = ""; Menu bm3(W, H); Canvas bc3(W, H); bm3.noteActivity(t); bm3.render(bc3, b, t); CHECK(!findBtn(bm3, ID_DOOR_SKIP) && !findBtn(bm3, ID_DOOR_TOGGLE)); }   // not in Park and nothing automatic pending: no button at all (no opening a door by hand while driving)
+          { Model pk = cm(true, "closed"); pk.in_park = true; pk.door_auto = "open"; Menu bp(W, H); Canvas cp(W, H); bp.noteActivity(t); bp.render(cp, pk, t); CHECK(findBtn(bp, ID_DOOR_TOGGLE) && !findBtn(bp, ID_DOOR_SKIP)); }   // in Park, even with an automatic action pending: Open / Close
         { Model b = cm(true, "opening"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
           CHECK(dt && bm.activate(ID_DOOR_TOGGLE, b).kind == Intent::None); }                                     // moving: nothing to press
         { Model with = cm(true, "closed"), without = cm(false, ""); Menu m1(W, H), m2(W, H); Canvas c1(W, H), c2(W, H); m1.noteActivity(t); m2.noteActivity(t); m1.render(c1, with, t); m2.render(c2, without, t);
@@ -435,7 +436,7 @@ int main(int argc, char** argv) {
             CHECK(sub.radio.contains(p1->rect.x + p1->rect.w / 2, p1->rect.y + p1->rect.h / 2) && !p1->rect.intersects(dt->rect));                          // and the radio's buttons above it
             CHECK(m1.activate(ID_DOOR_TOGGLE, with).kind == Intent::DoorToggle);                                                                           // open: the button closes it
         }
-        { Model sk = with; sk.door_auto = "close"; sk.moving = true; Menu ms(W, H); Canvas cs(W, H); ms.noteActivity(t); ms.render(cs, sk, t);
+        { Model sk = with; sk.door_auto = "close"; sk.in_park = false; Menu ms(W, H); Canvas cs(W, H); ms.noteActivity(t); ms.render(cs, sk, t);
           const UiButton *s1 = findBtn(ms, ID_DOOR_SKIP); CHECK(s1 && !findBtn(ms, ID_DOOR_TOGGLE) && dt && s1->rect.x == dt->rect.x && s1->rect.y == dt->rect.y && s1->rect.w == dt->rect.w && s1->rect.h >= 36); save("window-strip-skip", cs, bg); }   // the strip: Skip where Close was
         save("window-strip", c1, bg); save("window-strip-nodoor", c2, bg);
         // the Energy-only window: two rows of three, short labels
