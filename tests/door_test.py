@@ -106,7 +106,7 @@ except OSError: pass
 
 # command line: json on stdout, no secrets anywhere, exit codes
 with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t:
-    t.write("\n".join("%s=%s" % kv for kv in conf(f.port).items()) + "\n")
+    t.write("[door gate]\nhost=127.0.0.1\nport=%d\napi_secret_key=%s\napi_auth_key=%s\n" % (f.port, SEC.hex(), AUTH.hex()))
 f.state = "closed"; f.bad_id = False; door.CONF = t.name
 import io, contextlib
 out = io.StringIO()
@@ -147,7 +147,8 @@ g6 = door.Fence(GLAT, GLON, 15.24, 300, False); g6.feed(*at(5), 0); check(g6.fee
 f7 = fence(); f7.feed(*at(-60), 0); check(f7.feed(*at(-5), 5) == "open", "from the west it works too")
 
 # ---- watcher: points table -> countdown on the FIFO -> open (or cancel) ----
-tmp = tempfile.mkdtemp(); door.DB = os.path.join(tmp, "trips.db"); door.FIFO = os.path.join(tmp, "control"); door.CANCEL = os.path.join(tmp, "door-cancel")
+door.WIDGET_DEFAULT = "0"                                             # the older sections count every request their fake devices get: no extra state polling
+tmp = tempfile.mkdtemp(); door.STATUS = os.path.join(tmp, "doors.status"); door.REQUEST = os.path.join(tmp, "door-request"); door.DB = os.path.join(tmp, "trips.db"); door.FIFO = os.path.join(tmp, "control"); door.CANCEL = os.path.join(tmp, "door-cancel")
 os.mkfifo(door.FIFO); rfd = os.open(door.FIFO, os.O_RDONLY | os.O_NONBLOCK)
 db = sqlite3.connect(door.DB); db.execute("CREATE TABLE points(seq INTEGER PRIMARY KEY AUTOINCREMENT, boot_id TEXT, mono_ms INTEGER, wall_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, bearing REAL, soc REAL, kwh REAL)"); db.commit()
 def fix(east, wall=None):
@@ -245,7 +246,7 @@ except IOError: pass
 try: door.run({"garage_type": "ryobi"}, "garage", "query"); check(False, "missing credentials must fail")
 except SystemExit: pass
 out = io.StringIO()
-with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t2: t2.write("\n".join("%s=%s" % kv for kv in rconf().items()) + "\n")
+with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t2: t2.write("[ryobi]\nuser=me@example.com\npassword=hunter2-secret\n\n[door garage]\ntype=ryobi\ndevice=dev1\n")
 door.CONF = t2.name; ry.module = "garageDoor_7"
 with contextlib.redirect_stdout(out): rc = door.main(["x", "garage", "query"])
 check(rc == 0 and "hunter2-secret" not in out.getvalue() and "KEY123" not in out.getvalue(), "CLI: no password or api key in the output"); os.unlink(t2.name)
@@ -281,5 +282,94 @@ ry6.state = "0"; fix(9); w6.poll(); check(len(ry6.cmds) == 1 and ry6.cmds[0]["mo
 dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dport = dead.getsockname()[1]; dead.close(); door.RYOBI = "http://127.0.0.1:%d" % dport
 fix(300); w7 = door.Watcher(gc); w7.poll(); fix(60); w7.poll(); fifo_lines(); fix(10); w7.poll()
 check(not fifo_lines(), "state unreadable (no network): no countdown for a command that cannot be sent")
+
+# ---- the nearest door for the truck screen, and its Open / Close button ----
+def status():
+    try: return dict(l.split("=", 1) for l in open(door.STATUS).read().split("\n") if "=" in l)
+    except OSError: return None
+door.WIDGET_DEFAULT = "1"
+ry8 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry8.port                     # open
+two = rconf(garage_lat=str(GLAT), garage_lon=str(GLON), garage_radius_m="30", garage_delay_s="1", garage_auto="0")                   # no automatic opening: still listed
+two.update(far_type="ryobi", far_device="dev1", far_lat=str(GLAT + 0.002), far_lon=str(GLON), far_radius_m="30")                      # ~220 m north
+fix(300); wn = door.Watcher(two); wn.poll(); fix(40); wn.poll(); time.sleep(0.3); wn.poll()
+s1 = status(); check(s1 and s1["name"] == "garage" and 30 < float(s1["dist_m"]) < 50 and s1["state"] in ("unknown", "open") and int(s1["ts"]) > time.time() - 5, "status file: the nearest door (not the one 220 m away), its distance")
+time.sleep(0.5); wn.poll(); s1 = status(); check(s1 and s1["state"] == "open", "... and its state, read from the opener")
+la, lo = GLAT + 0.002, GLON; db.execute("INSERT INTO points(wall_s,lat,lon) VALUES(?,?,?)", (int(time.time()), la, lo + 0.00002)); db.commit(); wn.poll()
+check(status() and status()["name"] == "far", "moving next to the other door: it becomes the nearest")
+db.execute("INSERT INTO points(wall_s,lat,lon) VALUES(?,?,?)", (int(time.time()), GLAT + 0.05, GLON)); db.commit(); wn.poll()
+check(status() is None, "far from every door: no widget (the file is removed)")
+fix(100); wn.poll(); check(status() is None, "100 m from a door with a 30 m radius (more than twice): no widget")
+fix(55); wn.poll(); check(status() and status()["name"] == "garage", "within twice the radius (60 m): the widget")
+fix(64); wn.poll(); check(status() and status()["name"] == "garage", "... and it stays a little beyond that (hysteresis, 66 m), so it does not flicker")
+fix(70); wn.poll(); check(status() is None, "... but not beyond 2.2 radii")
+fix(40); wn.poll()
+open(door.REQUEST, "w").write("garage close\n"); fifo_lines(); wn.poll(); time.sleep(3.5)
+check(not os.path.exists(door.REQUEST) and ry8.cmds and ry8.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and "door garage 1 closing" in fifo_lines(), "the button's request: countdown + chime on the FIFO, then the door is closed, and the request is consumed")
+open(door.REQUEST, "w").write("nowhere open\n"); n = len(ry8.cmds); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n and not os.path.exists(door.REQUEST), "a request for an unknown door is ignored")
+open(door.REQUEST, "w").write("garage explode\n"); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n, "... and so is an unknown action")
+
+# ---- no delay by default (chime and go), and the Skip button: cancel the next automatic action in advance ----
+ry9 = FakeRyobi("0"); door.RYOBI = "http://127.0.0.1:%d" % ry9.port
+nd = {k: v for k, v in gc.items() if k != "garage_delay_s"}                                                    # no delay configured
+fix(300); wk = door.Watcher(nd); wk.poll(); fifo_lines(); fix(30); wk.poll(); time.sleep(0.7); wk.poll()
+s9 = status(); check(s9 and s9["auto"] == "open" and s9["state"] == "closed", "approaching a closed door: the status says the automatic open is pending")
+open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); s9 = status(); check(s9 and s9["auto"] == "skipped" and "garage" in wk.skip, "Skip: the status says skipped")
+fix(8); t0 = time.time(); wk.poll(); check(not ry9.cmds and not fifo_lines() and "garage" not in wk.skip, "entering after a skip: nothing happens, and only that one action is skipped")
+fix(40); wk.poll(); fix(8); t0 = time.time(); wk.poll()
+check(len(ry9.cmds) == 1 and ry9.cmds[0]["moduleMsg"] == {"doorCommand": 1} and time.time() - t0 < 2.5 and fifo_lines()[-1:] == ["door garage 0 opening"], "the next visit opens at once (no countdown, no cooldown after a skip): chime on the FIFO, then the command")
+ry9.state = "1"; fix(5); wk.poll(); time.sleep(0.7); wk.poll(); s9 = status(); check(s9 and s9["auto"] == "close", "inside with the door open: the automatic close on leaving is pending")
+open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); fix(40); n = len(ry9.cmds); wk.poll()
+check(len(ry9.cmds) == n and "garage" not in wk.skip, "a skipped close: leaving does nothing")
+open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); open(door.REQUEST, "w").write("garage unskip\n"); wk.poll(); check("garage" not in wk.skip, "unskip re-enables it")
+open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); fix(200); wk.poll(); check("garage" not in wk.skip, "a skip ends when the truck is well clear of the door (2.2 radii)")
+open(door.REQUEST, "w").write("nowhere skip\n"); wk.poll(); open(door.REQUEST, "w").write("garage skip now\n"); wk.poll(); check(not wk.skip, "bad skip requests are ignored")
+
+# ---- the config file: [ryobi] and [door <Label>] sections, labels -> ids ----
+with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t3:
+    t3.write("""# a comment
+[ryobi]
+user=me@example.com
+password=pw
+
+[door Side Gate]
+type=remootio
+host=10.0.0.5
+api_secret_key=aa
+api_auth_key=bb
+lat=30.0
+lon=-97.0
+radius_m=30.48
+
+[door Home Garage]
+type=ryobi
+device=abc123
+lat=30.1
+
+[door  Home   Garage!]
+type=ryobi
+device=second
+""")
+pc = door.readconf(t3.name); os.unlink(t3.name)
+check(pc["ryobi_user"] == "me@example.com" and pc["ryobi_password"] == "pw", "config: [ryobi] keys")
+check(pc["side_gate_label"] == "Side Gate" and pc["side_gate_host"] == "10.0.0.5" and pc["side_gate_api_secret_key"] == "aa" and pc["side_gate_radius_m"] == "30.48", "config: a [door <Label>] section becomes <id>_<key>, id = the label as a slug")
+check(pc["home_garage_label"] == "Home Garage" and pc["home_garage_device"] == "abc123" and pc["home_garage_2_device"] == "second" and pc["home_garage_2_label"].split() == ["Home", "Garage!"], "config: two doors whose labels give the same id get distinct ids")
+check(door.slug("Side Gate", []) == "side_gate" and door.slug("  Ünï!! Gate #1  ", []) == "n_gate_1" or door.slug("  Ünï!! Gate #1  ", [])[:1].isalnum(), "slug: lower case, other characters collapse to one underscore")
+check(len(door.slug("A" * 80, [])) <= 24 and door.slug("!!!", []) == "door", "slug: at most 24 characters (the FIFO), never empty")
+check(door.find_door(pc, "side_gate") == "side_gate" and door.find_door(pc, "SIDE gate") == "side_gate" and door.find_door(pc, "nothing") == "nothing", "a door on the command line: by id or by label (any case)")
+for bad in ("[nonsense]\nx=1\n", "[door]\nx=1\n"):
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t4: t4.write(bad)
+    try: door.readconf(t4.name); check(False, "an unknown section must be an error")
+    except ValueError: pass
+    os.unlink(t4.name)
+with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t5: t5.write("gate_host=1.2.3.4\ngate_lat=30\n")
+try: door.readconf(t5.name); check(False, "a key outside any section must be an error")
+except ValueError as e: check("outside any section" in str(e), "config: a key outside any section is an error with a line number")
+os.unlink(t5.name)
+# the label goes to the screen: on the FIFO and in the status file
+ry10 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry10.port
+lc = rconf(garage_lat=str(GLAT), garage_lon=str(GLON), garage_radius_m="15", garage_label="Home Garage", garage_auto="0")
+fix(300); wl = door.Watcher(lc); wl.poll(); fix(20); wl.poll(); time.sleep(0.6); wl.poll()
+check(status() and status()["label"] == "Home Garage" and status()["name"] == "garage", "status file: id and label")
+fifo_lines(); open(door.REQUEST, "w").write("garage close\n"); wl.poll(); time.sleep(0.5); check("door garage 0 closing Home Garage" in fifo_lines(), "FIFO: id, seconds, verb, label")
 
 print("FAILED: %d" % fails if fails else "ALL PASSED"); sys.exit(1 if fails else 0)

@@ -8,6 +8,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
+#include <utime.h>
 #include <gst/gst.h>
 #include "../src/Config.h"
 #include "../src/compositor/Compositor.h"
@@ -130,7 +132,14 @@ int main(int argc, char** argv) {
 
     {   // the gate countdown prompt: `door gate 2` on the control FIFO shows it with a Cancel button; Cancel writes the marker the watcher reads; it times out by itself
         const std::string cancel = "/tmp/radio-ui-test-door-cancel"; std::remove(cancel.c_str());
-        Config c3 = cfg; c3.door_cancel_path = cancel;
+        {   // default (door_prompt off): no card, but the chime still plays, rising for opening and falling for closing
+            auto ud = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); ud->start(); wait(200);
+            std::vector<bool> heard; ud->setDoorSound([&](bool opening) { heard.push_back(opening); });
+            ud->command("door gate 0 opening"); ud->command("door gate 1 closing"); ud->command("door gate x"); wait(200);          // 0 s: the normal case now (chime, no countdown)
+            CHECK(heard.size() == 2 && heard[0] && !heard[1] && !ud->modelSnapshot().door_on && ud->buttonRect(ID_DOOR_CANCEL).w == 0);
+            ud->stop();
+        }
+        Config c3 = cfg; c3.door_cancel_path = cancel; c3.door_prompt = true;
         auto u3 = std::make_shared<UiController>(c3, std::make_shared<Compositor>(c3)); u3->start(); wait(300);
         CHECK(!u3->modelSnapshot().door_on && u3->buttonRect(ID_DOOR_CANCEL).w == 0);
         u3->command("door gate 0"); u3->command("door gate x"); CHECK(!u3->modelSnapshot().door_on);                  // bad commands: no prompt
@@ -139,11 +148,58 @@ int main(int argc, char** argv) {
         CHECK(u3->buttonRect(ID_DOOR_CANCEL).w > 0);
         tap(*u3, ID_DOOR_CANCEL);
         CHECK(!u3->modelSnapshot().door_on && slurp(cancel) == "gate\n");
-        u3->command("door taylor_gdo 5 closing"); wait(200); { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Closing taylor gdo in ", 0) == 0); }   // underscores read as spaces   // the verb
+        u3->command("door home_garage 5 closing"); wait(200); { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Closing home garage in ", 0) == 0); }   // underscores read as spaces   // the verb
+        u3->command("door clear"); u3->command("door home_garage 5 opening Home Garage"); wait(200); { Model m = u3->modelSnapshot(); CHECK(m.door_on && m.door_text.rfind("Opening Home Garage in ", 0) == 0); }   // the label, as written
         u3->command("door clear");
         u3->command("door gate 1"); wait(1500); CHECK(!u3->modelSnapshot().door_on && u3->buttonRect(ID_DOOR_CANCEL).w == 0);   // runs out: gone, nothing written
         std::remove(cancel.c_str()); u3->command("door gate 5"); u3->command("door clear"); CHECK(!u3->modelSnapshot().door_on);
         u3->stop();
+    }
+
+    {   // the combined Split pane (Energy + Radio): the nearest door from aa-bridge-door's status file, and the button that asks it to open / close
+        const std::string st = "/tmp/radio-ui-test-doors.status", rq = "/tmp/radio-ui-test-door-request", pf4 = "/tmp/radio-ui-test-prefs4.conf";
+        std::remove(rq.c_str()); put(pf4, "start_mode=split\npane_content=3\n");
+        auto status = [&](const char* state, const char* dist, const char* au = "") { put(st, std::string("name=home_garage\nlabel=Home Garage\nstate=") + state + "\ndist_m=" + dist + "\nauto=" + au + "\nts=1\n"); };
+        status("closed", "25.0");
+        Config c4 = cfg; c4.obd_enable = true; c4.prefs_path = pf4; c4.doors_status_path = st; c4.door_request_path = rq;
+        auto u4 = std::make_shared<UiController>(c4, std::make_shared<Compositor>(c4)); auto f4 = std::make_shared<FakeRadio>(); f4->set({{"Alpha", U('a')}});
+        u4->setRadio(f4); u4->start(); wait(1800);
+        CHECK(u4->mode() == Mode::Split && u4->paneContent() == PaneContent::Both);
+        { Model m = u4->modelSnapshot(); CHECK(m.door_have && m.door_name == "home_garage" && m.door_label == "Home Garage" && m.door_state == "closed" && m.door_ft >= 81 && m.door_ft <= 83); }
+        u4->onTouch(10, 10, 0); wait(80); u4->onTouch(10, 10, 1); wait(200);                       // wake the window buttons
+        CHECK(u4->buttonRect(ID_DOOR_TOGGLE).w > 0);
+        tap(*u4, ID_DOOR_TOGGLE);
+        CHECK(slurp(rq) == "home_garage open\n");                                                   // the request the watcher acts on
+        CHECK(u4->modelSnapshot().door_state == "working");                                         // until the watcher reports the new state
+        status("open", "24.0"); wait(1800);
+        { Model m = u4->modelSnapshot(); CHECK(m.door_state == "open"); }
+        u4->command("moving 1"); status("closed", "30.0", "open"); wait(1800);                      // driving, an automatic open pending: Skip takes the button                                                // an automatic open is pending: the Skip button
+        CHECK(u4->modelSnapshot().door_auto == "open" && u4->buttonRect(ID_DOOR_SKIP).w > 0 && u4->buttonRect(ID_DOOR_TOGGLE).w == 0);
+        std::remove(rq.c_str()); tap(*u4, ID_DOOR_SKIP); CHECK(slurp(rq) == "home_garage skip\n" && u4->modelSnapshot().door_auto == "skipped");   // at once, before the watcher has answered
+        wait(1500); CHECK(u4->modelSnapshot().door_auto == "skipped");                                // (the old status file does not undo it within a moment)
+        status("closed", "28.0", "skipped"); wait(3500); CHECK(u4->modelSnapshot().door_auto == "skipped");
+        std::remove(rq.c_str()); tap(*u4, ID_DOOR_SKIP); CHECK(slurp(rq) == "home_garage unskip\n");                                          // tap again: re-enabled
+        status("open", "24.0"); wait(3500); CHECK(u4->modelSnapshot().door_auto.empty() && u4->buttonRect(ID_DOOR_SKIP).w == 0 && u4->buttonRect(ID_DOOR_TOGGLE).w > 0);   // nothing pending: Open / Close again
+        std::remove(rq.c_str()); tap(*u4, ID_DOOR_TOGGLE); CHECK(slurp(rq) == "home_garage close\n");
+        struct utimbuf old = {1000000, 1000000}; utime(st.c_str(), &old); wait(1800);              // a status file the watcher stopped refreshing
+        CHECK(!u4->modelSnapshot().door_have && u4->buttonRect(ID_DOOR_TOGGLE).w == 0);
+        u4->stop();
+    }
+
+    {   // the Energy + Radio window with the door strip (config door_widget): the same status file and button; without the setting no strip and no button
+        const std::string st = "/tmp/radio-ui-test-doors5.status", rq = "/tmp/radio-ui-test-door-request5", pf5 = "/tmp/radio-ui-test-prefs5.conf";
+        std::remove(rq.c_str()); put(pf5, "start_mode=pip\npane_content=3\n"); put(st, "name=cabin_garage\nstate=open\ndist_m=60\nts=1\n");
+        for (int on = 1; on >= 0; --on) {
+            Config c5 = cfg; c5.obd_enable = true; c5.prefs_path = pf5; c5.doors_status_path = st; c5.door_request_path = rq; c5.door_widget = on;
+            auto u5 = std::make_shared<UiController>(c5, std::make_shared<Compositor>(c5)); auto f5 = std::make_shared<FakeRadio>(); f5->set({{"Alpha", U('a')}});
+            u5->setRadio(f5); u5->start(); wait(1800);
+            CHECK(u5->mode() == Mode::Pip && u5->paneContent() == PaneContent::Both);
+            Model m = u5->modelSnapshot(); CHECK(m.door_strip == (on == 1) && m.door_have == (on == 1));
+            u5->onTouch(10, 10, 0); wait(80); u5->onTouch(10, 10, 1); wait(200);
+            CHECK((u5->buttonRect(ID_DOOR_TOGGLE).w > 0) == (on == 1));
+            if (on) { tap(*u5, ID_DOOR_TOGGLE); CHECK(slurp(rq) == "cabin_garage close\n"); }
+            u5->stop();
+        }
     }
 
     std::printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);

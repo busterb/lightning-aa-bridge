@@ -1,23 +1,32 @@
-# aa-bridge door opener. Copy to /etc/aa-bridge/door.conf and chmod 600 (it holds the opener's API keys). Nothing is opened until this file exists.
-# Each door has its own set of keys, named by the door (here "gate"). Remootio-based openers (Ghost Controls Multiconnect): enable the Websocket API in the Remootio app
-# and copy the API Secret Key and API Auth Key (64 hex characters each). Test by hand:  sudo aa-bridge-door gate query   (never moves anything)   /   open   /   close
-gate_host=192.168.1.50
-gate_port=8080
-gate_api_secret_key=
-gate_api_auth_key=
-# Opens by itself when the truck drives into the circle (radius in metres; 22.86 = 75 ft) around this point, after a countdown that the driver can cancel on the truck screen.
-gate_lat=30.000000
-gate_lon=-97.000000
-gate_radius_m=22.86
-gate_delay_s=4
-gate_cooldown_s=300
-# gate_auto=0 turns the automatic opening off (the keys stay usable by hand)
+# aa-bridge door opener (gates and garage doors). Copy to /etc/aa-bridge/door.conf and chmod 600 (it holds the openers' keys). Nothing is opened until this file exists.
+# One [door <Label>] section per opener. The label is what the truck screen shows; test one by hand with  sudo aa-bridge-door "Side Gate" query  (never moves anything), then open / close.
+# Every door with lat and lon also opens by itself when the truck drives up to it (and closes with close_on_exit=1 when it drives away). The widget on the truck screen offers the
+# nearest one when the truck is within twice its radius: Skip while driving (cancels the next automatic action, e.g. in the rain), Open / Close when stopped.
 
-# A Ryobi garage door opener (TiwiConnect cloud) instead: one door block per opener, one Ryobi account for all of them.
-# ryobi_user=you@example.com
-# ryobi_password=
-# garage_type=ryobi
-# garage_device=<device id: the "varName" of the opener in the Ryobi cloud>
-# garage_lat=30.000000
-# garage_lon=-97.000000
-# garage_radius_m=45
+# ---- a Remootio-based opener (Ghost Controls Multiconnect ...): enable the Websocket API in the Remootio app and copy its API Secret Key and API Auth Key (64 hex characters each)
+[door Side Gate]
+type=remootio
+host=192.168.1.50
+port=8080
+api_secret_key=
+api_auth_key=
+lat=30.000000
+lon=-97.000000
+radius_m=30.48
+# close_on_exit=1   (for an opener that does not close itself)
+# auto=0            (turn the automatic opening off; the door stays usable by hand and from the widget)
+# delay_s=0         (wait this long after the chime before acting; with door_prompt=1 in aa-bridge.conf the screen then shows a Cancel button)
+# cooldown_s=300
+
+# ---- Ryobi garage door openers (the TiwiConnect cloud): one account for all of them, one section per opener with its device id (the "varName" of the opener in the Ryobi cloud)
+# [ryobi]
+# user=you@example.com
+# password=
+#
+# [door Home Garage]
+# type=ryobi
+# device=0123456789ab
+# lat=30.000000
+# lon=-97.000000
+# radius_m=15.24
+# close_on_exit=1

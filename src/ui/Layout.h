@@ -106,6 +106,21 @@ inline PaneRects stackPanes(const Rect& r, bool energy, bool radio) {
     return o;
 }
 
+// Split with the Energy and the Radio panel both on: one arrangement for the whole pane instead of two bars. Energy on a single line across the top, the radio at the lower
+// left (logo, name, title, buttons), and - when aa-bridge-door reports one - the nearest gate / garage opener at the lower right. The radio keeps the same size and place
+// whether or not a door is shown (its buttons never move); without a door the right-hand part is just empty.
+struct ComboRects { Rect energy, radio, door; };
+inline ComboRects comboRects(const Rect& r) {
+    ComboRects o; const int eh = even(r.h * 38 / 100), by = r.y + eh, bh = r.h - eh, rw = even(r.w * 62 / 100);
+    o.energy = {r.x, r.y, r.w, eh}; o.radio = {r.x, by, rw, bh}; o.door = {r.x + rw, by, r.w - rw, bh};
+    return o;
+}
+
+// The floating window with Energy + Radio and a door strip (config door_widget): the panels stack above a thin strip along the bottom for the nearest gate / garage. The strip is
+// always there (never appears or disappears with the door data), so the window and the radio in it keep their size.
+inline Rect windowBody(const Rect& r, bool strip) { return strip ? Rect{r.x, r.y, r.w, r.h - even(r.h * 20 / 100)} : r; }
+inline Rect windowStrip(const Rect& r) { const int h = even(r.h * 20 / 100); return {r.x, r.y + r.h - h, r.w, h}; }
+
 // What the compositor may draw: live panes only (placeholders are drawn by the UI overlay).
 inline Layout liveOnly(Layout L) {
     if (!L.phone.live) L.phone = {};

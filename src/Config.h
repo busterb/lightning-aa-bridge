@@ -189,6 +189,10 @@ struct Config {
     std::string status_path    = "/run/aa-bridge/status.json";
     bool door_chime            = true;    // a two-note chime on the truck's speakers when the door prompt appears (the camera can hide the toast): rising = opening, falling = closing
     int  door_chime_gain_pct   = 50;      // its volume, 5..100
+    bool door_prompt           = false;   // also show the "Opening <door> in N s" card with its Cancel button (the chime is enough for most; turn this on to be able to cancel)
+    bool door_widget           = false;   // the nearest gate / garage opener on the truck screen (combined Split pane; a strip along the bottom of the Energy + Radio window). Needs aa-bridge-door.
+    std::string doors_status_path = "/run/aa-bridge/doors.status";   // written by aa-bridge-door: the nearest gate / garage opener (name, state, distance) for the combined Split pane
+    std::string door_request_path = "/run/aa-bridge/door-request";   // the pane's Open / Close button writes "<door> open|close" here; aa-bridge-door acts on it
     std::string door_cancel_path = "/run/aa-bridge/door-cancel";   // the Cancel button of the gate / garage prompt writes the door name here (aa-bridge-door watch reads it)
 
     // Video
@@ -370,6 +374,10 @@ struct Config {
             else if (key == "phone_test")    c.phone_test = (val == "1" || val == "true");
             else if (key == "prefs_path")    c.prefs_path = val;
             else if (key == "door_cancel_path") c.door_cancel_path = val;
+            else if (key == "doors_status_path") c.doors_status_path = val;
+            else if (key == "door_widget") c.door_widget = (val == "1" || val == "true");
+            else if (key == "door_prompt") c.door_prompt = (val == "1" || val == "true");
+            else if (key == "door_request_path") c.door_request_path = val;
             else if (key == "door_chime") c.door_chime = (val == "1" || val == "true");
             else if (key == "door_chime_gain_pct") c.door_chime_gain_pct = std::stoi(val);
             else if (key == "usb_two_stage") c.usb_two_stage = (val == "1" || val == "true");
