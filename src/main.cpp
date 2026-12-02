@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <iostream>
 #include <memory>
+#include <chrono>
 #include <thread>
 #include <dirent.h>
 #include <fstream>
@@ -55,6 +56,7 @@ void sighandler(int) {
 
 #include <execinfo.h>
 #include <unistd.h>
+#include <chrono>
 #include <thread>
 static void crashhandler(int s) {
     void* bt[40]; int n = backtrace(bt, 40);
@@ -81,6 +83,8 @@ int main(int argc, char* argv[]) {
 
     gst_init(&argc, &argv);
 
+    const auto t_start = std::chrono::steady_clock::now();
+    auto mark = [&](const char* what) { std::cout << "[aa-bridge] +" << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_start).count() << " ms: " << what << std::endl; };   // where the start-up time goes
     std::cout << "[aa-bridge] Starting up" << std::endl;
 
     Config config = Config::load("/etc/aa-bridge/aa-bridge.conf");
@@ -203,11 +207,20 @@ int main(int argc, char* argv[]) {
     }
     device->setTouchFrameCallback([&uictl](const TouchFrame& f) { uictl->onTouchFrame(f); });
 
-    // Start in order: compositor first, then both AA sessions
+    // Start: the USB side first (below), then the compositor, the UI and the phone side
     compositor->setCameraPresenceCallback([&uictl](bool on) { uictl->setCameraPresent(on); });
-    compositor->start();
-    uictl->start();
-    headunit->start();
+    mark("everything constructed");
+    // The truck sees the Pi's USB device as soon as the gadget binds, and gives up on a device that is slow to answer ("USB device not responding"): the USB side starts FIRST, before the
+    // video pipeline, the UI and the phone side (what the truck's session needs from them is state that is set up a moment later; their setters are all safe before their start()).
+    if (config.bt_pair_proxy && config.bt_pair_initiate) device->setCarAddressCallback([&bt](const std::string& a) { bt.pairWithCar(a); });
+    if (config.bt_pair_proxy) device->setBtAddressProvider([&bt]() { return bt.pairAddress(); });
+    if (config.aa_requires_truck) device->setTruckLinkCallback([&bt](bool up) { bt.setAaAvailable(up); });   // wireless Android Auto is offered to the phone only while the truck is on the USB link
+    if (config.bt_bootstrap) bt.start(); else std::cout << "[aa-bridge] Bluetooth bootstrap disabled by config (bt_bootstrap=0)" << std::endl;
+    device->start(); mark("USB side (device) started");
+
+    compositor->start(); mark("compositor started");
+    uictl->start(); mark("UI started");
+    headunit->start(); mark("phone side (head unit) started");
     { std::ifstream s("/var/lib/aa-bridge/cert-refresh.status"); std::string line; if (std::getline(s, line)) std::cout << "[Cert] last start-up refresh over home Wi-Fi: " << line << std::endl; }
     {   // Which phone-side certificate are we presenting to the vehicle, and when does it stop working? (Sync 4 rejects an expired one: AUTH_COMPLETE -24.)
         // The Pi has no RTC, so its own "days left" would be wrong: log the absolute date, the analyzer on a machine with a real clock does the warning.
@@ -223,12 +236,6 @@ int main(int argc, char* argv[]) {
     hang_wd.start();   // pings systemd only while frames flow; harmless when the unit has no WatchdogSec
     WifiWatch wifi_watch;
     if (config.wifi_watch) wifi_watch.start();
-    if (config.bt_pair_proxy && config.bt_pair_initiate) device->setCarAddressCallback([&bt](const std::string& a) { bt.pairWithCar(a); });
-    if (config.bt_pair_proxy) device->setBtAddressProvider([&bt]() { return bt.pairAddress(); });
-    if (config.aa_requires_truck) device->setTruckLinkCallback([&bt](bool up) { bt.setAaAvailable(up); });   // wireless Android Auto is offered to the phone only while the truck is on the USB link
-    if (config.bt_bootstrap) bt.start(); else std::cout << "[aa-bridge] Bluetooth bootstrap disabled by config (bt_bootstrap=0)" << std::endl;
-    device->start();
-
     ThreadCpuReporter cpu_report; cpu_report.start(5);
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 

@@ -163,6 +163,9 @@ if [ -n "$ROOT" ]; then
   ln -sf /etc/systemd/system/aa-bridge-live.service "$ROOT/etc/systemd/system/multi-user.target.wants/aa-bridge-live.service"
   ln -sf /etc/systemd/system/aa-bridge-door.service "$ROOT/etc/systemd/system/multi-user.target.wants/aa-bridge-door.service"
 else systemctl enable aa-bridge.service aa-bridge-upload.timer aa-bridge-live.service aa-bridge-door.service; fi
+# Faster start: cloud-init (first-boot provisioning) holds sysinit.target for ~2.7 s on every boot, and the truck gives up on a USB device that is slow to answer. Its work is done once the image has
+# booted; /etc/cloud/cloud-init.disabled switches it off and removing that file brings it back. e2scrub_reap (LVM snapshot clean-up) is of no use on a plain ext4 card.
+if [ -z "$ROOT" ]; then [ -d /etc/cloud ] && touch /etc/cloud/cloud-init.disabled; systemctl mask e2scrub_reap.service >/dev/null 2>&1 || true; fi
 echo "Telemetry: nothing is recorded or uploaded until you create /etc/aa-bridge/telemetry.conf (see telemetry.conf.example)."
 echo "DONE. Reboot to activate dwc2, the bluetoothd change and the service; wlan0 then becomes the phone's access point (keep Ethernet for SSH)."
 echo "After the reboot:  bluetoothctl show | grep -c 4de17a00   -> 1 means the AA Wireless profile registered"
