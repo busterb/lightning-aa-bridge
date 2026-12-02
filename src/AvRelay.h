@@ -14,6 +14,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
+#include <cmath>
 
 class AvRelay {
 public:
@@ -44,7 +46,7 @@ public:
         { std::lock_guard<std::mutex> l(m_); fc = t_ctl_; focus = focus_req_;
           if (radio_active_ && focusType(focus) != 1) { focus = gainBody(); ours = true; radio_sent_focus_ = true; radio_focus_wait_ = true; } }     // the radio needs GAIN itself
         if (fc && !focus.empty()) { log(std::string(ours ? "replaying the radio's" : "replaying the phone's") + " audio focus request (" + focusName(focus) + ") to the new vehicle session"); fc(18, focus); } }
-    void clearTruck() { std::lock_guard<std::mutex> l(m_); t_start_ = nullptr; t_stop_ = nullptr; t_data_ = nullptr; t_mic_ = nullptr; t_ctl_ = nullptr; }
+    void clearTruck() { std::lock_guard<std::mutex> l(m_); voice_ = false; t_start_ = nullptr; t_stop_ = nullptr; t_data_ = nullptr; t_mic_ = nullptr; t_ctl_ = nullptr; }
     // ---- phone side registrations
     void setPhone(MicData mic, Raw ctl) { std::lock_guard<std::mutex> l(m_); p_mic_ = std::move(mic); p_ctl_ = std::move(ctl); }
     void clearPhone() { std::lock_guard<std::mutex> l(m_); p_mic_ = nullptr; p_ctl_ = nullptr; }
@@ -99,7 +101,22 @@ public:
         if (focus && fc) fc(18, gainBody());                                  // before the START, like a phone: the vehicle plays nothing without focus
         if (open_stream) fs(MEDIA, kRadioSession);
         return true; }
-    void radioData(uint64_t ts, const uint8_t* p, size_t n) { Data f; { std::lock_guard<std::mutex> l(m_); if (!radio_active_) return; f = t_data_; } if (f) f(MEDIA, ts, p, n); }
+    // The radio is the bridge's own audio, so the truck never ducks it for a voice session the way it ducks the phone's music: it would go on at full volume into the microphone. While the phone
+    // listens (VoiceSessionNotification START .. END from the truck, or the phone holding the microphone open) the radio is turned down to duck_pct percent, with a ~80 ms ramp each way
+    // so it does not click. 100 = off. radioData is 48 kHz stereo s16le; it is the only thing here that touches the samples.
+    void setRadioDuckPct(int pct) { std::lock_guard<std::mutex> l(m_); duck_pct_ = std::clamp(pct, 0, 100); }
+    bool radioDucked() const { std::lock_guard<std::mutex> l(m_); return (voice_ || mic_active_) && duck_pct_ < 100; }
+    void radioData(uint64_t ts, const uint8_t* p, size_t n) {
+        Data f; float g, tgt; bool changed = false;
+        { std::lock_guard<std::mutex> l(m_); if (!radio_active_) return; f = t_data_; g = duck_gain_; tgt = (voice_ || mic_active_) ? duck_pct_ / 100.0f : 1.0f;
+          if ((tgt < 1.0f) != duck_on_) { duck_on_ = tgt < 1.0f; changed = true; } }
+        if (changed) log(tgt < 1.0f ? "radio ducked for the voice session" : "radio back to full volume");
+        if (!f) return;
+        if (g == tgt && tgt == 1.0f) { f(MEDIA, ts, p, n); return; }
+        std::vector<uint8_t> buf(p, p + n); int16_t* s = (int16_t*)buf.data(); const size_t cnt = n / 2; const float inc = 1.0f / (0.08f * 96000.0f);
+        for (size_t i = 0; i < cnt; ++i) { g += std::clamp(tgt - g, -inc, inc); s[i] = (int16_t)std::lround(s[i] * g); }
+        { std::lock_guard<std::mutex> l(m_); duck_gain_ = g; }
+        f(MEDIA, ts, buf.data(), n); }
     void radioStop() {
         Stop fe; Start fs; Raw fc; bool close_stream = false, hand_back = false, give_focus = false; int phone_session = 0; std::string phone_focus;
         { std::lock_guard<std::mutex> l(m_); if (!radio_active_) return; radio_active_ = false; radio_focus_wait_ = false;
@@ -145,6 +162,7 @@ public:
     void controlFromTruck(uint16_t id, const std::string& b) {
         Raw f; FocusCb rf; bool mine = false;
         { std::lock_guard<std::mutex> l(m_); f = p_ctl_; ++ctl_to_phone_;
+          if (id == 17 && b.size() >= 2 && (uint8_t)b[0] == 0x08) voice_ = (uint8_t)b[1] == 1;      // VoiceSessionNotification: 1 START, 2 END
           if (id == 19 && chime_active_) mine = true;                                   // the answer to the chime's focus request: nobody else's
           else if (id == 19 && radio_active_) { rf = radio_focus_cb_; if (radio_focus_wait_) { radio_focus_wait_ = false; mine = true; } } }
         if (!truckToPhoneControl(id)) return;
@@ -160,6 +178,7 @@ private:
     mutable std::mutex m_, lm_;
     std::string focus_req_;                      // the phone's current audio focus request (empty = none / released)
     MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;
+    bool voice_ = false; int duck_pct_ = 15; float duck_gain_ = 1.0f; bool duck_on_ = false;   // a voice session is on; how far the radio is turned down for it; where the ramp is; logged state
     bool chime_active_ = false;                  // chime(): the door sound is playing on GUIDANCE
     bool radio_active_ = false, radio_started_truck_ = false, radio_sent_focus_ = false, radio_focus_wait_ = false;   // radio_*: see radioStart/radioStop
     Start t_start_; Stop t_stop_; Data t_data_; MicOpen t_mic_; Raw t_ctl_; MicData p_mic_; Raw p_ctl_; MicData call_tap_; bool call_mic_ = false;

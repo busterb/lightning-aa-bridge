@@ -114,6 +114,7 @@ struct Config {
     bool bt_call_aa_duck       = true;    // lower the microphone while the caller is talking (echo)
     bool bt_call_aa_agc        = true;    // automatic microphone gain (the vehicle microphone is very quiet)
     // ---- Internet radio (src/radio): streams played into the truck's MEDIA channel, exclusive with the phone's audio. Needs relay_audio=1 and a network on the Pi (Settings > Wi-Fi). ----
+    int  radio_duck_voice_pct  = 15;      // while the phone listens (a voice command), the radio is turned down to this percentage; 100 = leave it alone
     bool radio_enable          = false;
     std::string radio_stations = "/etc/aa-bridge/stations.conf";          // the user's list: "Name | https://stream-url" per line
     std::string art_dir        = "/etc/aa-bridge/art";                       // truck.png, station-<name>.png (see src/ui/Image.h); missing files = the drawn defaults
@@ -304,6 +305,7 @@ struct Config {
             else if (key == "bt_call_aa_mic_gain") c.bt_call_aa_mic_gain = std::atoi(val.c_str());
             else if (key == "bt_call_aa_agc") c.bt_call_aa_agc = (val == "1" || val == "true");
             else if (key == "radio_enable") c.radio_enable = (val == "1" || val == "true");
+            else if (key == "radio_duck_voice_pct") c.radio_duck_voice_pct = std::stoi(val);
             else if (key == "radio_stations") c.radio_stations = val;
             else if (key == "radio_helper") c.radio_helper = val;
             else if (key == "radio_nearby") c.radio_nearby = val;
