@@ -29,7 +29,7 @@ static const Menu::Pal kLight{
     hex(0xFBE3E4), hex(0xB4232A), hex(0xA0585C), hex(0xFFE0E1), hex(0xF6F7F9, 242), hex(0x141A26, 204), hex(0xFFFFFF), hex(0x000000, 110)};
 
 enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY,
-            ICON_CHEV, ICON_CHECK, ICON_BANG, ICON_RADIO, ICON_PLAY, ICON_STOP, ICON_MIN, ICON_PREV, ICON_NEXT, ICON_PAUSE, ICON_PHONE, ICON_VIZ };
+            ICON_CHEV, ICON_CHECK, ICON_BANG, ICON_RADIO, ICON_PLAY, ICON_STOP, ICON_MIN, ICON_PREV, ICON_NEXT, ICON_PAUSE, ICON_PHONE, ICON_VIZ, ICON_ART };
 enum Style { ST_BUTTON = 0, ST_SEGMENT, ST_PANE, ST_TILE, ST_CHIP, ST_HEADER, ST_ROW, ST_TOGGLE, ST_DANGER, ST_XBTN, ST_DANGER_SM };   // ST_DANGER_SM: one-line two-tap button inside a list row
 
 int Menu::G(int a1080, int a720) const {
@@ -121,6 +121,7 @@ void Menu::build(const Model& m, int64_t now) {
         std::vector<B> bs = {{ID_MODE_AA, ICON_AA, Mode::FullAA, true, false}};
         if (m.camera_enabled) bs.push_back({ID_MODE_CAM, ICON_CAM, Mode::FullCam, true, false});      // camera_enable=0: no full-screen camera
         if (m.viz_available) bs.push_back({ID_MODE_VIZ, ICON_VIZ, Mode::FullAA, false, false});          // dance clips installed: the visualiser takes the place of Android Auto
+        if (m.art_available) bs.push_back({ID_MODE_ART, ICON_ART, Mode::FullAA, false, false});          // pictures installed: the art gallery takes the place of Android Auto
         if (m.camera_enabled || m.pane_energy || m.pane_radio) {                                     // window and split need a second pane: the camera, the Energy panel or the Radio panel
             bs.push_back({ID_MODE_PIP, ICON_PIP, Mode::Pip, true, false});
             bs.push_back({ID_MODE_SPLIT, ICON_SPLIT, Mode::Split, true, false});
@@ -223,7 +224,7 @@ void Menu::build(const Model& m, int64_t now) {
                 if (bs[i].sepBefore) { x += kBarSepMargin; bar_divs_.push_back({x, y + (kBarTile - 32) / 2, 1, 32}); x += 1 + kBarSepMargin + kBarGap; }
                 const bool paneSel = swapsPane(m) && (bs[i].id == ID_MODE_ENERGY ? m.pane_energy : bs[i].id == ID_RADIO_OPEN ? m.pane_radio : bs[i].id == ID_MODE_CAM ? !m.pane_energy && !m.pane_radio : false);   // Window / Split: the icon of what the pane shows is lit
                 const bool mainShown = m.mode == Mode::FullAA || m.mode == Mode::Pip || m.mode == Mode::Split;     // the main picture (Android Auto or the visualiser) is on screen
-                const bool sel = bs[i].id == ID_PRECOND ? m.precond != 0 : bs[i].id == ID_MODE_VIZ ? m.viz_main && mainShown : bs[i].id == ID_MODE_AA ? !m.viz_main && mainShown : paneSel || (bs[i].isMode && m.mode == bs[i].md);
+                const bool sel = bs[i].id == ID_PRECOND ? m.precond != 0 : bs[i].id == ID_MODE_VIZ ? m.viz_main && mainShown : bs[i].id == ID_MODE_ART ? m.art_main && mainShown : bs[i].id == ID_MODE_AA ? !m.viz_main && !m.art_main && mainShown : paneSel || (bs[i].isMode && m.mode == bs[i].md);
                 add(bs[i].id, {x, y, kBarTile, kBarTile}, "", 0, sel, true, bs[i].ic, ST_TILE);
                 x += kBarTile + kBarGap;
             }
@@ -735,6 +736,12 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
         c.line(X(0.50), Y(0.38), X(0.20), Y(0.52), th, col);
         c.line(X(0.48), Y(0.58), X(0.30), Y(0.92), th, col);
         c.line(X(0.48), Y(0.58), X(0.72), Y(0.74), th, col); c.line(X(0.72), Y(0.74), X(0.80), Y(0.93), th, col);
+        break; }
+    case ICON_ART: {       // a framed picture: sun and two hills
+        c.strokeRoundRect(R(0.10, 0.18, 0.80, 0.64), u * 0.06, t, col);
+        c.fillRoundRect(R(0.62, 0.30, 0.14, 0.14), u * 0.07, col);
+        c.fillTriangle(X(0.16), Y(0.76), X(0.40), Y(0.44), X(0.64), Y(0.76), col);
+        c.fillTriangle(X(0.46), Y(0.76), X(0.66), Y(0.54), X(0.84), Y(0.76), col.withAlpha(alpha * 0.6));
         break; }
     case ICON_PLAY: c.fillTriangle(X(0.30), Y(0.18), X(0.30), Y(0.82), X(0.82), Y(0.50), col); break;
     case ICON_STOP: c.fillRoundRect(R(0.22, 0.22, 0.56, 0.56), u * 0.08, col); break;
@@ -1634,8 +1641,9 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_KEY_SYM: it.kind = Intent::WifiSym; break;
     case ID_KEY_SHOW: it.kind = Intent::WifiShow; break;
     case ID_KEY_GO: it.kind = Intent::WifiGo; break;
-    case ID_MODE_AA: if (m.viz_main) { it.kind = Intent::SetMain; it.i = 0; } else setMode(Mode::FullAA); break;     // with the visualiser as the main picture this switches back to Android Auto
+    case ID_MODE_AA: if (m.viz_main || m.art_main) { it.kind = Intent::SetMain; it.i = 0; } else setMode(Mode::FullAA); break;     // with the visualiser as the main picture this switches back to Android Auto
     case ID_MODE_VIZ: it.kind = Intent::SetMain; it.i = 1; break;
+    case ID_MODE_ART: it.kind = Intent::SetMain; it.i = 2; break;
     case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon shows the camera in the pane (and hides the panels)
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
     case ID_MODE_PIP: setMode(Mode::Pip); break;

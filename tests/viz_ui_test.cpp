@@ -11,6 +11,7 @@
 #include "../src/Config.h"
 #include "../src/compositor/Compositor.h"
 #include "../src/ui/UiController.h"
+#include "png_fixture.h"
 using namespace ui;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -66,6 +67,25 @@ int main(int argc, char** argv) {
             ui->command("mode cam"); wait(300); wake(*ui); CHECK(!ui->buttonSelected(ID_MODE_AA) && !ui->buttonSelected(ID_MODE_VIZ));   // the camera is up: neither is shown
         }
         ui->stop();                                                                      // leaving the process with the player up must not hang or crash
+    }
+    {   // the art gallery: not offered without pictures; with them it is a third main picture beside Android Auto and the visualiser, lit on the pill, and exclusive with the visualiser
+        cfg.gallery_dir = dir + "/gallery";
+        { auto ui = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); ui->start(); wait(300);
+          CHECK(!ui->modelSnapshot().art_available); ui->setArtMain(true); wait(200); CHECK(!ui->modelSnapshot().art_main && !ui->galleryRunning()); ui->stop(); }
+        (void)!system(("mkdir -p " + cfg.gallery_dir).c_str()); CHECK(writePng(cfg.gallery_dir + "/1-Red.png", 160, 90, 255, 0, 0));
+        auto ui = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); ui->start(); wait(300);
+        CHECK(ui->modelSnapshot().art_available && !ui->modelSnapshot().art_main && !ui->galleryRunning());
+        ui->command("mode aa"); ui->setArtMain(true); wait(500); CHECK(ui->modelSnapshot().art_main && ui->galleryRunning() && !ui->vizRunning());
+        ui->command("mode split"); wait(500); CHECK(ui->galleryRunning());
+        ui->command("mode cam"); wait(300); CHECK(!ui->galleryRunning());                                           // the camera hides the main picture: the slideshow stops
+        ui->command("mode pip"); wait(500); CHECK(ui->galleryRunning());
+        ui->setVizMain(true); wait(400); CHECK(!ui->modelSnapshot().art_main && ui->modelSnapshot().viz_main && !ui->galleryRunning() && ui->vizRunning());   // one source at a time
+        ui->setArtMain(true); wait(400); CHECK(!ui->modelSnapshot().viz_main && ui->galleryRunning() && !ui->vizRunning());
+        ui->command("mode split"); wait(300); wake(*ui);
+        CHECK(ui->buttonSelected(ID_MODE_ART) && !ui->buttonSelected(ID_MODE_AA) && !ui->buttonSelected(ID_MODE_VIZ));
+        tap(*ui, ID_MODE_AA); CHECK(!ui->modelSnapshot().art_main && !ui->galleryRunning() && ui->mode() == Mode::Split);   // back to Android Auto, still Split
+        tap(*ui, ID_MODE_ART); CHECK(ui->modelSnapshot().art_main && ui->galleryRunning() && ui->buttonSelected(ID_MODE_ART));
+        ui->stop();
     }
     std::string rm = "rm -rf " + dir; (void)!system(rm.c_str());
     std::printf(fails ? "FAILED: %d\n" : "ALL PASSED\n", fails); return fails ? 1 : 0;
