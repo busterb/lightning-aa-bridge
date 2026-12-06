@@ -13,6 +13,8 @@
 #include "../compositor/UiBlend.h"
 #include "Placeholder.h"
 #include "../vehicle/Merge.h"
+#include "../radio/StreamUrl.h"
+#include "../radio/Stations.h"
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -39,6 +41,7 @@ UiController::UiController(const Config& cfg, std::shared_ptr<Compositor> comp)
     camCropAlign() = cfg_.cam_crop_align;
     { std::ifstream b("/etc/aa-bridge-build"); std::getline(b, build_tag_); while (!build_tag_.empty() && (build_tag_.back() == '\n' || build_tag_.back() == '\r' || build_tag_.back() == ' ')) build_tag_.pop_back(); }
     loadPrefs(cfg_.prefs_path, prefs_);
+    pane_pref_ = prefs_.pane_content;
     mode_ = prev_mode_ = allowedMode(prefs_.start_last ? prefs_.last_mode : prefs_.start_mode);
     camera_ = cfg_.camera_test;      // every real camera starts OFFLINE (placeholder) and goes live when its first frame arrives (Compositor watchdog)
     phone_ = cfg_.phone_test;       // real phone presence comes from HeadUnit later
@@ -506,7 +509,7 @@ Model UiController::modelLocked() const {
           << "   Sent to phone: " << (sent_driving_ < 0 ? 0 : sent_driving_) << (sent_night_ == 1 ? " / night" : " / day");
         m.truck_line1 = a.str(); m.truck_line2 = b.str();
     }
-    m.camera_enabled = cfg_.camera_enable; m.pane_energy = paneEnergy(); m.energy_shown = cfg_.obd_enable; if (m.energy_shown) fillEnergyLocked(m);
+    m.camera_enabled = cfg_.camera_enable; m.pane_energy = paneEnergy(); m.pane_radio = paneContent() == PaneContent::Radio; m.pane_can_energy = cfg_.obd_enable; m.pane_can_radio = cfg_.radio_enable; m.energy_shown = cfg_.obd_enable; if (m.energy_shown) fillEnergyLocked(m);
     m.precond_shown = cfg_.precondition_button; m.precond = precond_; m.base_art = comp_->baseArt(); m.pip_corners = cfg_.pip_corners; m.corner_restore = cfg_.pip_corner_restore && comp_->uiBlender(); m.pip_dragging = pipd_ == PipDrag::Dragging || pinch_ != Pinch::None;   // window moving/resizing: no corner covers (they would trail)
     m.mode = mode_; m.prefs = prefs_; m.phone = phone_; m.camera = camera_; m.moving = moving_; m.layout = layout_;
     Prefs full = prefs_; full.roi = Roi(); full.cam_zoom = 1.0; full.cam_fill = false;
@@ -517,13 +520,30 @@ Model UiController::modelLocked() const {
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
     m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
-    m.audio_active = cfg_.relay_audio; m.audio_pref = prefs_.audio_relay;
-    m.audio_pending = prefs_.audio_relay >= 0 && ((prefs_.audio_relay == 1) != cfg_.relay_audio);
+    m.phones_available = (bool)phone_reset_; m.phones_msg = phones_msg_;
     if (menu_.screen() == Screen::ObdPair) {
         if (pairer_) obd_shown_ = pairer_->state(); else obd_shown_ = ObdPairState();
         m.obd_scanning = obd_shown_.phase == ObdPairState::Scanning; m.obd_pairing = obd_shown_.phase == ObdPairState::Pairing; m.obd_msg = obd_shown_.message;
         if (!pairer_) m.obd_msg = "Bluetooth is not available";
         for (const auto& d : obd_shown_.devices) m.obd_devs.push_back({d.name, d.addr, d.rssi, d.obd_like});
+    }
+    m.radio_available = (bool)radio_;
+    if (radioShownLocked()) {
+        const RadioState rs = radio_->state();
+        radio_rows_ = radioList(rs);
+        const std::string cur = rs.url.empty() ? prefs_.radio_last : rs.url;
+        const bool on = rs.phase == RadioState::Connecting || rs.phase == RadioState::Playing;
+        m.radio_phase = rs.phase == RadioState::Connecting ? 1 : rs.phase == RadioState::Playing ? 2 : rs.phase == RadioState::Error ? 3 : 0;
+        for (const auto& r : radio_rows_) if (!cur.empty() && r.url == cur) { m.radio_name = r.name; }
+        m.radio_has_station = !cur.empty() || !radio_rows_.empty();
+        m.radio_title = rs.phase == RadioState::Playing ? rs.title : "";
+        m.radio_msg = rs.message;
+        if (rs.phase == RadioState::Error && wifi_ && wifi_->state().current.empty()) m.radio_msg = "No internet: connect to Wi-Fi in Settings";
+        m.radio_searching = rs.searching; (void)on;
+        const int per = kRadioPerPage, n = (int)radio_rows_.size();
+        m.radio_pages = std::max(1, (n + per - 1) / per);
+        m.radio_page = std::clamp(radio_page_, 0, m.radio_pages - 1);
+        for (int i = m.radio_page * per; i < n && i < (m.radio_page + 1) * per; ++i) m.radio_rows.push_back({radio_rows_[i].name, !cur.empty() && radio_rows_[i].url == cur});
     }
     m.wifi_available = (bool)wifi_;
     if (wifi_ && (menu_.screen() == Screen::Wifi || menu_.screen() == Screen::Settings)) {
@@ -593,12 +613,15 @@ void UiController::reshapeTickLocked(int64_t now) {      // the phone never answ
 }
 void UiController::applyLayoutOnlyLocked() {
     Mode m = mode_; Prefs p = prefs_; bool ph = phone_ && !(m == Mode::Split && (split_drag_ || split_hold_)), cam = camera_ && !(m == Mode::Split && split_drag_);   // Split drag: both panes are placeholders while the finger is down (the camera is resized ONCE, on release); the phone pane stays a placeholder until the phone has laid out for the final size
-    if (split_drag_ && m == Mode::Split) p.split_ratio = std::clamp(split_frac_, 0.25, 0.75);
+    if (split_drag_ && m == Mode::Split) p.split_ratio = std::clamp(split_frac_, kSplitMin, kSplitMax);
+    if (panePanel() && (m == Mode::Pip || m == Mode::Split)) cam = false;          // the second pane is a drawn panel (Energy / Radio): the camera picture is not shown there
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
-    const int paneW = paneEnergy() ? 640 : cfg_.camera_width, paneH = paneEnergy() ? 360 : cfg_.camera_height;   // the Energy panel is laid out like a 16:9 picture
+    const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
+    const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
+    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture
     const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_;      // phone_: its first picture is up (the session is ready for control messages)
-    layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, paneEnergy());
-    if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, paneEnergy());
+    layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
+    if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, panel);
     // phone re-layout bookkeeping (margins are in the codec frame: window offset + what is left of it)
     const int FW = cfg_.video_width, FH = cfg_.video_height, pane_h = layout_.phone_pane.h;
     const bool frozen = m == Mode::Split && (split_drag_ || split_pending_);          // divider being dragged / settling: no requests to the phone until the commit
@@ -607,7 +630,7 @@ void UiController::applyLayoutOnlyLocked() {
         reshape_ = Reshape::Requested; reshape_h_ = pane_h; reshape_ms_ = nowMs();
         std::cout << "[Ui] split reshape: asking the phone for a " << vw_ << "x" << pane_h << " UI (margins l" << vx_ << " r" << std::max(0, FW - vx_ - vw_) << " t" << vy_ << " b" << std::max(0, FH - vy_ - pane_h) << ")" << std::endl;
         ui_config_cb_(vx_, std::max(0, FW - vx_ - vw_), vy_, std::max(0, FH - vy_ - pane_h));
-        layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, false, paneEnergy());
+        layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, false, panel);
     } else if (!want && (reshape_ == Reshape::Requested || reshape_ == Reshape::Accepted)) {
         if (phone_session_ && ui_config_cb_) { std::cout << "[Ui] split reshape: leaving Split, restoring the full window layout" << std::endl; ui_config_cb_(vx_, std::max(0, FW - vx_ - vw_), vy_, std::max(0, FH - vy_ - vh_)); reshape_ = Reshape::Restoring; reshape_ms_ = nowMs(); restore_tries_ = 1; }
         else { reshape_ = Reshape::None; reshape_h_ = 0; }
@@ -809,7 +832,7 @@ void UiController::onTouchLocked(int x, int y, int action, const TouchFrame* fra
         break;
     case Target::Camera:                                  // the camera picture takes no taps (window buttons do that); full-screen: drag pans a zoomed view
         if (woke) renderOverlayLocked();                  // window buttons appear on the first touch
-        if ((mode_ == Mode::FullCam || mode_ == Mode::Split) && !zone_edit_) panLocked(r.ox, r.oy, action);
+        if (camPaneShown() && !zone_edit_) panLocked(r.ox, r.oy, action);
         else if (mode_ == Mode::Pip && !zone_edit_) dragPipLocked(r.ox, r.oy, action);
         break;
     case Target::Ui:
@@ -856,7 +879,7 @@ bool UiController::pinchLocked(const TouchFrame& f) {
         return true;
     }
     // start (full-screen camera): second finger down while the first one is on the camera picture -> pinch zoom
-    if (raw == 5 && pts.size() >= 2 && (mode_ == Mode::FullCam || mode_ == Mode::Split) && !zone_edit_ && camera_ && menu_.screen() != Screen::Settings && menu_.screen() != Screen::Debug && menu_.screen() != Screen::ObdPair && menu_.screen() != Screen::Wifi && menu_.screen() != Screen::WifiKey
+    if (raw == 5 && pts.size() >= 2 && camPaneShown() && !zone_edit_ && camera_ && menu_.screen() != Screen::Settings && menu_.screen() != Screen::Debug && menu_.screen() != Screen::ObdPair && menu_.screen() != Screen::Wifi && menu_.screen() != Screen::WifiKey
         && router_.currentTarget() == Target::Camera) {
         double d = dist(pts[0], pts[1]);
         if (d < 12) return false;
@@ -980,6 +1003,38 @@ bool UiController::obdPairTickLocked() {
     return menu_.screen() == Screen::ObdPair || menu_.screen() == Screen::Settings;
 }
 
+bool UiController::radioTickLocked() {
+    if (!radio_) return false;
+    const unsigned sn = radio_->serial();
+    if (sn == radio_serial_) return false;
+    radio_serial_ = sn;
+    return radioShownLocked();
+}
+
+std::vector<UiController::RadioRow> UiController::radioList(const RadioState& s) const {
+    std::vector<RadioRow> out;                                                 // the stations in the order of the lists (stations.conf first, then the Nearby ones)
+    for (const auto& st : s.stations) out.push_back({st.name, st.url});
+    return out;
+}
+
+bool UiController::radioStep(int dir) {
+    std::lock_guard<std::mutex> l(m_);
+    if (!radio_) return false;
+    const RadioState rs = radio_->state();
+    if (rs.phase == RadioState::Idle) return false;
+    const auto rows = radioList(rs); const int n = (int)rows.size();
+    if (n > 0) {
+        int idx = -1; for (int i = 0; i < n; ++i) if (rows[i].url == rs.url) { idx = i; break; }
+        radioPlayLocked(rows[idx < 0 ? (dir > 0 ? 0 : n - 1) : (idx + dir + n) % n].url);
+    }
+    return true;                                                               // the radio is on: the key is ours even with nothing to step to
+}
+
+void UiController::radioPlayLocked(const std::string& url) {
+    if (!radio_ || !radio::validStreamUrl(url)) return;
+    radio_->play(url); prefs_.radio_last = url; saveLaterLocked();
+}
+
 bool UiController::wifiTickLocked() {
     if (menu_.screen() != Screen::WifiKey && !wifi_pw_.empty()) { std::fill(wifi_pw_.begin(), wifi_pw_.end(), '\0'); wifi_pw_.clear(); }   // the keyboard was left some other way
     if (!wifi_) return false;
@@ -1032,7 +1087,30 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::OpenTrip: { const auto items = tripItemsLocked(); const size_t k = (size_t)trip_page_ * 6 + (size_t)std::max(0, it.i); if (k < items.size()) { trip_sel_ = true; trip_sel_id_ = items[k].id; } break; }
     case Intent::TripBack: trip_sel_ = false; break;
     case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 3); trip_sel_ = false; trip_page_ = 0; if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
-    case Intent::SetAudioRelay: prefs_.audio_relay = it.i ? 1 : 0; save = true; std::cout << "[Ui] USER SET: phone audio through the truck " << (it.i ? "ON" : "OFF") << " (applies after a restart)" << std::endl; break;
+    case Intent::SetPane: if (it.i >= 0 && it.i <= 2) { prefs_.pane_content = it.i; pane_pref_ = it.i; save = true; std::cout << "[Ui] second pane: " << (it.i == 0 ? "camera" : it.i == 1 ? "Energy" : "Radio") << std::endl; } break;
+    case Intent::OpenRadio: radio_page_ = 0; break;
+    case Intent::RadioPage: radio_page_ = std::max(0, it.i); break;
+    case Intent::RadioNearby: if (radio_) radio_->refreshNearby(); break;
+    case Intent::RadioToggle: if (radio_) {
+        const RadioState rs = radio_->state();
+        if (rs.phase != RadioState::Idle) radio_->stop();                                // connecting, playing, or retrying after an error
+        else { const auto rows = radioList(rs); const std::string u = !rs.url.empty() ? rs.url : !prefs_.radio_last.empty() ? prefs_.radio_last : rows.empty() ? std::string() : rows.front().url; if (!u.empty()) radioPlayLocked(u); }
+        } break;
+    case Intent::RadioPlayRow: {            // the row the user tapped, from the list as it was drawn
+        const size_t k = (size_t)radio_page_ * kRadioPerPage + (size_t)std::max(0, it.i);
+        if (radio_ && k < radio_rows_.size()) radioPlayLocked(radio_rows_[k].url);
+        } break;
+    case Intent::ForgetPhones:
+        if (phone_reset_ && !phones_busy_) {
+            phones_busy_ = true; phones_msg_ = "Forgetting the paired phones..."; phones_dirty_ = true;
+            std::cout << "[Ui] USER REQUESTED: forget every paired phone (Settings)" << std::endl;
+            phone_reset_([this](int n) {
+                std::lock_guard<std::mutex> l(m_);
+                phones_busy_ = false; phones_dirty_ = true;
+                phones_msg_ = n < 0 ? "Could not reach Bluetooth" : n == 0 ? "No paired phones to forget" : "Forgot " + std::to_string(n) + (n == 1 ? " phone" : " phones") + ". Now remove AA-Bridge from the phone's Bluetooth list and pair again";
+            });
+        }
+        break;
     case Intent::OpenObdPair: if (pairer_ && cfg_.obd_port.empty()) pairer_->startScan(); break;
     case Intent::CloseObdPair: if (pairer_) pairer_->stopScan(); break;
     case Intent::ObdScan: if (pairer_ && cfg_.obd_port.empty()) { if (it.i) pairer_->startScan(); else pairer_->stopScan(); } break;
@@ -1095,7 +1173,7 @@ void UiController::splitDragLocked(int ox, int oy, Action a) {
     const double raw = vh_ > 0 ? (double)oy / vh_ : 0.5;
     if (a == Action::Down) {
         if (mode_ != Mode::Split || !splitDragOn()) return;
-        split_drag_ = true; split_pending_ = false; split_hold_ = true; split_frac_ = std::clamp(raw, 0.25, 0.75); split_edge_ = 0;
+        split_drag_ = true; split_pending_ = false; split_hold_ = true; split_frac_ = std::clamp(raw, kSplitMin, kSplitMax); split_edge_ = 0;
         std::cout << "[Ui] split drag start (phone share " << (int)(prefs_.split_ratio * 100 + 0.5) << "%)" << std::endl;
         applyLocked();
         return;
@@ -1103,7 +1181,7 @@ void UiController::splitDragLocked(int ox, int oy, Action a) {
     if (!split_drag_) return;
     if (a == Action::Move) {
         const int edge = raw < 0.10 ? -1 : raw > 0.90 ? 1 : 0;
-        const double f = std::clamp(raw, 0.25, 0.75);
+        const double f = std::clamp(raw, kSplitMin, kSplitMax);
         if (std::fabs(f - split_frac_) < 0.004 && edge == split_edge_) return;
         split_frac_ = f; split_edge_ = edge;
         if (now - split_render_ms_ >= 80) { split_render_ms_ = now; applyLayoutOnlyLocked(); renderOverlayLocked(); } else zoom_dirty_ = true;   // the loop flushes the last step; 80 ms: an overlay redraw costs ~30 ms on the Pi
@@ -1163,7 +1241,7 @@ void UiController::commandLocked(const std::string& line, bool& save, bool& ok) 
     else if (c == "corner") { Corner x; if ((ok = parseCorner(a, x))) { prefs_.pip_corner = x; cornerPos(x, prefs_.pip_px, prefs_.pip_py); save = true; } }
     else if (c == "size") { PipSize x; if ((ok = parseSize(a, x))) { prefs_.pip_size = x; prefs_.pip_frac = pipWidthFraction(x); save = true; }
                             else { try { double f = std::stod(a); prefs_.pip_frac = finiteOr(f, kPipMinFrac, kPipMaxFrac, prefs_.pip_frac); prefs_.pip_size = nearestPipSize(prefs_.pip_frac); ok = true; save = true; } catch (...) {} } }
-    else if (c == "split") { try { double x = std::stod(a); prefs_.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.0 : finiteOr(x, 0.25, 0.75, prefs_.split_ratio); save = true; } catch (...) { ok = false; } }
+    else if (c == "split") { try { double x = std::stod(a); prefs_.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.0 : finiteOr(x, kSplitMin, kSplitMax, prefs_.split_ratio); save = true; } catch (...) { ok = false; } }
     else if (c == "autocam") { prefs_.auto_cam_reverse = (a == "1"); save = true; }
     else if (c == "theme") { if (a == "auto") prefs_.theme = 0; else if (a == "dark") prefs_.theme = 1; else if (a == "light") prefs_.theme = 2; else ok = false; save = ok; }
     else if (c == "roi") {
@@ -1244,6 +1322,8 @@ void UiController::loop() {
         bool changed = menu_.tick(now);
         if (obdPairTickLocked()) changed = true;
         if (wifiTickLocked()) changed = true;
+        if (radioTickLocked()) changed = true;
+        if (phones_dirty_) { phones_dirty_ = false; if (menu_.screen() == Screen::Settings) changed = true; }
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
@@ -1302,7 +1382,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "pip_py") p.pip_py = finiteOr(std::stod(v), 0.0, 1.0, p.pip_py);
             else if (k == "pip_size") { parseSize(v, p.pip_size); p.pip_frac = pipWidthFraction(p.pip_size); }
             else if (k == "pip_frac") { p.pip_frac = finiteOr(std::stod(v), kPipMinFrac, kPipMaxFrac, p.pip_frac); p.pip_size = nearestPipSize(p.pip_frac); }
-            else if (k == "split_h") { double x = std::stod(v); p.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.5 : finiteOr(x, 0.25, 0.75, p.split_ratio); }   // old files used split_ratio (a width): ignored
+            else if (k == "split_h") { double x = std::stod(v); p.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.5 : finiteOr(x, kSplitMin, kSplitMax, p.split_ratio); }   // old files used split_ratio (a width): ignored
             else if (k == "auto_cam_reverse") p.auto_cam_reverse = (v == "1");
             else if (k == "dbg_gear") p.dbg_gear = std::clamp(std::stoi(v), 0, 3);
             else if (k == "dbg_driving") p.dbg_driving = std::clamp(std::stoi(v), 0, 2);
@@ -1318,7 +1398,8 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_zoom") p.cam_zoom = finiteOr(std::stod(v), 1.0, 4.0, p.cam_zoom);
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
-            else if (k == "audio_relay") p.audio_relay = std::clamp(std::stoi(v), -1, 1);
+            else if (k == "pane_content") { const int n = std::stoi(v); p.pane_content = (n >= 0 && n <= 2) ? n : -1; }   // anything else is "automatic", not the nearest choice
+            else if (k == "radio_last") { if (radio::validStreamUrl(v)) p.radio_last = v; }
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
         } catch (...) {}
     }
@@ -1335,7 +1416,8 @@ bool UiController::savePrefs(const std::string& path, const Prefs& p) {
         << "\ndbg_gear=" << p.dbg_gear << "\ndbg_driving=" << p.dbg_driving << "\ndbg_night=" << p.dbg_night << "\nstart_settings=" << (p.start_settings ? 1 : 0) << "\nstart_last=" << (p.start_last ? 1 : 0) << "\nlast_mode=" << modeName(p.last_mode) << "\ncam_fill=" << (p.cam_fill ? 1 : 0) << "\ncam_mirror=" << (p.cam_mirror ? 1 : 0) << "\ncam_flip=" << (p.cam_flip ? 1 : 0)
         << "\ncam_zoom=" << p.cam_zoom << "\ncam_center=" << p.cam_cx << " " << p.cam_cy << "\ntheme=" << p.theme << "\nsplit_drag=" << (p.split_drag ? 1 : 0) << "\n";
       if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n";
-      if (p.audio_relay >= 0) f << "audio_relay=" << p.audio_relay << "\n"; }
+      if (p.pane_content >= 0) f << "pane_content=" << p.pane_content << "\n";
+      if (!p.radio_last.empty()) f << "radio_last=" << p.radio_last << "\n"; }
     // Durable replace: the data must be on the card BEFORE the rename, otherwise a power cut right after a settings change can leave a
     // renamed-but-empty prefs file (all settings lost). Then the directory entry is synced too.
     { int fd = ::open(tmp.c_str(), O_RDONLY); if (fd >= 0) { ::fsync(fd); ::close(fd); } }

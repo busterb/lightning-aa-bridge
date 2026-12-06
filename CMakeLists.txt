@@ -70,6 +70,7 @@ set(AA_UI_SOURCES
     src/ui/Gfx.cpp
     src/ui/FontData.cpp
     src/ui/IconData.cpp
+    src/ui/Image.cpp
     src/ui/Placeholder.cpp
     src/ui/PlaceholderData.cpp
     src/trip/TripLog.cpp
@@ -82,6 +83,8 @@ add_executable(aa-bridge
     src/headunit/BtBootstrap.cpp
     src/headunit/BtObdPairer.cpp
     src/headunit/NmWifi.cpp
+    src/radio/RadioPlayer.cpp
+    src/radio/RadioController.cpp
     src/btcall/CallBridge.cpp
     src/NavDecode.cpp
     src/device/Device.cpp
@@ -191,6 +194,27 @@ target_link_libraries(btproxy-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::
 add_executable(aacall-test tests/aacall_test.cpp)
 target_link_libraries(aacall-test pthread)
 
+# Internet-radio player: PCM format/pacing, reconnect, station switch, title tag, URL policy (GStreamer test source, no network)
+add_executable(radio-player-test tests/radio_player_test.cpp src/radio/RadioPlayer.cpp)
+target_include_directories(radio-player-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS})
+target_link_libraries(radio-player-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} pthread)
+
+# The radio controller: player + AvRelay gate + station lists + the Nearby helper process (GStreamer test source, fake helper scripts, no network)
+add_executable(radio-controller-test tests/radio_controller_test.cpp src/radio/RadioController.cpp src/radio/RadioPlayer.cpp)
+target_include_directories(radio-controller-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS})
+target_link_libraries(radio-controller-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} pthread)
+
+# Station lists (the line format, refusals, merge) and the radio config keys: header-only code
+add_executable(radio-stations-test tests/radio_stations_test.cpp)
+
+# Radio pane and page through UiController with a fake radio
+add_executable(radio-ui-test tests/radio_ui_test.cpp ${AA_UI_SOURCES})
+target_include_directories(radio-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(radio-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
+# Second-pane content resolver (camera / Energy / Radio): header-only
+add_executable(pane-content-test tests/pane_content_test.cpp)
+
 add_executable(sdreq-test tests/sdreq_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(sdreq-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(sdreq-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
@@ -200,12 +224,14 @@ add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cp
 target_include_directories(obd-pair-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(obd-pair-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
 add_executable(gfx-fill-test tests/gfx_fill_test.cpp src/ui/Gfx.cpp src/ui/FontData.cpp)
+add_executable(image-test tests/image_test.cpp src/ui/Image.cpp)
+add_executable(cluster-text-test tests/cluster_text_test.cpp)
+add_executable(rawrelay-test tests/rawrelay_test.cpp)
+add_executable(stall-watch-test tests/stall_watch_test.cpp)
+target_link_libraries(rawrelay-test pthread)
 add_executable(wifi-test tests/wifi_test.cpp src/headunit/NmWifi.cpp ${AA_UI_SOURCES})
 target_include_directories(wifi-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(wifi-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
-add_executable(audio-toggle-test tests/audio_toggle_test.cpp ${AA_UI_SOURCES})
-target_include_directories(audio-toggle-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
-target_link_libraries(audio-toggle-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(vehicle-test tests/vehicle_test.cpp src/vehicle/Decode.cpp)
 target_include_directories(vehicle-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(vehicle-test AAPProto::aap_protobuf ${Protobuf_LIBRARIES} pthread)

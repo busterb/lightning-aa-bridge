@@ -15,7 +15,6 @@ run tripstore timeout 90 $Q ./tripstore-test /tmp/aa-fixture-trips
 run toast timeout 120 $Q ./toast-test
 run energytabs timeout 120 $Q ./energy-tabs-test
 run tripsui timeout 180 $Q ./trips-ui-test
-run audiotoggle timeout 120 $Q ./audio-toggle-test
 run gest     timeout 200 $Q ./aa-compositor-test 1280 720 60 gest
 run pipdrag  timeout 200 $Q ./aa-compositor-test 1280 720 60 pipdrag
 run basecheck timeout 280 $Q ./aa-compositor-test 1280 720 60 basecheck 6
@@ -40,12 +39,19 @@ run media-e2e timeout 150 $Q ./media-e2e-test $C/md_cert.pem $C/md_key.pem $KK/h
 run sensor-e2e timeout 150 $Q ./sensor-e2e-test $C/md_cert.pem $C/md_key.pem $KK/hu_cert.pem $KK/hu_key.pem
 run hfp timeout 100 $Q ./hfp-test
 run aacall timeout 60 $Q ./aacall-test
+run radioplayer timeout 120 $Q ./radio-player-test
+run radiostations timeout 60 $Q ./radio-stations-test
+run radiocontroller timeout 120 $Q ./radio-controller-test
+run panecontent timeout 60 $Q ./pane-content-test
+run radioui timeout 180 $Q ./radio-ui-test
+echo "stations-helper: $(cd .. && python3 -I tests/stations_helper_test.py 2>&1 | tail -1)"
 run callbridge timeout 120 $Q ./callbridge-test
 run callsim timeout 90 $Q ./callsim-test
 run silence  timeout 120 $Q ./silence-test $C/md_cert.pem $C/md_key.pem
 echo "wifiwatch: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/wifiwatch_test.cpp -o /tmp/wifiwatch_test && /tmp/wifiwatch_test 2>&1 | tail -1)"
 echo "navrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/navrelay_test.cpp -o /tmp/navrelay_test && /tmp/navrelay_test 2>&1 | tail -1)"
 echo "avrelay: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/avrelay_test.cpp -o /tmp/avrelay_test && /tmp/avrelay_test 2>&1 | tail -1)"
+echo "avrelay-radio: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/avrelay_radio_test.cpp -o /tmp/avrelay_radio_test && /tmp/avrelay_radio_test 2>&1 | tail -1)"
 echo "apwatch: $(cd .. && bash tests/apwatch_test.sh 2>&1 | tail -1)"
 echo "upload: $(cd .. && AA_FIXTURE_DB=/tmp/aa-fixture-trips python3 tests/upload_test.py 2>&1 | tail -1)"
 echo "install: $(cd .. && bash tests/install_test.sh 2>&1 | tail -1)"

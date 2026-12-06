@@ -12,7 +12,7 @@ static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 static void put(const std::string& p, const std::string& s) { std::ofstream f(p, std::ios::binary); f << s; }
 static bool sane(const Prefs& p) {
-    return std::isfinite(p.pip_frac) && p.pip_frac >= 0.15 && p.pip_frac <= 0.85 && std::isfinite(p.split_ratio) && (p.split_ratio == 0.0 || (p.split_ratio >= 0.25 && p.split_ratio <= 0.75)) &&
+    return std::isfinite(p.pip_frac) && p.pip_frac >= 0.15 && p.pip_frac <= 0.85 && std::isfinite(p.split_ratio) && (p.split_ratio == 0.0 || (p.split_ratio >= 0.25 && p.split_ratio <= 0.85)) &&
            std::isfinite(p.cam_zoom) && p.cam_zoom >= 1 && p.cam_zoom <= 4 && std::isfinite(p.cam_cx) && p.cam_cx >= 0 && p.cam_cx <= 1 && std::isfinite(p.cam_cy) && p.cam_cy >= 0 && p.cam_cy <= 1 &&
            std::isfinite(p.roi.x) && std::isfinite(p.roi.y) && std::isfinite(p.roi.w) && std::isfinite(p.roi.h) && p.roi.w > 0 && p.roi.h > 0 &&
            p.dbg_gear >= 0 && p.dbg_gear <= 3 && p.dbg_driving >= 0 && p.dbg_driving <= 2 && p.dbg_night >= 0 && p.dbg_night <= 2;
@@ -60,6 +60,11 @@ int main() {
             b.cam_fill && b.cam_mirror && b.cam_flip && std::fabs(b.cam_zoom - 2.25) < 1e-6 && std::fabs(b.cam_cx - 0.2) < 1e-6 && std::fabs(b.cam_cy - 0.8) < 1e-6 &&
             b.dbg_gear == 2 && b.dbg_driving == 1 && b.dbg_night == 2 && b.start_settings);
       CHECK(::access((f + ".tmp").c_str(), F_OK) != 0); }
+    // 6b. the last radio station round-trips; a hostile one (non-http URL, spaces) is dropped; old files that still carry radio_fav lines load and the lines are ignored
+    { Prefs a; a.radio_last = "http://b.example:8000/live.mp3?x=1"; CHECK(UiController::savePrefs(f, a)); Prefs b; CHECK(UiController::loadPrefs(f, b)); CHECK(b.radio_last == a.radio_last); }
+    { Prefs d; CHECK(d.radio_last.empty()); CHECK(UiController::savePrefs(f, d)); Prefs b; CHECK(UiController::loadPrefs(f, b)); CHECK(b.radio_last.empty()); }
+    { put(f, "radio_fav=https://ok.example/s\nradio_last=ftp://z/z\n"); Prefs p; CHECK(UiController::loadPrefs(f, p)); CHECK(p.radio_last.empty() && sane(p));
+      put(f, "radio_last=http://a b\n"); Prefs q; CHECK(UiController::loadPrefs(f, q)); CHECK(q.radio_last.empty()); }
     // 7. unwritable location: reports failure instead of crashing
     { Prefs a; CHECK(!UiController::savePrefs("/nonexistent-dir/x/prefs.conf", a)); }
     std::remove(f.c_str());

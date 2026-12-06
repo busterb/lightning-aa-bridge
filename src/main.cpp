@@ -13,7 +13,7 @@
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
 #include "headunit/NmWifi.h"
-#include "AudioPref.h"
+#include "radio/RadioController.h"
 #include "trip/Consumption.h"
 #include "trip/EventDetector.h"
 #include "vehicle/Merge.h"
@@ -23,6 +23,7 @@
 #include "trip/AsyncWriter.h"
 #include <ctime>
 #include "ui/UiController.h"
+#include "ui/Image.h"
 #include "btcall/AaCall.h"
 #include "headunit/WifiWatch.h"
 #include "Watchdog.h"
@@ -79,8 +80,6 @@ int main(int argc, char* argv[]) {
     std::cout << "[aa-bridge] Starting up" << std::endl;
 
     Config config = Config::load("/etc/aa-bridge/aa-bridge.conf");
-    { ui::Prefs p0; if (ui::UiController::loadPrefs(config.prefs_path, p0) && applyAudioPref(config, p0.audio_relay))
-          std::cout << "[aa-bridge] phone audio through the truck: " << (p0.audio_relay ? "ON" : "OFF") << " (the Settings choice overrides the config file)" << std::endl; }
     trace::enabled = config.log_trace != 0;
     if (config.log_max_mb > 0) std::thread([mb = config.log_max_mb] {
         for (;;) { sleep(30); if (logrotate::rotateIfLarge(1, (long long)mb * 1024 * 1024)) std::cout << "[aa-bridge] log rotated (previous part kept as aa-bridge.log.1)" << std::endl; }
@@ -119,7 +118,8 @@ int main(int argc, char* argv[]) {
     // Navigation channel hub: carries turn-by-turn / EV forecast / nav focus between the phone and the vehicle (config relay_nav)
     std::shared_ptr<AvRelay> av;
     if (config.relay_audio || config.relay_control) { av = std::make_shared<AvRelay>(); headunit->setAvRelay(av); device->setAvRelay(av); }   // audio, microphone and raw control messages
-    if (config.relay_media_status) { auto mr = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(mr); device->setMediaRelay(mr); }
+    std::shared_ptr<RawRelay> media_relay;
+    if (config.relay_media_status) { media_relay = std::make_shared<RawRelay>("Media"); headunit->setMediaRelay(media_relay); device->setMediaRelay(media_relay); media_relay->setPaging(config.cluster_page_ms); }
     std::shared_ptr<NavRelay> nav;
     if (config.relay_nav) { nav = std::make_shared<NavRelay>(config.nav_require_start); nav->setDecoder(explainNavMessage); headunit->setNavRelay(nav); device->setNavRelay(nav); }
 
@@ -165,6 +165,13 @@ int main(int argc, char* argv[]) {
             const std::string tmp = path + ".tmp"; { std::ofstream f(tmp); f << x << " " << y << " " << w << " " << h << "\n"; } std::rename(tmp.c_str(), path.c_str()); });
     }
     device->setGeometryCallback([&uictl](int w, int h) { uictl->setTouchGeometry(w, h); });
+    std::shared_ptr<radio::RadioController> radio_ctl;                               // internet radio (radio_enable): plays into the truck's MEDIA channel through the AvRelay gate
+    if (config.radio_enable) {
+        if (av && config.relay_audio) { radio_ctl = std::make_shared<radio::RadioController>(config, av); radio_ctl->setMediaRelay(media_relay); uictl->setRadio(radio_ctl); std::cout << "[aa-bridge] internet radio enabled (radio_enable=1)" << std::endl; }
+        else std::cout << "[aa-bridge] radio_enable needs relay_audio=1; the radio stays off" << std::endl;
+    }
+    uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones
+    ui::setArtDir(config.art_dir);
     uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)
@@ -178,7 +185,16 @@ int main(int argc, char* argv[]) {
     device->setVehicleSnapshotCallback([&uictl, veh_latest](const vehicle::Snapshot& s) { veh_latest->set(s); uictl->setVehicleSnapshot(s); });
     device->setVehicleCallback([&uictl, obdp](int what, int v) { uictl->setTruckSensor(what, v); if (obdp && what == 5 && v >= 0) obdp->setSpeedMps(v / 1000.0); });
     uictl->setPhoneSensorSink([&headunit](int driving_status, bool night) { headunit->setPhoneSensors(driving_status, night); });
-    if (config.relay_keys) device->setKeyCallback([&headunit](int kc, bool down, bool lp, int) { headunit->injectKey(kc, down, lp); });
+    if (config.relay_keys) {
+        if (radio_ctl) radio_ctl->setPhoneKeys([&headunit](int kc) { headunit->injectKey(kc, true, false); headunit->injectKey(kc, false, false); });   // radio on = phone player paused, radio off = resumed
+        auto swallow = std::make_shared<std::atomic<bool>>(false);                          // the Next / Prev press in progress belongs to the radio (its release must not reach the phone)
+        device->setKeyCallback([&headunit, &uictl, swallow](int kc, bool down, bool lp, int) {
+            if (kc == 87 || kc == 88) {                                                     // wheel Next / Previous: change station while the radio plays
+                if (down) swallow->store(!lp ? uictl->radioStep(kc == 87 ? 1 : -1) : swallow->load());
+                if (swallow->load()) return;
+            }
+            headunit->injectKey(kc, down, lp); });
+    }
     device->setTouchFrameCallback([&uictl](const TouchFrame& f) { uictl->onTouchFrame(f); });
 
     // Start in order: compositor first, then both AA sessions
