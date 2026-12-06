@@ -53,7 +53,7 @@ elif [ ! -f "$ROOT/etc/aa-bridge/hu_cert.pem" ]; then echo "first install: --hu-
 [ -z "$RT" ] || { [ -d "$RT/lib" ] && [ -d "$RT/gst" ] || { echo "--runtime-dir needs lib/ and gst/"; exit 2; }; }
 for f in scripts/aa-bridge-setup.sh scripts/aa-bridge-snapshot.sh scripts/aa-bridge-health.sh scripts/aa-bridge-apwatch.sh systemd/aa-bridge.service systemd/aa-bridge-btmon.service \
          systemd/journald.conf.d/persist.conf systemd/bluetooth/aa-bridge-nosap.conf scripts/aa-bridge-upload.py systemd/aa-bridge-upload.service systemd/aa-bridge-upload.timer systemd/aa-bridge-live.service \
-         systemd/NetworkManager/dispatcher.d/90-aa-bridge-upload systemd/telemetry.conf.example scripts/aa-bridge-stations.py systemd/stations.conf.example; do
+         systemd/NetworkManager/dispatcher.d/90-aa-bridge-upload systemd/telemetry.conf.example scripts/aa-bridge-stations.py systemd/stations.conf.example scripts/aa-bridge-door.py systemd/aa-bridge-door.service systemd/door.conf.example; do
   [ -f "$HERE/$f" ] || { echo "missing $HERE/$f (run this from a checkout of the repository)"; exit 2; }
 done
 sysd() { [ -n "$ROOT" ] || systemctl "$@"; }
@@ -62,7 +62,7 @@ inst() { install -D -m"$3" "$1" "$ROOT$2"; }
 
 step "packages"
 if [ -z "$ROOT" ]; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3 python3-pil libsqlite3-0
+  DEBIAN_FRONTEND=noninteractive apt-get install -y hostapd dnsmasq iw rfkill python3 python3-pil python3-cryptography libsqlite3-0
   systemctl disable --now hostapd dnsmasq 2>&1 || true
   systemctl mask hostapd 2>&1 || true
 fi
@@ -104,6 +104,10 @@ inst "$HERE/systemd/telemetry.conf.example" /etc/aa-bridge/telemetry.conf.exampl
 # internet radio: the Nearby lookup (Python, stdlib only; the bridge runs it as a separate process) and an example station list. Neither does anything until radio_enable=1.
 inst "$HERE/scripts/aa-bridge-stations.py" /usr/local/bin/aa-bridge-stations 755
 inst "$HERE/systemd/stations.conf.example" /etc/aa-bridge/stations.conf.example 644
+# gate / garage opener: the geofence watcher (does nothing until you create /etc/aa-bridge/door.conf from the example; it holds API keys)
+inst "$HERE/scripts/aa-bridge-door.py" /usr/local/bin/aa-bridge-door 755
+inst "$HERE/systemd/aa-bridge-door.service" /etc/systemd/system/aa-bridge-door.service 644
+inst "$HERE/systemd/door.conf.example" /etc/aa-bridge/door.conf.example 644
 # bitmap art for the UI (truck.png, station icons; see src/ui/Image.h): everything shipped in assets/art. Files you add to /etc/aa-bridge/art yourself are left alone.
 for f in "$HERE"/assets/art/*.png "$HERE"/assets/art/*.jpg; do [ -f "$f" ] && inst "$f" "/etc/aa-bridge/art/$(basename "$f")" 644; done
 mkdir -p "$ROOT/var/lib/aa-bridge" && chmod 750 "$ROOT/var/lib/aa-bridge"      # trips.db (trips, charges, queued GPS tracks) lives here
@@ -157,7 +161,11 @@ if [ -n "$ROOT" ]; then
   ln -sf /etc/systemd/system/aa-bridge.service "$ROOT/etc/systemd/system/multi-user.target.wants/aa-bridge.service"
   ln -sf /etc/systemd/system/aa-bridge-upload.timer "$ROOT/etc/systemd/system/timers.target.wants/aa-bridge-upload.timer"
   ln -sf /etc/systemd/system/aa-bridge-live.service "$ROOT/etc/systemd/system/multi-user.target.wants/aa-bridge-live.service"
-else systemctl enable aa-bridge.service aa-bridge-upload.timer aa-bridge-live.service; fi
+  ln -sf /etc/systemd/system/aa-bridge-door.service "$ROOT/etc/systemd/system/multi-user.target.wants/aa-bridge-door.service"
+else systemctl enable aa-bridge.service aa-bridge-upload.timer aa-bridge-live.service aa-bridge-door.service; fi
+# Faster start: cloud-init (first-boot provisioning) holds sysinit.target for ~2.7 s on every boot, and the truck gives up on a USB device that is slow to answer. Its work is done once the image has
+# booted; /etc/cloud/cloud-init.disabled switches it off and removing that file brings it back. e2scrub_reap (LVM snapshot clean-up) is of no use on a plain ext4 card.
+if [ -z "$ROOT" ]; then [ -d /etc/cloud ] && touch /etc/cloud/cloud-init.disabled; systemctl mask e2scrub_reap.service >/dev/null 2>&1 || true; fi
 echo "Telemetry: nothing is recorded or uploaded until you create /etc/aa-bridge/telemetry.conf (see telemetry.conf.example)."
 echo "DONE. Reboot to activate dwc2, the bluetoothd change and the service; wlan0 then becomes the phone's access point (keep Ethernet for SSH)."
 echo "After the reboot:  bluetoothctl show | grep -c 4de17a00   -> 1 means the AA Wireless profile registered"

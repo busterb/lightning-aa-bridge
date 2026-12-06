@@ -212,8 +212,8 @@ bool canMerge(const Record& a, const Record& b, int gap_s) {
 Record mergeRecords(const Record& a, const Record& b) {
     auto later = [](double x, double y, double none) { return y > none ? y : x; };           // b's end value when b has one, else a's
     Record m = a;
-    const double da = a.duration_s(), db = b.duration_s(), gap = (double)(b.start_wall_s - a.end_wall_s);
-    m.end_mono_ms = a.start_mono_ms + (int64_t)((da + gap + db) * 1000.0);                    // one timeline for the whole record, the parked gap included (a restart changes the boot's clock)
+    const double da = a.duration_s(), db = b.duration_s();
+    m.end_mono_ms = a.start_mono_ms + (int64_t)((da + db) * 1000.0);                          // the record's duration is the drives added up: the time parked in between is not driving (the wall times still span it)
     m.end_wall_s = b.end_wall_s; m.end_reason = b.end_reason; m.flags = a.flags | b.flags;
     m.soc_end = later(a.soc_end, b.soc_end, -0.5); m.kwh_rem_end = later(a.kwh_rem_end, b.kwh_rem_end, -0.5); m.odo_end_km = later(a.odo_end_km, b.odo_end_km, -0.5);
     m.t_ext_end_c = later(a.t_ext_end_c, b.t_ext_end_c, -900); m.t_pack_end_c = later(a.t_pack_end_c, b.t_pack_end_c, -900); m.t_pack_max_c = std::max(a.t_pack_max_c, b.t_pack_max_c);

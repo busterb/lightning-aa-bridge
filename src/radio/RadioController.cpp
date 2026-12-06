@@ -22,6 +22,7 @@ RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av)
         st_.message = ok ? "" : "Not connected to the truck";
         bump();
     };
+    av_->setRadioDuckPct(cfg.radio_duck_voice_pct);                                   // turned down while the phone listens for a voice command
     player_.hooks.pcm = [this](const uint8_t* p, size_t n) { av_->radioData((uint64_t)nowUs(), p, n); };
     player_.hooks.stop = [this] { av_->radioStop(); };
     player_.hooks.title = [this](const std::string& t) { { std::lock_guard<std::mutex> l(m_); if (st_.title == t) return; st_.title = t; bump(); } publishNowPlaying(); };

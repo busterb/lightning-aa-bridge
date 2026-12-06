@@ -136,7 +136,7 @@ class Upload(Base):
         log = self.run_up()
         states, tracks = self.state()
         self.assertEqual(states, {"t2": 1, "t1": 1, "c1": 1})
-        self.assertEqual(tracks, 0)                              # the GPS points are deleted once the server has them
+        self.assertEqual(tracks, 3)                              # the GPS points stay once the server has them: the truck screen's trip map needs them
         self.assertEqual([s[2] for s in Stub.seen], ["t2", "t1", "c1"])          # oldest first
         self.assertTrue(all(s[0] == "/v1/ingest" and s[1] == "Bearer " + TOKEN for s in Stub.seen))
         self.assertNotIn("SUPERSECRET", log)
@@ -160,7 +160,7 @@ class Upload(Base):
         self.mk("a", "b", "c", "d", points=2)
         Stub.answers = [409, 400, 422, 200]
         self.run_up()
-        self.assertEqual(self.state(), ({"a": 1, "b": 2, "c": 2, "d": 1}, 0))     # 409 and 200: sent; 400 and 422: this document is bad, never retried
+        self.assertEqual(self.state(), ({"a": 1, "b": 2, "c": 2, "d": 1}, 8))     # 409 and 200: sent; 400 and 422: this document is bad, never retried (every track stays)
 
     def test_wrong_url_or_token_strands_nothing(self):          # the old script moved everything away on a 404
         for code in (401, 403, 404, 405, 413, 415, 429, 500, 503, 302):

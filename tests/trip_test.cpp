@@ -195,7 +195,8 @@ int main() {
         const Record m = mergeRecords(a, b);
         CHECK(m.id == a.id && m.start_wall_s == a.start_wall_s && m.end_wall_s == b.end_wall_s && m.end_reason == "parked");
         CHECK(near(m.dist_km, a.dist_km + b.dist_km, 1e-9) && near(m.kwh_out, a.kwh_out + b.kwh_out, 1e-9) && near(m.max_kph, std::max(a.max_kph, b.max_kph), 1e-9));
-        CHECK(near(m.duration_s(), (b.end_wall_s - a.start_wall_s), 3));                                          // one timeline, the 30 minutes parked included
+        CHECK(near(m.duration_s(), a.duration_s() + b.duration_s(), 1e-6) && m.duration_s() < (b.end_wall_s - a.start_wall_s) - 1700);   // the drives added up: the 30 minutes parked in between are not driving time
+        CHECK(m.dist_km / (m.duration_s() / 3600.0) > (m.dist_km / ((b.end_wall_s - a.start_wall_s) / 3600.0)) * 3);                       // so the average speed is the speed while driving
         CHECK(m.soc_start == a.soc_start && m.soc_end == b.soc_end && m.odo_start_km == a.odo_start_km && m.odo_end_km == b.odo_end_km);
         CHECK(m.track.size() == a.track.size() + b.track.size() && m.track[a.track.size()].t_s >= (int)(b.start_wall_s - a.start_wall_s) - 1);   // b's points sit on a's timeline
         CHECK(m.coverage > 0.9 && !(m.flags & F_LOW_COVERAGE));                                                    // coverage is of the driving, not the wait
