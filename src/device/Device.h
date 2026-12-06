@@ -1,4 +1,5 @@
 #pragma once
+#include "../vehicle/VehicleSnapshot.h"
 #include "../TouchFrame.h"
 #include "../VideoParams.h"
 #include <memory>
@@ -37,6 +38,8 @@ public:
     void setVisibleWindowCallback(WindowCallback cb);
     using VehicleCallback = std::function<void(int what, int value)>;   // 1 = reverse, 2 = moving
     void setVehicleCallback(VehicleCallback cb);
+    using VehicleSnapshotCallback = std::function<void(const vehicle::Snapshot&)>;   // everything the truck sends on the sensor channel, merged
+    void setVehicleSnapshotCallback(VehicleSnapshotCallback cb);
     using SensorTypesCallback = std::function<void(const std::vector<int>&)>;
     using SensorRawCallback = std::function<void(const std::string&)>;
     using SensorCapsCallback = std::function<void(const std::vector<int>& fuel, const std::vector<int>& ev)>;

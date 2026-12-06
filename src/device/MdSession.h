@@ -1,4 +1,5 @@
 #pragma once
+#include "../vehicle/VehicleSnapshot.h"
 // MdSession: the Pi acting as an Android phone ("MD", mobile device) toward
 // the car head unit over the two FunctionFS bulk endpoints.
 //
@@ -141,6 +142,8 @@ public:
     // Vehicle sensor relay: the sensor types the truck offers (fired once after discovery) and every raw SensorBatch it sends (relay_sensors).
     std::function<void(const std::vector<int>& offered)> onSensorTypes;
     std::function<void(const std::string& raw_batch)> onSensorRaw;
+    std::function<void(const vehicle::Snapshot&)> onVehicleSnapshot;   // the merged sensor-channel state (everything the truck sends), at most ~5 per second
+    vehicle::Snapshot veh_snap_; int64_t veh_emit_ms_ = 0;
     std::function<void(const std::string& car_address)> onCarAddress;   // the vehicle's Bluetooth address, once we have announced ours
     std::function<std::string()> btAddress;       // Bluetooth address to tell the vehicle (the call-bridge dongle, else the onboard radio)
     std::function<void(const std::vector<int>& fuel_types, const std::vector<int>& ev_connectors)> onSensorCaps;   // what the vehicle declares (electric, CCS/J1772 ...)

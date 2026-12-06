@@ -6,6 +6,7 @@
 #include <aap_protobuf/service/sensorsource/message/SensorBatch.pb.h>
 #include <sys/socket.h>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -21,7 +22,7 @@ int main(int argc, char** argv) {
     cfg.md_ca.clear(); cfg.md_dhparam.clear(); cfg.truck_silence_s = 0; cfg.truck_silence_start_s = 0;
     int A[2], B[2]; if (socketpair(AF_UNIX, SOCK_STREAM, 0, A) || socketpair(AF_UNIX, SOCK_STREAM, 0, B)) { perror("socketpair"); return 2; }
     HuSession truck(cfg, A[1]); MdSession piTruck(cfg, A[0], A[0]); HuSession piPhone(cfg, B[1]); MdSession phone(cfg, B[0], B[0]);
-    truck.setVehicleSensorTypes({3, 6, 7, 8, 23, 24}); truck.setVehicleSensorCaps({10}, {4, 1});            // an electric truck: CCS1 + J1772, and two sensor types newer than our protobuf library                       // what 'Sync 4' offers on top of driving status / night / location
+    truck.setVehicleSensorTypes({1, 3, 6, 7, 8, 21, 23, 24}); truck.setVehicleSensorCaps({10}, {4, 1});            // an electric truck: CCS1 + J1772, and two sensor types newer than our protobuf library                       // what 'Sync 4' offers on top of driving status / night / location
     std::mutex m; std::atomic<int> speed{-1}, gear{-99}, brake{-1}, advertised{0}; std::atomic<int> drv_msgs{0};
     phone.onVehicle = [&](int what, int v) { if (what == 5) speed = v; else if (what == 3) gear = v; else if (what == 4) brake = v; else if (what == 6) ++drv_msgs; };
     std::vector<int> offeredToPi; std::vector<int> fuelPi, evPi, fuelPhone, evPhone; std::mutex raw_m; std::string phoneRaw;
@@ -30,7 +31,9 @@ int main(int argc, char** argv) {
     phone.onSensorRaw = [&](const std::string& r) { std::lock_guard<std::mutex> l(raw_m); phoneRaw += r; };
     piTruck.onSensorTypes = [&](const std::vector<int>& t) { offeredToPi = t; piPhone.setVehicleSensorTypes(t); };     // same wiring as main.cpp (Device -> HeadUnit)
     piTruck.onSensorRaw = [&](const std::string& raw) { piPhone.relayVehicleSensors(raw); };
-    piPhone.setVehicleSensorTypes({3, 6, 7, 8, 23, 24}); piPhone.setVehicleSensorCaps({10}, {4, 1});          // in the truck the vehicle session is up (and known) before the phone connects: HeadUnit hands these to every new phone session
+    std::mutex snap_m; vehicle::Snapshot lastSnap;
+    piTruck.onVehicleSnapshot = [&](const vehicle::Snapshot& sn) { std::lock_guard<std::mutex> l(snap_m); lastSnap = sn; };      // the merged sensor-channel snapshot (Vehicle tab, trip log)
+    piPhone.setVehicleSensorTypes({1, 3, 6, 7, 8, 21, 23, 24}); piPhone.setVehicleSensorCaps({10}, {4, 1});          // in the truck the vehicle session is up (and known) before the phone connects: HeadUnit hands these to every new phone session
     std::thread t1([&] { truck.run(); }), t2([&] { piTruck.run(); }), t3([&] { piPhone.run(); }), t4([&] { phone.run(); });
     CHECK(waitFor([&] { return piTruck.videoReady() && phone.videoReady(); }), "both sessions are up");
     auto has = [&](int t) { for (int x : offeredToPi) if (x == t) return true; return false; };
@@ -53,6 +56,21 @@ int main(int argc, char** argv) {
     { std::string raw23; raw23.push_back((char)0xba); raw23.push_back((char)0x01); raw23.push_back((char)0x03); raw23.push_back((char)0x08); raw23.push_back((char)0x2a); raw23.push_back((char)0x10);     // field 23, 3 bytes: {1:42, 2:...}
       truck.sendSensorBatchRaw(raw23);
       CHECK(waitFor([&] { std::lock_guard<std::mutex> l(raw_m); return phoneRaw.find(raw23) != std::string::npos; }), "sensor type 23 data reaches the phone byte-exact (raw relay of a type our library cannot parse)"); }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));       // the snapshot callback is limited to ~5 per second
+    {   // the Pi session builds ONE merged snapshot: location, satellites, fuel/range, the undecoded type 23, and the speed/gear/brake sent earlier
+        sns::SensorBatch b;
+        auto* loc = b.add_location_data(); loc->set_latitude_e7(377749000); loc->set_longitude_e7(-1224194000);
+        auto* sat = b.add_gps_satellite_data(); sat->set_number_in_use(7); sat->set_number_in_view(11);
+        auto* fu = b.add_fuel_data(); fu->set_fuel_level(78); fu->set_range(312000);
+        b.mutable_unknown_fields()->AddLengthDelimited(23, std::string("\x0a\x05\x08\xe7\x01\x18\x01", 7));
+        truck.sendSensorBatchRaw(b.SerializeAsString());
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> l(snap_m); return lastSnap.lat.ok && lastSnap.sats_in_use.ok && lastSnap.fuel_level.ok && lastSnap.raw23.ok; }), "the Pi session builds one merged vehicle snapshot (location, satellites, fuel, undecoded type 23)");
+        sns::SensorBatch want; auto* wl = want.add_location_data(); wl->set_latitude_e7(377749000); wl->set_longitude_e7(-1224194000);
+        CHECK(waitFor([&] { std::lock_guard<std::mutex> l(raw_m); return phoneRaw.find(want.SerializeAsString()) != std::string::npos; }), "the truck's location reaches the phone (a location source the phone is told about must deliver fixes)");
+        std::lock_guard<std::mutex> l(snap_m);
+        CHECK(std::fabs(lastSnap.lat.v - 37.7749) < 1e-6 && std::fabs(lastSnap.lon.v + 122.4194) < 1e-6 && lastSnap.sats_in_use.v == 7 && lastSnap.sats_in_view.v == 11 && lastSnap.fuel_level.v == 78 && lastSnap.range_m.v == 312000, "snapshot values are decoded and scaled");
+        CHECK(lastSnap.speed_mps.ok && lastSnap.gear.ok && lastSnap.parking_brake.ok, "readings from earlier batches are still in the merged snapshot");
+    }
     truck.stop(); piTruck.stop(); piPhone.stop(); phone.stop(); t1.join(); t2.join(); t3.join(); t4.join();
     printf(fails ? "SENSOR E2E FAILED\n" : "SENSOR E2E ALL PASSED\n"); return fails ? 1 : 0;
 }

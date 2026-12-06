@@ -51,6 +51,8 @@ static void decodeTests() {
     CHK(decode(0x7E6, 0x481F, {0x00, 0x32}, s, t) && std::abs(s.motor_coil_c.v - 50.0) < 1e-6, "481F motor_coil_c -> 50.0 C");
     CHK(decode(0x7E6, 0x4824, {0x00, 0x28}, s, t) && std::abs(s.inverter_c.v - 40.0) < 1e-6, "4824 inverter_c -> 40.0 C");
     CHK(decode(0x726, 0x402A, {0x61}, s, t) && std::abs(s.lv_v.v - 10.85) < 1e-6, "402A lv_v 0x61(97)/20+6 -> 10.85 V");
+    { Snapshot n; CHK(!decode(0x7E2, 0x48C4, {0xFF, 0xFF}, n, t) && !n.chg_out_kw_max.ok && !decode(0x7E4, 0x48FB, {0xFF, 0xFF}, n, t) && !decode(0x7E2, 0x484E, {0xFF, 0xFF}, n, t),
+                    "0xFFFF in a charger power DID means not available (the screen showed 3276.8 kW): it is not a reading"); }
     CHK(decode(0x7E4, 0x48FB, {0x02, 0x58}, s, t) && std::abs(s.chg_power_limit_kw.v - 60.0) < 1e-6, "48FB charge power limit 0x0258/10 -> 60 kW");
     CHK(decode(0x7E4, 0x05A1, {0x5A}, s, t) && s.soc_target.v == 90, "05A1 target SoC 0x5A -> 90 %");
     s.now_ms = t; CHK(decode(0x7E2, 0x4861, {0x64}, s, t) && std::abs(s.pilot_duty.v - 50.0) < 1e-6 && std::abs(s.evse_offer_a() - 30.0) < 1e-6, "4861 pilot 0x64/2 -> 50 % -> 30 A");

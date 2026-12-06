@@ -1,0 +1,7 @@
+#!/bin/sh
+# NetworkManager calls this with $1 = interface and $2 = action. When a network comes up, give the upload a chance right away instead of waiting for the timer
+# (the Pi is often only on the home network for a few minutes). The upload script decides whether this network is allowed.
+[ "$2" = up ] || [ "$2" = connectivity-change ] || exit 0
+[ -f /etc/aa-bridge/telemetry.conf ] || exit 0
+systemctl start --no-block aa-bridge-upload.service >/dev/null 2>&1
+exit 0

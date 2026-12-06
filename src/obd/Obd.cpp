@@ -92,7 +92,7 @@ bool decode(uint16_t module, uint16_t did, const std::vector<uint8_t>& payload, 
             case 0x4846: if (payload.size() < 1) return false; set(s.t_coolant_in, (double)payload[0] - 50); return true;
             case 0x484F: if (payload.size() < 1) return false; set(s.chg_state, payload[0]); return true;
             case 0x484D: if (payload.size() < 1) return false; set(s.chg_status, payload[0]); return true;
-            case 0x48FB: if (payload.size() < 2) return false; set(s.chg_power_limit_kw, u16(0) / 10.0); return true;
+            case 0x48FB: if (payload.size() < 2 || u16(0) == 0xFFFF) return false; set(s.chg_power_limit_kw, u16(0) / 10.0); return true;
             case 0x05A1: if (payload.size() < 1) return false; set(s.soc_target, (double)payload[0]); return true;
             case 0x4842: if (payload.size() < 2) return false; set(s.chg_a_req, u16(0) / 100.0); return true;
             case 0x4844: if (payload.size() < 1) return false; set(s.chg_v_req, payload[0] * 2.0); return true;
@@ -130,8 +130,8 @@ bool decode(uint16_t module, uint16_t did, const std::vector<uint8_t>& payload, 
             case 0x4860: if (payload.size() < 1) return false; set(s.evse_hz, payload[0] / 2.0); return true;
             case 0x4861: if (payload.size() < 1) return false; set(s.pilot_duty, payload[0] / 2.0); return true;
             case 0x484A: if (payload.size() < 2) return false; set(s.chg_out_v, u16(0) / 100.0); return true;
-            case 0x48C4: if (payload.size() < 2) return false; set(s.chg_out_kw_max, u16(0) / 20.0); return true;
-            case 0x484E: if (payload.size() < 2) return false; set(s.chg_in_kw_avail, u16(0) / 200.0); return true;
+            case 0x48C4: if (payload.size() < 2 || u16(0) == 0xFFFF) return false; set(s.chg_out_kw_max, u16(0) / 20.0); return true;
+            case 0x484E: if (payload.size() < 2 || u16(0) == 0xFFFF) return false; set(s.chg_in_kw_avail, u16(0) / 200.0); return true;
             case 0x4888: if (payload.size() < 1) return false; set(s.coupler_ac_c, (double)payload[0] - 40); return true;
             case 0x4897: if (payload.size() < 1) return false; set(s.coupler_dc1_c, (double)payload[0] - 40); return true;
             case 0x48A4: if (payload.size() < 1) return false; set(s.coupler_dc3_c, (double)payload[0] - 40); return true;
