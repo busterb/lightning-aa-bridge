@@ -20,6 +20,7 @@ public:
     void start();
     void stop();
     void setPresenceCallback(PresenceCallback cb);
+    void setTruckAttached(bool attached);                // false: nobody is watching, the phone is slowed to ~1 fps (see HuSession::setIdleProbe). Default: attached
     void setVisibleWindow(int x, int y, int w, int h);   // truck's visible region; advertised to the phone for sessions that start afterwards
     void injectTouch(int x, int y, int action);
     void setVideoParams(const VideoParams& v);

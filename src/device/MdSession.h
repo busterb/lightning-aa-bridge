@@ -117,6 +117,7 @@ public:
     // Fired once discovery is parsed: the part of the codec frame the head unit actually shows (AAP "UI resolution": codec frame minus
     // the advertised margins, clipped centred). x,y,w,h in codec-frame pixels; w==0 means the head unit advertised no margins.
     std::function<void(int x, int y, int w, int h)> onVisibleWindow;
+    std::function<void(bool)> onVideoLive;   // true when MEDIA_START went out (the truck is showing our picture), false when it took the screen back
     std::function<void(const VideoParams&)> onVideoParams;   // density etc. of the chosen video config
     // Navigation relay (vehicle's navigation_status_service channel). onNav: a message FROM the vehicle (Start/Stop); sendNav/sendNavFocus: toward the vehicle.
     std::function<void(uint16_t id, const std::string& body)> onNav;

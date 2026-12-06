@@ -1,0 +1,4 @@
+# Only the position endpoint is public. Caddy gets and renews the certificate by itself.
+{$TRACCAR_HOST} {
+	reverse_proxy traccar:5055
+}

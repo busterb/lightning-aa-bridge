@@ -123,6 +123,23 @@ int main(int argc, char** argv) {
         printf("after release: +%d of 10 pictures\n", frames.load() - before);
         CHECK(frames >= before + 10);
     }
+    {   // truck not attached: one ACK a second: of a burst of 30 pictures only the phone's ACK window (4) plus a couple of ACKs gets through (unthrottled: all 30)
+        std::atomic<bool> idle{true}; hu.setIdleProbe([&] { return idle.load(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));      // let any ACK from before the switch go by
+        const int before = frames;
+        for (int i = 0; i < 30; ++i) { std::vector<uint8_t> pic(3000, (uint8_t)i); pic[0]=0; pic[1]=0; pic[2]=0; pic[3]=1; pic[4]=0x09; pic[5]=0x10; pic[6]=0; pic[7]=0; pic[8]=0; pic[9]=1; pic[10]=0x41;
+            phone.sendVideo(pic.data(), pic.size(), 33000ull * (300 + i)); std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        printf("idle: +%d of 30 pictures in ~0.8 s\n", frames.load() - before);
+        CHECK(frames - before >= 1 && frames - before <= 10);
+        idle = false;                                                      // the truck is back: full rate, the held ACKs are released
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        const int b2 = frames;
+        for (int i = 0; i < 10; ++i) { std::vector<uint8_t> pic(3000, (uint8_t)i); pic[0]=0; pic[1]=0; pic[2]=0; pic[3]=1; pic[4]=0x09; pic[5]=0x10; pic[6]=0; pic[7]=0; pic[8]=0; pic[9]=1; pic[10]=0x41;
+            phone.sendVideo(pic.data(), pic.size(), 33000ull * (400 + i)); std::this_thread::sleep_for(std::chrono::milliseconds(15)); }
+        for (int i = 0; i < 40 && frames < b2 + 10; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(frames >= b2 + 10);
+    }
     CHECK(hu.videoStarted());
     hu.stop(); phone.stop();
     th.join(); tp.join();

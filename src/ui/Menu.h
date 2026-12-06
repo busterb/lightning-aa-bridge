@@ -47,14 +47,18 @@ enum Id : int {
     ID_CONNECTIONS = 178,                                               // Settings header: open Screen::Connections
     ID_BT_FORGET0 = 180,                                                // Connections: "Forget" on bonded phone row 0..3 (two taps within 3 s)
     ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
-    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
+    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+3
     ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_OPEN = 190, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
     ID_OBD_DEV0 = 195,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
+    ID_WIFI_OPEN = 186, ID_WIFI_SCAN,                                   // Settings: Wi-Fi page (the Pi's own uplink)
+    ID_WIFI_NET0 = 230, ID_WIFI_FORGET0 = 240,                          // ... +4: Connect / Forget for the networks found by the scan
+    ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
+    ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_BT_RESET = 184,                                                  // Connections: Reset Bluetooth (two taps within 3 s)
 };
 
-enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ObdPair, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
+enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ObdPair, Wifi, WifiKey, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
 
 struct Model {
     Mode mode = Mode::FullCam;
@@ -76,7 +80,7 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
-    bool truck_on = false;                // Energy page > Truck tab: the overhead drawing; states are -1 unknown, else as noted
+    bool truck_on = false;                // Energy page > Vehicle tab: the overhead drawing; states are -1 unknown, else as noted
     int truck_gear = -1;                  // 100 drive, 101 park, 102 reverse, 0 neutral
     int truck_brake = -1, truck_night = -1;   // 0 off, 1 on
     int truck_port = -1;                  // charge port: 0 empty, 1 plugged, 2 charging
@@ -105,6 +109,18 @@ struct Model {
     bool obd_scanning = false, obd_pairing = false;
     std::vector<ObdDev> obd_devs;         // devices found by the scan (the page shows the first five)
     std::string obd_msg;                  // footer line of the OBD page
+    // Settings > Wi-Fi (the Pi's own uplink) and its password keyboard
+    struct WifiRow { std::string ssid; int signal = 0; bool secured = false, saved = false, active = false; };
+    std::string wifi_current;             // network the dongle is connected to ("" = none)
+    bool wifi_available = false;          // a connector is present
+    bool wifi_scanning = false, wifi_connecting = false;
+    std::vector<WifiRow> wifi_nets;       // found by the scan (the page shows the first five)
+    std::string wifi_msg;                 // footer line of the Wi-Fi page
+    std::string wifi_target;              // keyboard: the network the password is for
+    std::string wifi_pw_text;             // keyboard: what the field shows (dots, or the text when "Show" is on)
+    bool wifi_pw_ok = false;              // keyboard: long enough to try (WPA needs 8 characters)
+    int wifi_layer = 0;                   // keyboard: 0 lower case, 1 upper case, 2 symbols
+    bool wifi_show = false;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
@@ -133,7 +149,8 @@ struct Intent {
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SysApplyUpdate, SetTheme, SetSplitDrag,
                 SetExpHdCalling, SetExpHwDecode, SetExpHomeWifi, SetGpsSource, SetExpWakeZone, SetExpSplitCover,
                 BtForget, BtReset,
-                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
+                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; BtForget: index into Model::bt_phones
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi
@@ -161,7 +178,7 @@ public:
     // still goes to the phone / camera as usual). Returns true when this touch just woke something that needs drawing.
     static constexpr int64_t kAwakeMs = 4000;
     bool awakeAt(int64_t t) const { return t - last_activity_ < kAwakeMs; }
-    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections || s == Screen::ObdPair; }   // the flat full-window pages
+    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections || s == Screen::ObdPair || s == Screen::Wifi || s == Screen::WifiKey; }   // the flat full-window pages
     static bool fullPage(Mode m) { return m == Mode::FullCam || m == Mode::Energy; }   // device-owned full screens: the control bar stays open on its own
     bool noteActivity(int64_t now_ms) { const bool woke = !awakeAt(now_ms) && !fullPage(mode_); last_activity_ = now_ms; return woke; }
     void setPressed(int id) { pressed_ = id; }
@@ -211,6 +228,7 @@ private:
     Mode mode_ = Mode::FullCam;                                 // from the last build (tick() needs to know if the bar is persistent)
     int page_bottom_ = 0;
     Rect bar_; std::vector<Rect> bar_divs_;        // control bar panel and its 1x32 group separators
+    Rect key_field_;                                            // Wi-Fi password field
     std::vector<Widget> widgets_;
     std::vector<std::pair<Rect, std::string>> labels_;
     std::vector<UiButton> buttons_;

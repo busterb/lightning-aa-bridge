@@ -17,6 +17,7 @@ NUM = ["coverage", "soc_start", "soc_end", "kwh_remaining_start", "kwh_remaining
        "t_pack_start_c", "t_pack_end_c"]
 SCHEMA = ("CREATE TABLE records(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, boot_id TEXT, start_mono_ms INTEGER, end_mono_ms INTEGER,"
           "wall_start INTEGER, wall_end INTEGER, wall_est INTEGER, flags INTEGER, end_reason TEXT, track_points INTEGER, " + ", ".join(n + " REAL" for n in NUM) + ", up INTEGER);"
+          "CREATE TABLE points(seq INTEGER PRIMARY KEY AUTOINCREMENT, boot_id TEXT, mono_ms INTEGER, wall_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, bearing REAL, soc REAL, kwh REAL);"
           "CREATE TABLE track(seq INTEGER NOT NULL, i INTEGER NOT NULL, t_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, heading REAL, PRIMARY KEY(seq, i)) WITHOUT ROWID;")
 
 
@@ -43,7 +44,7 @@ def serve(handler):
     return srv
 
 
-class Upload(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.db = os.path.join(self.d, "trips.db")
@@ -99,6 +100,8 @@ class Upload(unittest.TestCase):
     def pending(self):
         return sorted(k for k, v in self.state()[0].items() if v == 0)
 
+
+class Upload(Base):
     # ---- nothing happens unless everything is in place
     def test_gates(self):
         self.mk("a")
@@ -226,6 +229,150 @@ class Upload(unittest.TestCase):
             self.assertEqual((c1["data"]["kwh_pack"], c1["data"]["soc_target"], c1["data"]["evse_v_avg"], c1["end_reason"]), (31.234, 80.0, 240.0, "complete"))
         finally:
             srv.shutdown()
+
+
+
+class Live(Base):
+    """aa-bridge-upload live --once: the position sender (Traccar OsmAnd protocol)."""
+    NOW = 1800000000.0
+
+    def setUp(self):
+        super().setUp()
+        self.forms = []
+        outer = self
+
+        self.conns, self.drop_after = [], 0
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"                     # keep-alive: the sender keeps one connection open
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                outer.conns.append(self.client_address[1])
+                outer.forms.append((self.headers.get("Content-Type"), dict(p.split("=", 1) for p in body.split("&"))))
+                code = Stub.answers.pop(0) if Stub.answers else 200
+                self.send_response(code)
+                if code in (301, 302, 307):
+                    self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                if outer.drop_after and len(outer.forms) % outer.drop_after == 0:
+                    self.close_connection = True              # the server hangs up WITHOUT saying Connection: close (an idle timeout, a handoff)
+
+            def log_message(self, *a):
+                pass
+        self.lsrv = serve(H)
+        self.lurl = "http://127.0.0.1:%d/" % self.lsrv.server_port
+        self.conf(extra="live_url=%s\nlive_id=truck-secret-id" % self.lurl)
+
+    def tearDown(self):
+        self.lsrv.shutdown()
+        super().tearDown()
+
+    def pt(self, n=1, boot="bootA", wall=None, mono0=1000, **kw):
+        c = sqlite3.connect(self.db)
+        for i in range(n):
+            c.execute("INSERT INTO points(boot_id,mono_ms,wall_s,lat,lon,alt_m,kph,bearing,soc,kwh) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (boot, mono0 + i * 5000, None if wall is None else wall + i * 5, 37.0 + i * 1e-4, -122.0, kw.get("alt", 12.3), kw.get("kph", 74.08), kw.get("brg", 90.0), kw.get("soc", 95.5), kw.get("kwh", 89.43)))
+        c.commit()
+        c.close()
+
+    def left(self):
+        c = sqlite3.connect(self.db)
+        n = c.execute("SELECT count(*) FROM points").fetchone()[0]
+        c.close()
+        return n
+
+    def run_live(self, **env):
+        e = dict(os.environ, AA_TELEMETRY_CONF=os.path.join(self.d, "telemetry.conf"), AA_DB=self.db, AA_LOG=os.path.join(self.d, "up.log"), AA_NMCLI=os.path.join(self.d, "nmcli"),
+                 AA_MAIN_CONF=os.path.join(self.d, "none.conf"), AA_BOOT_ID="bootA", AA_NOW=str(self.NOW), AA_MONO="100000")
+        e.update(env)
+        subprocess.run([sys.executable, UP, "live", "--once"], env=e, check=True, timeout=60)
+        return open(e["AA_LOG"]).read() if os.path.exists(e["AA_LOG"]) else ""
+
+    def test_sends_form_with_knots_and_deletes(self):
+        self.pt(2, wall=1799999000)
+        self.run_live()
+        self.assertEqual(self.left(), 0)
+        ct, f = self.forms[0]
+        self.assertEqual(ct, "application/x-www-form-urlencoded")
+        self.assertEqual(f["id"], "truck-secret-id")
+        self.assertEqual((f["timestamp"], f["speed"], f["batt"], f["kwh"], f["altitude"], f["bearing"]), ("1799999000", "40.0", "95.5", "89.43", "12.3", "90"))   # 74.08 km/h = 40 knots
+        self.assertEqual(f["timestamp"], "1799999000"); self.assertEqual(self.forms[1][1]["timestamp"], "1799999005")        # oldest first
+
+    def test_one_connection_for_all_the_points(self):       # a TLS handshake per position would cost mobile data every 5 s
+        self.pt(4, wall=1799999000)
+        self.run_live()
+        self.assertEqual((self.left(), len(self.forms), len(set(self.conns))), (0, 4, 1))
+
+    def test_a_dead_kept_connection_is_retried_on_a_fresh_one(self):
+        self.pt(4, wall=1799999000)
+        self.drop_after = 2                                  # the server drops the connection after every 2nd request, silently
+        self.run_live()
+        self.assertEqual(self.left(), 0)                     # nothing is stranded by the stale socket
+        self.assertGreaterEqual(len(set(self.conns)), 2)
+
+    def test_unknown_values_are_left_out(self):
+        c = sqlite3.connect(self.db); c.execute("INSERT INTO points(boot_id,mono_ms,wall_s,lat,lon) VALUES('bootA',1,1799999000,37,-122)"); c.commit(); c.close()
+        self.run_live()
+        self.assertEqual(sorted(self.forms[0][1]), ["id", "lat", "lon", "timestamp"])
+
+    def test_failure_keeps_rows_and_stops(self):
+        self.pt(3, wall=1799999000)
+        Stub.answers[:] = [200, 503]
+        log = self.run_live()
+        self.assertEqual((self.left(), len(self.forms)), (2, 2))
+        self.assertIn("HTTP 503", log)
+        self.run_live()
+        self.assertEqual(self.left(), 0)
+
+    def test_an_answer_of_400_keeps_the_rows(self):         # Traccar answers 400 for a device that is not created yet: the data must wait
+        self.pt(2, wall=1799999000)
+        Stub.answers[:] = [400]
+        self.run_live()
+        self.assertEqual(self.left(), 2)
+
+    def test_gates(self):
+        self.pt(1, wall=1799999000)
+        for name, setup in (("no live_url", lambda: self.conf()), ("paused", lambda: self.conf(extra="live_url=%s\nlive_id=x\npause=1" % self.lurl)),
+                            ("no track", lambda: self.conf(extra="live_url=%s\nlive_id=x\ninclude_track=0" % self.lurl)),
+                            ("no id", lambda: self.conf(extra="live_url=%s" % self.lurl)),
+                            ("plain http to a remote host", lambda: self.conf(extra="live_url=http://example.com/\nlive_id=x")),
+                            ("wrong ssid", lambda: (self.conf(extra="live_url=%s\nlive_id=x" % self.lurl), self.net("wlan1:connected:cafe", "Cafe"))),
+                            ("adapter down", lambda: (self.conf(extra="live_url=%s\nlive_id=x" % self.lurl), self.net("wlan1:disconnected:", "")))):
+            self.net("wlan1:connected:home", "uno"); setup()
+            self.run_live()
+            self.assertEqual((self.left(), len(self.forms)), (1, 0), name)
+
+    def test_during_a_phone_session(self):                  # unlike trips, positions are sent while Android Auto runs
+        self.pt(1, wall=1799999000)
+        open(os.path.join(self.d, "status.json"), "w").write('{"phone":true}')
+        self.run_live(AA_STATUS_FILE=os.path.join(self.d, "status.json"))
+        self.assertEqual((self.left(), len(self.forms)), (0, 1))
+
+    def test_wall_time_from_the_monotonic_clock(self):      # same boot, the clock was not set when the point was stored: now(wall)=NOW at mono 100000 s
+        self.pt(1, boot="bootA", wall=None, mono0=90000 * 1000)
+        self.run_live()
+        self.assertEqual(int(self.forms[0][1]["timestamp"]), int(self.NOW - 10000))
+
+    def test_undatable_rows(self):
+        self.pt(1, boot="oldboot", wall=None)                # an earlier boot without a wall time: dropped, never sent with a wrong time
+        self.run_live()
+        self.assertEqual((self.left(), len(self.forms)), (0, 0))
+        self.pt(1, boot="bootA", wall=None)
+        self.run_live(AA_NOW="1000")                         # this boot, but the clock is still unset: wait
+        self.assertEqual((self.left(), len(self.forms)), (1, 0))
+
+    def test_redirect_is_not_followed(self):
+        self.pt(1, wall=1799999000)
+        Stub.answers[:] = [302]
+        self.run_live()
+        self.assertEqual((self.left(), len(self.forms)), (1, 1))
+
+    def test_nothing_without_the_table_or_db(self):
+        os.remove(self.db)
+        self.run_live()
+        self.assertFalse(os.path.exists(self.db))
 
 
 if __name__ == "__main__":

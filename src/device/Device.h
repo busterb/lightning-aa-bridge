@@ -34,6 +34,7 @@ public:
     void setGeometryCallback(GeometryCallback cb);
     using VideoParamsCallback = std::function<void(const VideoParams&)>;
     void setVideoParamsCallback(VideoParamsCallback cb);
+    void setAttachCallback(std::function<void(bool attached)> cb);   // true while the truck is showing our video (MEDIA_START sent), false otherwise (and at start-up)
     using WindowCallback = std::function<void(int x, int y, int w, int h)>;
     void setVisibleWindowCallback(WindowCallback cb);
     using VehicleCallback = std::function<void(int what, int value)>;   // 1 = reverse, 2 = moving

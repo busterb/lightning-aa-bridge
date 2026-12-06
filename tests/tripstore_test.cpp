@@ -60,6 +60,20 @@ int main(int argc, char** argv) {
         s.append(mkTrip(9)); CHECK(s.recent(1)[0].seq == 5);                                                                 // seq continues across the reopen
         CHECK(!s.append(mkTrip(9)) && s.recent(1)[0].seq == 6);                                                              // a duplicate id is refused by the database, the record is still shown
     }
+    {   // ---- live positions: stored only with telemetry on, not paused, include_track on and live_url set; unknown stays NULL; the oldest rows are capped
+        const std::string d = base + "/e"; TripStore s(d, conf, 40); CHECK(s.init());
+        LivePoint p; p.mono_ms = 5000; p.wall_s = 1800000000; p.lat = 37.5; p.lon = -122.25; p.kph = 74.08; p.soc = 95.5;
+        auto n = [&]() { return q(d + "/trips.db", "SELECT count(*) FROM points"); };
+        std::remove(conf.c_str()); CHECK(!s.appendPoint("bootA", p) && n() == "0");                                        // no telemetry.conf
+        put(conf, "url=x\ntoken=T\n"); CHECK(!s.appendPoint("bootA", p) && n() == "0");                                    // telemetry on, no live_url
+        put(conf, "url=x\nlive_url=https://t.example/\npause=1\n"); CHECK(!s.appendPoint("bootA", p) && n() == "0");      // paused
+        put(conf, "url=x\nlive_url=https://t.example/\ninclude_track=0\n"); CHECK(!s.appendPoint("bootA", p) && n() == "0");
+        put(conf, "url=x\nlive_url=https://t.example/\nlive_id=abc\n"); CHECK(s.appendPoint("bootA", p) && n() == "1");
+        CHECK(q(d + "/trips.db", "SELECT boot_id||'|'||mono_ms||'|'||wall_s||'|'||lat||'|'||lon||'|'||kph||'|'||soc FROM points") == "bootA|5000|1800000000|37.5|-122.25|74.08|95.5");
+        CHECK(q(d + "/trips.db", "SELECT alt_m IS NULL AND bearing IS NULL AND kwh IS NULL FROM points") == "1");
+        p.wall_s = 0; CHECK(s.appendPoint("bootA", p) && q(d + "/trips.db", "SELECT count(*) FROM points WHERE wall_s IS NULL") == "1");   // clock not set: NULL
+        std::remove(conf.c_str());                                                                                          // the next block starts without a telemetry.conf
+    }
     {   // ---- telemetry gates and tracks
         const std::string d = base + "/b"; TripStore s(d, conf, 40); CHECK(s.init());
         s.append(mkTrip(1, 10));                                                                                               // no telemetry.conf

@@ -55,6 +55,7 @@ public:
     void setGeometryCallback(Device::GeometryCallback cb) { geom_cb_ = std::move(cb); }
     void setVisibleWindowCallback(Device::WindowCallback cb) { win_cb_ = std::move(cb); }
     void setVideoParamsCallback(Device::VideoParamsCallback cb) { vp_cb_ = std::move(cb); }
+    void setAttachCallback(std::function<void(bool)> cb) { attach_cb_ = std::move(cb); }
     void setVehicleCallback(Device::VehicleCallback cb) { veh_cb_ = std::move(cb); }
     void setVehicleSnapshotCallback(Device::VehicleSnapshotCallback cb) { veh_snap_cb_ = std::move(cb); }
     void setNav(std::shared_ptr<NavRelay> r) { nav_ = std::move(r); }
@@ -246,7 +247,9 @@ private:
                         [ws](uint16_t id, const std::string& b) { if (auto x = ws.lock()) x->sendControl(id, b); });
         }
         { std::lock_guard<std::mutex> lk(session_m_); session_ = session; }
+        session->onVideoLive = attach_cb_;                  // attached = the truck is showing our picture, not merely enumerating the USB gadget
         session->run();
+        if (attach_cb_) attach_cb_(false);
         if (nav_) { nav_->setTruckSend({}); nav_->setTruckFocusSend({}); }
         if (media_) media_->setTruckSend({});
         if (av_) av_->clearTruck();                       // blocks for the life of the AA session
@@ -273,6 +276,7 @@ private:
     Device::GeometryCallback geom_cb_;
     Device::WindowCallback win_cb_;
     Device::VideoParamsCallback vp_cb_;
+    std::function<void(bool)> attach_cb_;
     Device::VehicleCallback veh_cb_;
     Device::VehicleSnapshotCallback veh_snap_cb_;
     std::function<void(const std::string&)> car_addr_cb_; std::function<std::string()> bt_addr_fn_; Device::SensorCapsCallback sensor_caps_cb_; Device::SensorTypesCallback sensor_types_cb_; Device::SensorRawCallback sensor_raw_cb_;
@@ -297,6 +301,7 @@ void Device::setKeyCallback(KeyCallback cb) { impl_->setKeyCallback(std::move(cb
 void Device::setGeometryCallback(GeometryCallback cb) { impl_->setGeometryCallback(std::move(cb)); }
 void Device::setVisibleWindowCallback(WindowCallback cb) { impl_->setVisibleWindowCallback(std::move(cb)); }
 void Device::setVideoParamsCallback(VideoParamsCallback cb) { impl_->setVideoParamsCallback(std::move(cb)); }
+void Device::setAttachCallback(std::function<void(bool)> cb) { impl_->setAttachCallback(std::move(cb)); }
 void Device::setVehicleCallback(VehicleCallback cb) { impl_->setVehicleCallback(std::move(cb)); }
 void Device::setVehicleSnapshotCallback(VehicleSnapshotCallback cb) { impl_->setVehicleSnapshotCallback(std::move(cb)); }
 void Device::setCarAddressCallback(std::function<void(const std::string&)> fn) { impl_->setCarAddr(std::move(fn)); }

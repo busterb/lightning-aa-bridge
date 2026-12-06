@@ -11,9 +11,18 @@ Per record (trips.db rows with up=0, oldest first): POST <url>/v1/ingest with Au
   Anything else (401, 404, 5xx, redirects, no network, TLS failure ...) -> keep every file and stop; the next timer run retries.
   A wrong URL or token therefore never strands data. TLS verification is never disabled, redirects are never followed (the token would go along).
 The URL must be https:// (plain http only for 127.0.0.1/localhost/::1, for testing). The token is never logged.
-Tests redirect paths and nmcli: AA_TELEMETRY_CONF AA_MAIN_CONF AA_DB AA_STATUS_FILE AA_LOG AA_NMCLI.
+
+"aa-bridge-upload live" is the position sender (run by aa-bridge-live.service, a loop): every 10 s it sends the rows of the `points` table (one position per 5 s, written by the
+bridge only while telemetry.conf has live_url=) to a Traccar server using its OsmAnd protocol (an HTTP POST of id, lat, lon, timestamp, speed in knots, bearing, altitude, batt = the truck's battery %,
+plus kwh as an attribute). Same gates as above (allowlisted SSID, https, pause=1, include_track=0), except that it also runs during a phone session: that is the point of it.
+telemetry.conf: live_url= (the OsmAnd endpoint, https) and live_id= (the Traccar device identifier: the only secret that protocol has, keep it long and random).
+The connection is kept open between positions (a new TLS handshake every 5 s costs mobile data) but never trusted: short timeouts, dropped after 30 s idle and whenever the
+SSID changes (a handoff kills it silently), and a request that fails on a REUSED connection is retried once on a fresh one.
+A row is deleted once the server answered 2xx; any other answer keeps it and stops (retry in 10 s). The Pi has no clock battery: a row's wall time is the one the bridge stored,
+or (same boot, clock now set) derived from its monotonic time; a row from an earlier boot with no wall time cannot be dated and is dropped.
+Tests redirect paths and nmcli: AA_TELEMETRY_CONF AA_MAIN_CONF AA_DB AA_STATUS_FILE AA_LOG AA_NMCLI (and AA_BOOT_ID AA_NOW AA_MONO for the live mode).
 """
-import json, os, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, os, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 CONF = os.environ.get("AA_TELEMETRY_CONF", "/etc/aa-bridge/telemetry.conf")
 MAIN_CONF = os.environ.get("AA_MAIN_CONF", "/etc/aa-bridge/aa-bridge.conf")
@@ -107,6 +116,160 @@ def send(opener, url, token, doc):
         return None
 
 
+def dbpath():
+    return os.environ.get("AA_DB") or os.path.join(readconf(MAIN_CONF).get("trip_log_dir") or "/var/lib/aa-bridge", "trips.db")
+
+
+def https_ok(url):
+    u = urllib.parse.urlparse(url)
+    return u.scheme == "https" or (u.scheme == "http" and u.hostname in LOOPBACK)
+
+
+def wall_clock():
+    return float(os.environ.get("AA_NOW") or time.time())
+
+
+def boot_id():
+    try:
+        return os.environ.get("AA_BOOT_ID") or open("/proc/sys/kernel/random/boot_id").read().strip().replace("-", "")
+    except OSError:
+        return ""
+
+
+def wall_of(row, boot, now_wall, now_mono):
+    """Unix time of a points row, or None. The bridge stores the wall time when the clock was set; else a row of THIS boot is dated from its monotonic time once the clock is set."""
+    if row["wall_s"]:
+        return row["wall_s"]
+    if row["boot_id"] == boot and now_wall > 1735689600:         # 2025-01-01: before that the clock is just the Pi's default
+        return now_wall - (now_mono - row["mono_ms"] / 1000.0)
+    return None
+
+
+_last = [""]
+
+
+def once(msg):
+    """Log a message only when it differs from the last one (the live loop runs every 10 s)."""
+    if msg != _last[0]:
+        _last[0] = msg
+        log(msg)
+
+
+class Link:
+    """One kept-open connection to the live endpoint. Aggressive on purpose: a phone hotspot hands the Pi over between towers and the old socket then dies without a FIN."""
+    TIMEOUT_S, IDLE_S = 8, 30
+
+    def __init__(self):
+        self.conn, self.key, self.used, self.ssid = None, None, 0.0, None
+
+    def close(self):
+        if self.conn:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+        self.conn = None
+
+    def post(self, url, cafile, body):
+        """POST and return the HTTP status (redirects are never followed). Raises OSError / HTTPException when there is no answer."""
+        u = urllib.parse.urlsplit(url)
+        key = (u.scheme, u.hostname, u.port, cafile)
+        if self.conn and (key != self.key or time.monotonic() - self.used > self.IDLE_S):
+            self.close()
+        path = (u.path or "/") + ("?" + u.query if u.query else "")
+        for _ in range(2):
+            fresh = self.conn is None
+            if fresh:
+                if u.scheme == "https":
+                    self.conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=self.TIMEOUT_S, context=ssl.create_default_context(cafile=cafile or None))
+                else:                                                   # plain http only for loopback tests (https_ok)
+                    self.conn = http.client.HTTPConnection(u.hostname, u.port, timeout=self.TIMEOUT_S)
+                self.key = key
+            try:
+                self.conn.request("POST", path, body, {"Content-Type": "application/x-www-form-urlencoded"})
+                resp = self.conn.getresponse()
+                resp.read()
+                self.used = time.monotonic()
+                if resp.will_close:
+                    self.close()
+                return resp.status
+            except (OSError, http.client.HTTPException):
+                self.close()
+                if fresh:
+                    raise
+                # a reused connection was dead (idle timeout, handoff): try again once on a new one; the worst case is a duplicate position, which Traccar tolerates
+        raise OSError("unreachable")
+
+
+link = Link()
+
+
+def live_pass():
+    c = readconf(CONF)
+    if not os.path.exists(CONF) or c.get("pause") == "1" or c.get("include_track") == "0":
+        return
+    url, ident, ssids = c.get("live_url", ""), c.get("live_id", ""), [s.strip() for s in c.get("ssids", "").split(",") if s.strip()]
+    if not url or not ident:
+        return
+    if not https_ok(url):
+        return once("live: refusing a non-https live_url")
+    if not ssids:
+        return once("live: ssids= is empty: no network is allowed")
+    dbfile = dbpath()
+    if not os.path.exists(dbfile):
+        return
+    ssid = current_ssid(c.get("iface", "wlan1"))
+    if ssid is None:
+        return
+    if ssid not in ssids:
+        return once("live: connected to '%s', not in the allowlist: not sending" % ssid)
+    if ssid != link.ssid:                                           # a different network (or the first pass): whatever socket there was is dead or wrong
+        link.close(); link.ssid = ssid
+    db = sqlite3.connect(dbfile, timeout=30)
+    db.row_factory = sqlite3.Row
+    rows = db.execute("SELECT * FROM points ORDER BY seq LIMIT 200").fetchall()
+    if not rows:
+        return
+    boot, now_w, now_m = boot_id(), wall_clock(), float(os.environ.get("AA_MONO") or time.monotonic())
+    done, dropped, stopped = [], 0, ""
+    for r in rows:
+        ts = wall_of(r, boot, now_w, now_m)
+        if ts is None:
+            if r["boot_id"] != boot:
+                done.append(r["seq"]); dropped += 1; continue      # an earlier boot, the clock was never set: it can never be dated
+            stopped = "waiting for the clock"; break
+        f = {"id": ident, "lat": "%.7f" % r["lat"], "lon": "%.7f" % r["lon"], "timestamp": str(int(ts))}
+        for k, v, fmt in (("speed", None if r["kph"] is None else r["kph"] / 1.852, "%.1f"), ("bearing", r["bearing"], "%.0f"), ("altitude", r["alt_m"], "%.1f"),
+                          ("batt", r["soc"], "%.1f"), ("kwh", r["kwh"], "%.2f")):
+            if v is not None:
+                f[k] = fmt % v
+        try:
+            code = link.post(url, c.get("cacert"), urllib.parse.urlencode(f).encode())
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            stopped = "no answer: %s" % e; break
+        if not 200 <= code < 300:
+            stopped = "HTTP %d" % code; break
+        done.append(r["seq"])
+    if done:
+        with db:
+            db.executemany("DELETE FROM points WHERE seq = ?", [(q,) for q in done])
+    if stopped or dropped:
+        once("live: sent %d, dropped %d undatable%s" % (len(done) - dropped, dropped, ", stopped: " + stopped if stopped else ""))
+    else:
+        _last[0] = ""
+
+
+def live(run_once):
+    while True:
+        try:
+            live_pass()
+        except (sqlite3.Error, OSError) as e:                       # a busy or missing database must not end the service
+            once("live: %s" % e)
+        if run_once:
+            return
+        time.sleep(10)
+
+
 def main():
     if not os.path.exists(CONF):
         return                                                      # telemetry was never configured: stay silent
@@ -116,14 +279,13 @@ def main():
     url, token = c.get("url", "").rstrip("/"), c.get("token", "")
     if not url or not token:
         return log("telemetry.conf needs url= and token=")
-    u = urllib.parse.urlparse(url)
-    if not (u.scheme == "https" or (u.scheme == "http" and u.hostname in LOOPBACK)):
+    if not https_ok(url):
         return log("refusing to upload to a non-https url")
     ssids = [s.strip() for s in c.get("ssids", "").split(",") if s.strip()]
     if not ssids:
         return log("ssids= is empty: no network is allowed (set it to the home network name)")
 
-    dbfile = os.environ.get("AA_DB") or os.path.join(readconf(MAIN_CONF).get("trip_log_dir") or "/var/lib/aa-bridge", "trips.db")
+    dbfile = dbpath()
     if not os.path.exists(dbfile):                                  # connect() would create it
         return
     db = sqlite3.connect(dbfile, timeout=30)
@@ -162,4 +324,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["live"]:
+        live("--once" in sys.argv)
+    else:
+        main()

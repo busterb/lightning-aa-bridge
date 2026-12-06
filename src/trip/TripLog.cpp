@@ -47,8 +47,9 @@ std::vector<Record> TripLog::drain() { std::vector<Record> v; v.swap(done_); ret
 // ---- start / feed / finish -----------------------------------------------------------------------------------------------------------------------------
 void TripLog::startTrip(const obd::Snapshot& s, int64_t wall_s) {
     const int64_t now = s.now_ms; Open o; o.active = true; Record& r = o.r;
-    r.kind = Record::TRIP; r.boot_id = cfg_.boot_id; r.id = newId();
+    r.kind = Record::TRIP; r.boot_id = cfg_.boot_id;
     r.start_mono_ms = r.end_mono_ms = now - 3000;                        // movement had to hold for 3 s
+    r.id = newId('t', r.start_mono_ms);
     r.start_wall_s = wall_s > 0 ? wall_s - 3 : 0; r.end_wall_s = wall_s;
     r.soc_start = r.soc_end = valOr(s.soc, now, 10000, -1);
     r.kwh_rem_start = r.kwh_rem_end = valOr(s.energy_kwh, now, 60000, -1);
@@ -62,8 +63,9 @@ void TripLog::startTrip(const obd::Snapshot& s, int64_t wall_s) {
 
 void TripLog::startCharge(const obd::Snapshot& s, int64_t wall_s) {
     const int64_t now = s.now_ms; Open o; o.active = true; Record& r = o.r;
-    r.kind = Record::CHARGE; r.boot_id = cfg_.boot_id; r.id = newId();
+    r.kind = Record::CHARGE; r.boot_id = cfg_.boot_id;
     r.start_mono_ms = chg_cand_since_; r.end_mono_ms = now;
+    r.id = newId('c', r.start_mono_ms);
     r.start_wall_s = cand_wall_; r.end_wall_s = wall_s;
     r.soc_start = cand_soc_; r.soc_end = valOr(s.soc, now, 10000, cand_soc_);
     r.kwh_rem_start = cand_kwh_; r.kwh_rem_end = valOr(s.energy_kwh, now, 60000, cand_kwh_);

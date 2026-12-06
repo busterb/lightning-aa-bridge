@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <tuple>
 #include "Placeholder.h"
 #include "IconData.h"
@@ -167,7 +168,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     auto add = [&](int id, Rect r, std::string label, int px, bool sel, bool en, int icon = ICON_NONE, int style = ST_BUTTON, int corners = 0, std::string l2 = "") {
         added.push_back({id, r, std::move(label), px, sel, en, icon, style, corners, std::move(l2)});
     };
-    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections, obdpair = screen_ == Screen::ObdPair;
+    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections, obdpair = screen_ == Screen::ObdPair, wifi = screen_ == Screen::Wifi, wifikey = screen_ == Screen::WifiKey;
     const bool compact = H_ < 900;                                                  // the 720-line geometry (694x720 / 1280x720)
     const int mx = G(48, 24), cw = W_ - 2 * mx, hdr = G(84, 64), bh = 52, fc = fCap(), fl = fLabel(), fb = fBody();
     const Prefs& p = m.prefs;
@@ -177,7 +178,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     // ---- header ----
     if (c) c->fillRoundRect({0, 0, W_, H_}, 0, P_->bg);
     add(settings ? ID_CLOSE : ID_BACK, {mx - 12, (hdr - bh) / 2, bh, bh}, "", 0, false, true, ICON_CLOSE, ST_XBTN);
-    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : obdpair ? "OBD adapter" : "Experimental", fb, P_->text, true);
+    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : obdpair ? "OBD adapter" : wifi ? "Wi-Fi" : wifikey ? "Wi-Fi password" : "Experimental", fb, P_->text, true);
     hline(0, hdr - 1, W_);
     if (settings) {   // right side: "Connections >", "Experimental >", then "Debug >" (rightmost)
         int right = W_ - mx;
@@ -299,6 +300,12 @@ void Menu::pagePass(const Model& m, Canvas* c) {
             if (m.audio_pending) segs.push_back({ID_AUDIO_RESTART, "Restart bridge", false, true});
             block("Phone audio in the truck", m.audio_pending ? "Applies after the bridge restarts: tap Restart bridge (Android Auto reconnects by itself)." : "Music, navigation voice and calls through the truck's speakers.", segs);
         }
+        if (m.wifi_available) {   // the Pi's own Wi-Fi connection: opens the Wi-Fi page
+            y += blk;
+            const int pw = 32 + std::max(ms.textWidth("Change", fl, true), ms.textWidth("Connect", fl, true));
+            const Rect row = listRow(true, "Wi-Fi", m.wifi_current.empty() ? "The Pi's own connection (for example the truck's hotspot). Not connected." : "The Pi's own connection (for example the truck's hotspot). Connected to " + m.wifi_current + ".", pw, true);
+            add(ID_WIFI_OPEN, {W_ - mx - pw, row.y + (row.h - bh) / 2, pw, bh}, m.wifi_current.empty() ? "Connect" : "Change", fl, false, true, ICON_NONE, ST_BUTTON);
+        }
         footLeft = {"Changes apply right away.", ""};
         footRight = m.build;
     } else if (experimental) {
@@ -318,6 +325,57 @@ void Menu::pagePass(const Model& m, Canvas* c) {
         }
         footLeft = {"Experiments can be switched off here at any time.", "Experiments can be switched off any time.", ""};
         footRight = m.software_line.empty() ? m.build : m.software_line;
+    } else if (wifi) {   // Wi-Fi: the Pi's own uplink. Scan, connect, forget
+        const bool busy = m.wifi_connecting;
+        const int sw = 32 + std::max(ms.textWidth("Scanning", fl, true), ms.textWidth("Scan", fl, true));
+        const Rect r0 = listRow(true, "Wi-Fi network", m.wifi_current.empty() ? "Not connected. Tap Connect next to a network." : "Connected to " + m.wifi_current + ".", sw, true);
+        add(ID_WIFI_SCAN, {W_ - mx - sw, r0.y + (r0.h - bh) / 2, sw, bh}, m.wifi_scanning ? "Scanning" : "Scan", fl, m.wifi_scanning, !busy && !m.wifi_scanning, ICON_NONE, ST_BUTTON);
+        for (size_t i = 0; i < m.wifi_nets.size() && i < 5; ++i) {
+            const auto& n = m.wifi_nets[i];
+            const std::string hint = std::string(n.secured ? "Secured" : "Open") + (n.saved ? "   Saved" : "") + "   Signal " + std::to_string(n.signal) + "%";
+            const int cwid = 32 + std::max(ms.textWidth("Connected", fl, true), ms.textWidth("Connect", fl, true)), fwid = 32 + ms.textWidth("Forget", fl, true), gap = 12;
+            const bool forget = n.saved && !n.active;                                 // never offered for the connection in use: it could cut the Pi off
+            const Rect rr = listRow(false, n.ssid, hint, cwid + (forget ? gap + fwid : 0), true);
+            add(ID_WIFI_NET0 + (int)i, {W_ - mx - cwid, rr.y + (rr.h - bh) / 2, cwid, bh}, n.active ? "Connected" : "Connect", fl, n.active, !busy && !n.active, ICON_NONE, ST_BUTTON);
+            if (forget) add(ID_WIFI_FORGET0 + (int)i, {W_ - mx - cwid - gap - fwid, rr.y + (rr.h - bh) / 2, fwid, bh}, "Forget", fl, false, !busy, ICON_NONE, ST_BUTTON);
+        }
+        footLeft = {m.wifi_msg, ""}; footRight = m.build;
+    } else if (wifikey) {   // the password keyboard: three layers (lower, upper, symbols), every printable ASCII character is reachable
+        const int gap = G(8, 6), kh = G(66, 50), kw = (cw - 9 * gap) / 10;
+        key_field_ = {mx, y + G(14, 8), cw, G(64, 50)}; y = key_field_.y + key_field_.h + G(14, 8);
+        if (c) {
+            c->fillRoundRect(key_field_, 10, P_->surf);
+            const std::string t = m.wifi_pw_text.empty() ? "Password for " + m.wifi_target : m.wifi_pw_text;
+            c->text(key_field_.x + 18, key_field_.y + key_field_.h / 2, t, fb, m.wifi_pw_text.empty() ? P_->dim : P_->text);
+        }
+        static const char* L0[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        static const char* L1[] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+        static const char* L2[] = {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"};
+        const char** L = m.wifi_layer == 2 ? L2 : m.wifi_layer == 1 ? L1 : L0;
+        auto key = [&](int x, int ky, int w, const std::string& k) { add(ID_KEY0 + (unsigned char)k[0], {x, ky, w, kh}, k, fb, false, true, ICON_NONE, ST_SEGMENT); };
+        for (int r = 0; r < 3; ++r) {
+            const int n = (int)std::strlen(L[r]), x0 = mx + (cw - (n * kw + (n - 1) * gap)) / 2;
+            for (int k = 0; k < n; ++k) key(x0 + k * (kw + gap), y, kw, std::string(1, L[r][k]));
+            y += kh + gap;
+        }
+        {   // row 4: Shift (not on the symbol layer), the letters, Backspace
+            const int wide = kw * 3 / 2, n = (int)std::strlen(L[3]), tw = (m.wifi_layer == 2 ? 0 : wide + gap) + n * kw + (n - 1) * gap + gap + wide;
+            int x = mx + (cw - tw) / 2;
+            if (m.wifi_layer != 2) { add(ID_KEY_SHIFT, {x, y, wide, kh}, "Shift", fl, m.wifi_layer == 1, true, ICON_NONE, ST_SEGMENT); x += wide + gap; }
+            for (int k = 0; k < n; ++k) { key(x, y, kw, std::string(1, L[3][k])); x += kw + gap; }
+            add(ID_KEY_BKSP, {x, y, wide, kh}, "Delete", fl, false, true, ICON_NONE, ST_SEGMENT);
+            y += kh + gap;
+        }
+        {   // row 5: ?123 / abc, Show, Space, Connect
+            const int wide = kw * 3 / 2, go = kw * 5 / 2, sp = cw - 2 * wide - go - 3 * gap;
+            int x = mx;
+            add(ID_KEY_SYM, {x, y, wide, kh}, m.wifi_layer == 2 ? "abc" : "?123", fl, m.wifi_layer == 2, true, ICON_NONE, ST_SEGMENT); x += wide + gap;
+            add(ID_KEY_SHOW, {x, y, wide, kh}, m.wifi_show ? "Hide" : "Show", fl, m.wifi_show, true, ICON_NONE, ST_SEGMENT); x += wide + gap;
+            add(ID_KEY0 + ' ', {x, y, sp, kh}, "space", fl, false, true, ICON_NONE, ST_SEGMENT); x += sp + gap;
+            add(ID_KEY_GO, {x, y, go, kh}, "Connect", fb, m.wifi_pw_ok, m.wifi_pw_ok, ICON_NONE, ST_SEGMENT);
+            y += kh;
+        }
+        footLeft = {m.wifi_pw_ok ? "" : "A Wi-Fi password has at least 8 characters.", ""}; footRight = m.build;
     } else if (obdpair) {   // OBD adapter: scan, pick a device to pair, forget
         const bool have = !m.obd_current.empty(), idle = !m.obd_pairing && !m.obd_fixed;
         const int sw = 32 + std::max(ms.textWidth("Forget", fl, true), ms.textWidth("Stop", fl, true)), gap = 12;
@@ -681,7 +739,7 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         c.fillRoundRect({x, y, tw, th}, S(18), P_->surf);
         c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), P_->line);
         c.text(x + S(20), y + S(26), label, S(22), P_->dim);
-        int px = det ? S(60) : S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
+        int px = det ? S(60) : S(84); while (px > S(18) && c.textWidth(big, px) > tw - S(40)) px -= S(2);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
         c.text(x + S(20), y + th - (det ? S(40) : S(58)), big, px, accent ? P_->acc : P_->text);
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
@@ -689,16 +747,25 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     y += th + (det ? S(14) : S(18));
     if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
         const int trh = S(56);
+        bool twoLine = false;                                                                      // one layout for the whole list: two lines for every row if any row will not fit on one
+        for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) if (c.textWidth(m.trip_rows[i].title, S(24)) + S(24) + c.textWidth(m.trip_rows[i].summary, S(18)) > cw - S(20)) twoLine = true;
         for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) {
             const auto& tr = m.trip_rows[i]; const int ry = y + (int)i * trh;
             c.fillRoundRect({mg, ry + trh - std::max(1, S(1)) - S(4), cw, std::max(1, S(1))}, 0, P_->line);
             const Color tc = tr.level == 1 ? P_->acc : P_->text, sc = tr.level == 2 ? P_->warn : tr.level == 1 ? P_->acc : P_->text;
             c.fillRoundRect({mg, ry + S(10), S(6), trh - S(28)}, S(3), tr.kind == 1 ? P_->acc : P_->dim);          // the bar's colour tells a charge from a trip
-            std::string title = tr.title; int tpx = S(24);
-            c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
-            const int sw = c.textWidth(tr.summary, S(26)); int spx = S(26);
-            const int room = cw - S(20) - c.textWidth(title, tpx) - S(40); while (spx > S(16) && c.textWidth(tr.summary, spx) > room) spx -= S(2);
-            c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc); (void)sw;
+            const std::string& title = tr.title; const int avail = cw - S(20), gap = S(24);
+            int tpx = S(24), spx = S(26);
+            while (spx > S(18) && c.textWidth(title, tpx) + gap + c.textWidth(tr.summary, spx) > avail) spx -= S(2);
+            if (!twoLine) {                                                                       // fits side by side: title left, summary right
+                c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
+                c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc);
+            } else {                                                                              // a narrow window: the summary goes on a second line under the title
+                tpx = S(22); spx = S(19);
+                while (spx > S(14) && c.textWidth(tr.summary, spx) > avail) spx -= S(1);
+                c.text(mg + S(20), ry + S(17), title, tpx, tc);
+                c.text(mg + S(20), ry + S(40), tr.summary, spx, sc);
+            }
         }
         if (m.trip_rows.empty()) c.text(mg, y + S(30), "No trips or charges recorded yet", S(26), P_->dim);
         if (m.trip_pages > 1) { const std::string pg = "Page " + std::to_string(m.trip_page + 1) + " / " + std::to_string(m.trip_pages); c.text(mg, H_ - S(120) + S(26), pg, S(22), P_->dim); }
@@ -724,26 +791,9 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         c.fillRoundRect({(int)s0.first - S(9), (int)s0.second - S(9), S(18), S(18)}, S(9), P_->text);
         c.fillRoundRect({(int)s1.first - S(9), (int)s1.second - S(9), S(18), S(18)}, S(9), P_->warn);
     }
-    // Energy tab graph: one bar per half mile (newest on the right), the 15 mile average as a line; empty until the first half mile is driven
-    if (!m.wh_bars.empty() && m.energy_tab == 0 && H_ - y > S(400)) {
-        const Rect box{mg, y, cw, S(210)};
-        c.fillRoundRect(box, S(18), P_->surf); c.strokeRoundRect(box, S(18), std::max(1, S(2)), P_->line);
-        c.text(box.x + S(20), box.y + S(26), "Last 30 mi, Wh per mile", S(20), P_->dim);
-        const Rect g{box.x + S(20), box.y + S(48), box.w - S(40), box.h - S(66)};
-        float top = 200; for (float b : m.wh_bars) top = std::max(top, b); top = std::ceil(top / 100) * 100;          // the scale steps in 100s so it does not jump every second
-        const int n = (int)60, slot = g.w / n, bw = std::max(2, slot - std::max(1, S(2)));
-        const int x0 = g.x + g.w - (int)m.wh_bars.size() * slot;
-        for (size_t i = 0; i < m.wh_bars.size(); ++i) {
-            const float b = m.wh_bars[i]; const int bh = (int)(std::min<float>(std::fabs(b), top) / top * g.h);
-            c.fillRoundRect({x0 + (int)i * slot, g.y + g.h - bh, bw, std::max(1, bh)}, 0, b < 0 ? P_->acc : P_->text);   // regen bars in the accent colour
-        }
-        if (m.wh_avg > 0) { const int ly = g.y + g.h - (int)(std::min<double>(m.wh_avg, top) / top * g.h); c.fillRoundRect({g.x, ly, g.w, std::max(2, S(3))}, 0, P_->warn);
-            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), P_->warn); }
-        y += box.h + S(14);
-    }
-    if (m.truck_on) {                                                    // overhead truck, nose up, in a box on the right; the rows stay on the left
-        rows_cw = cw * 50 / 100;
-        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(80) - y};
+    if (m.truck_on) {                                                    // overhead truck, nose up, in a small box at the upper right; the rows keep the wide column on the left (one font size)
+        rows_cw = cw * 68 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), std::min(H_ - S(80) - y, S(330))};
         c.fillRoundRect(box, S(18), P_->surf); c.strokeRoundRect(box, S(18), std::max(1, S(2)), P_->line);
         const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
         const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;
@@ -776,8 +826,11 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         const Color vc = r.level < 0 ? P_->off : r.level == 1 ? P_->acc : r.level == 2 ? P_->warn : r.level == 3 ? P_->dim : P_->text;     // 3 = raw / undecoded value
         const std::string v = r.level < 0 ? std::string("\xe2\x80\x94") : r.value;        // em dash for stale
         const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6);
-        int vpx = vpx0; const int lw = c.textWidth(r.label, lpx);
-        while (vpx > S(15) && lw + S(24) + uw + c.textWidth(v, vpx) > colw) vpx -= S(2);           // a long value shrinks until it fits beside its label instead of running over it
+        int vpx = vpx0, lp = lpx;
+        auto fits = [&] { return c.textWidth(r.label, lp) + S(24) + uw + c.textWidth(v, vpx) <= colw; };
+        while (!fits() && vpx > S(15)) vpx -= S(2);                                              // a long value shrinks until it fits beside its label instead of running over it...
+        while (!fits() && lp > S(14)) lp -= S(2);                                                // ...and then the label does, so the two never overlap in a narrow column
+        c.text(x, rowy + rh / 2, r.label, lp, P_->dim);
         const int vw = c.textWidth(v, vpx);
         c.text(x + colw - uw - vw, rowy + rh / 2, v, vpx, vc);
         if (uw) c.text(x + colw - uw + S(6), rowy + rh / 2 + S(3), r.unit, S(18), P_->dim);
@@ -925,23 +978,43 @@ void Menu::drawEnergyMain(Canvas& c, const Model& m) {
         draw(mx, a); draw(mx + w + gap, b);
         y += ch;
     }
-    // ---- Wh/mi graph: one bar per half mile (newest on the right), the 15 mile average as a line; empty until the first half mile is driven ----
-    if (!m.wh_bars.empty() && H_ - y > G(420, 330)) {
+    // Energy tab graph: one bar per half mile (newest on the right) from a zero line, use above it and regen below it, the 15 mile average as a line, a scale on the
+    // left and a legend; empty until the first half mile is driven (and absent without pack power: see trip/Consumption.h)
+    if (!m.wh_bars.empty() && H_ - y > G(560, 430)) {
         y += 18;
-        const Rect box{mx, y, cw, G(190, 150)};
-        c.fillRoundRect(box, 8, P_->surf);
-        c.text(box.x + 20, capY(box.y + 14, fl), "Last 30 mi, Wh per mile", fl, P_->dim);
-        const Rect g{box.x + 20, box.y + 14 + lh(fl) + 10, box.w - 40, box.h - 14 - lh(fl) - 10 - 14};
-        float top = 200; for (float b : m.wh_bars) top = std::max(top, b); top = std::ceil(top / 100) * 100;          // the scale steps in 100s so it does not jump every bar
-        const int n = 60, slot = g.w / n, bw = std::max(2, slot - 2);
+        bool anyNeg = false; for (float b : m.wh_bars) if (b < 0) anyNeg = true;
+        std::vector<std::pair<std::string, Color>> legend = {{"15 mi average", P_->warn}}; if (anyNeg) legend.push_back({"regen", P_->acc});   // right to left
+        const Rect box{mx, y, cw, S(190)};
+        c.fillRoundRect(box, S(18), P_->surf); c.strokeRoundRect(box, S(18), std::max(1, S(2)), P_->line);
+        {   // no title (the page says what it is); a one-line legend, bars are Wh per mile, one per half mile
+            int lx = box.x + box.w - S(20); const int ly = box.y + S(26);
+            for (const auto& l : legend) { const int tw = c.textWidth(l.first, S(18)); c.text(lx - tw, ly, l.first, S(18), P_->dim);
+                c.fillRoundRect({lx - tw - S(26), ly - S(7), S(18), S(14)}, S(3), l.second); lx -= tw + S(26) + S(24); }
+        }
+        float top = 200, neg = 0; for (float b : m.wh_bars) { top = std::max(top, b); neg = std::max(neg, -b); }
+        top = std::ceil(top / 100) * 100;                                                                       // the scale steps in 100s so it does not jump every second
+        neg = neg > 0 ? std::ceil(std::max(neg, 100.f) / 100) * 100 : 0;
+        const int gut = S(64);                                                                                   // left gutter for the scale
+        const int gy = S(44); const Rect g{box.x + S(20) + gut, box.y + gy, box.w - S(40) - gut, box.h - gy - S(18)};
+        const double span = top + neg; const int y0 = g.y + (int)(g.h * top / span);                             // the zero line
+        auto lab = [&](const std::string& t, int ly) { c.text(g.x - S(10) - c.textWidth(t, S(18)), ly, t, S(18), P_->dim); };
+        const int top_ly = g.y + S(8), bot_ly = g.y + g.h - S(8);
+        if (y0 - top_ly >= S(24)) lab(std::to_string((int)top), top_ly);                                          // a label that would sit on the zero label is left out
+        lab("0", y0); if (neg > 0 && bot_ly - y0 >= S(24)) lab("-" + std::to_string((int)neg), bot_ly);
+        const int n = (int)60, slot = g.w / n, bw = std::max(2, slot - std::max(1, S(2)));
         const int x0 = g.x + g.w - (int)m.wh_bars.size() * slot;
         for (size_t i = 0; i < m.wh_bars.size(); ++i) {
-            const float b = m.wh_bars[i]; const int bh = (int)(std::min<float>(std::fabs(b), top) / top * g.h);
-            c.fillRoundRect({x0 + (int)i * slot, g.y + g.h - bh, bw, std::max(1, bh)}, 0, b < 0 ? P_->acc : P_->text);   // regen bars in the accent colour
+            const float b = m.wh_bars[i]; const int bh = (int)(std::min<float>(std::fabs(b), b < 0 ? (float)neg : top) / span * g.h);
+            if (b < 0) c.fillRoundRect({x0 + (int)i * slot, y0, bw, std::max(1, bh)}, 0, P_->acc);              // regen: below the line
+            else c.fillRoundRect({x0 + (int)i * slot, y0 - bh, bw, std::max(1, bh)}, 0, P_->text);
         }
-        if (m.wh_avg > 0) { const int ly = g.y + g.h - (int)(std::min<double>(m.wh_avg, top) / top * g.h); c.fillRoundRect({g.x, ly, g.w, 2}, 0, P_->warn);
-            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, fl), ly - lh(fl), t, fl, P_->warn); }
-        y += box.h;
+        c.fillRoundRect({g.x, y0, g.w, std::max(1, S(1))}, 0, P_->dim);
+        if (m.wh_avg > 0) { const int ly = y0 - (int)(std::min<double>(m.wh_avg, top) / span * g.h); c.fillRoundRect({g.x, ly, g.w, std::max(2, S(3))}, 0, P_->warn);
+            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); const int tw = c.textWidth(t, S(20)), tx = g.x + g.w - tw;
+            const Rect lb{tx - S(8), ly - S(38), tw + S(16), S(28)};                                            // a box behind the number: it sits over the white bars
+            c.fillRoundRect(lb, S(8), P_->surf); c.strokeRoundRect(lb, S(8), std::max(1, S(2)), P_->warn);
+            c.text(tx, ly - S(24), t, S(20), P_->warn); }
+        y += box.h + S(14);
     }
     // ---- details list: priority order, as many rows as fit above the footer rule ----
     {
@@ -1135,14 +1208,16 @@ Intent Menu::activate(int id, const Model& m) {
     pressed_ = ID_NONE;
     auto setMode = [&](Mode md) { it.kind = Intent::SetMode; it.i = (int)md; if (screen_ == Screen::Hidden || screen_ == Screen::Home) screen_ = Screen::Home; };   // the bar stays up a moment
     auto setStart = [&](Mode md) { it.kind = Intent::SetStart; it.i = (int)md; };
-    const bool was_obd = screen_ == Screen::ObdPair;
+    const bool was_obd = screen_ == Screen::ObdPair, was_wifi = screen_ == Screen::Wifi, was_key = screen_ == Screen::WifiKey;
     switch (id) {
     case ID_HANDLE: screen_ = Screen::Home; break;
     case ID_SETTINGS: screen_ = Screen::Settings; break;
     case ID_PRECOND: it.kind = Intent::SetPrecond; it.i = m.precond ? 0 : 1; if (screen_ == Screen::Hidden) screen_ = Screen::Home; break;   // the bar stays up a moment so the new state is seen
     case ID_CLOSE: screen_ = Screen::Hidden; break;
-    case ID_BACK: screen_ = (screen_ == Screen::Debug || screen_ == Screen::Experimental || screen_ == Screen::Connections || screen_ == Screen::ObdPair) ? Screen::Settings : Screen::Hidden;
+    case ID_BACK: screen_ = (screen_ == Screen::Debug || screen_ == Screen::Experimental || screen_ == Screen::Connections || screen_ == Screen::ObdPair || screen_ == Screen::Wifi) ? Screen::Settings : screen_ == Screen::WifiKey ? Screen::Wifi : Screen::Hidden;
         if (screen_ == Screen::Settings && was_obd) it.kind = Intent::CloseObdPair;
+        if (screen_ == Screen::Settings && was_wifi) it.kind = Intent::CloseWifi;
+        if (was_key) it.kind = Intent::WifiKeyCancel;
         break;
     case ID_DEBUG: screen_ = Screen::Debug; it.kind = Intent::OpenDebug; break;
     case ID_EXPERIMENTAL: screen_ = Screen::Experimental; break;
@@ -1151,13 +1226,22 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_TRIP_PREV: it.kind = Intent::SetTripPage; it.i = std::max(0, m.trip_page - 1); break;
     case ID_TRIP_NEXT: it.kind = Intent::SetTripPage; it.i = std::min(m.trip_pages - 1, m.trip_page + 1); break;
     case ID_TRIP_BACK: it.kind = Intent::TripBack; break;
-    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: case ID_ETAB0 + 4: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
+    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
     case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
     case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;
     case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
     case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;
     case ID_OBD_DEV0: case ID_OBD_DEV0 + 1: case ID_OBD_DEV0 + 2: case ID_OBD_DEV0 + 3: case ID_OBD_DEV0 + 4: it.kind = Intent::ObdPick; it.i = id - ID_OBD_DEV0; break;
+    case ID_WIFI_OPEN: screen_ = Screen::Wifi; it.kind = Intent::OpenWifi; break;
+    case ID_WIFI_SCAN: it.kind = Intent::WifiScan; break;
+    case ID_WIFI_NET0: case ID_WIFI_NET0 + 1: case ID_WIFI_NET0 + 2: case ID_WIFI_NET0 + 3: case ID_WIFI_NET0 + 4: it.kind = Intent::WifiPick; it.i = id - ID_WIFI_NET0; break;
+    case ID_WIFI_FORGET0: case ID_WIFI_FORGET0 + 1: case ID_WIFI_FORGET0 + 2: case ID_WIFI_FORGET0 + 3: case ID_WIFI_FORGET0 + 4: it.kind = Intent::WifiForget; it.i = id - ID_WIFI_FORGET0; break;
+    case ID_KEY_BKSP: it.kind = Intent::WifiBksp; break;
+    case ID_KEY_SHIFT: it.kind = Intent::WifiShift; break;
+    case ID_KEY_SYM: it.kind = Intent::WifiSym; break;
+    case ID_KEY_SHOW: it.kind = Intent::WifiShow; break;
+    case ID_KEY_GO: it.kind = Intent::WifiGo; break;
     case ID_MODE_AA: setMode(Mode::FullAA); break;
     case ID_MODE_CAM: setMode(Mode::FullCam); break;
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
@@ -1233,7 +1317,9 @@ Intent Menu::activate(int id, const Model& m) {
         it.roi.clamp();
         screen_ = zone_from_settings_ ? Screen::Settings : Screen::Hidden; zone_has_ = false;
         break; }
-    default: break;
+    default:
+        if (id >= ID_KEY0 + 32 && id <= ID_KEY0 + 126 && screen_ == Screen::WifiKey) { it.kind = Intent::WifiType; it.i = id - ID_KEY0; }
+        break;
     }
     return it;
 }

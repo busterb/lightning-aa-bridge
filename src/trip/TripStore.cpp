@@ -21,6 +21,7 @@ const DCol DCOLS[] = {
     {"charge_s", &Record::charge_s, -1e300}, {"precond_s", &Record::precond_s, -1e300}, {"soc_target", &Record::soc_target, 0}, {"evse_v_avg", &Record::evse_v_avg, 0}, {"evse_a_max", &Record::evse_a_max, 0},
     {"t_pack_start_c", &Record::t_pack_start_c, -900}, {"t_pack_end_c", &Record::t_pack_end_c, -900},
 };
+constexpr int MAX_LIVE_POINTS = 100000;                        // ~6 days at one point per 5 s; the oldest are dropped past this
 constexpr int MAX_TRACK_POINTS = 500000;                       // ~25 MB of queued GPS points; past this the oldest tracks are dropped
 
 const std::string& fixedCols() { static const std::string s = "id,kind,boot_id,start_mono_ms,end_mono_ms,wall_start,wall_end,wall_est,flags,end_reason,track_points"; return s; }
@@ -47,7 +48,7 @@ TelemetryFlags readTelemetryFlags(const std::string& path) {
         auto trim = [](std::string& s) { while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin()); while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back(); };
         trim(k); trim(v);
         const bool on = v == "1" || v == "true" || v == "yes";
-        if (k == "pause") f.paused = on; else if (k == "include_track") f.include_track = on;
+        if (k == "pause") f.paused = on; else if (k == "include_track") f.include_track = on; else if (k == "live_url") f.live = !v.empty();
     }
     return f;
 }
@@ -66,6 +67,7 @@ bool TripStore::open() {
     for (const DCol& c : DCOLS) schema += std::string(", ") + c.name + " REAL";
     schema += ", up INTEGER);"                                // NULL: not queued for upload, 0: waiting, 1: sent, 2: rejected by the server
               "CREATE TABLE IF NOT EXISTS track(seq INTEGER NOT NULL, i INTEGER NOT NULL, t_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, heading REAL, PRIMARY KEY(seq, i)) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS points(seq INTEGER PRIMARY KEY AUTOINCREMENT, boot_id TEXT, mono_ms INTEGER, wall_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, bearing REAL, soc REAL, kwh REAL);"
               "CREATE TABLE IF NOT EXISTS ckpt(id INTEGER PRIMARY KEY CHECK(id = 1), text TEXT);";
     return exec(schema.c_str());
 }
@@ -95,6 +97,21 @@ bool TripStore::init() {
     }
     Stmt mx(db_, "SELECT coalesce(max(seq), 0) FROM records");
     if (mx && sqlite3_step(mx) == SQLITE_ROW) seq_ = std::max<int64_t>(seq_, sqlite3_column_int64(mx, 0));
+    return true;
+}
+
+bool TripStore::appendPoint(const std::string& boot_id, const LivePoint& p) {
+    std::lock_guard<std::mutex> l(m_);
+    const TelemetryFlags f = readTelemetryFlags(conf_);
+    if (!db_ || !f.enabled || f.paused || !f.include_track || !f.live) return false;
+    Stmt st(db_, "INSERT INTO points(boot_id,mono_ms,wall_s,lat,lon,alt_m,kph,bearing,soc,kwh) VALUES(?,?,?,?,?,?,?,?,?,?)");
+    if (!st) return false;
+    auto num = [&](int i, double v) { if (std::isnan(v)) sqlite3_bind_null(st, i); else sqlite3_bind_double(st, i, v); };
+    sqlite3_bind_text(st, 1, boot_id.c_str(), -1, SQLITE_TRANSIENT); sqlite3_bind_int64(st, 2, p.mono_ms);
+    if (p.wall_s > 0) sqlite3_bind_int64(st, 3, p.wall_s); else sqlite3_bind_null(st, 3);
+    num(4, p.lat); num(5, p.lon); num(6, p.alt_m); num(7, p.kph); num(8, p.bearing); num(9, p.soc); num(10, p.kwh);
+    if (sqlite3_step(st) != SQLITE_DONE) return false;
+    exec(("DELETE FROM points WHERE seq <= " + std::to_string(sqlite3_last_insert_rowid(db_) - MAX_LIVE_POINTS)).c_str());
     return true;
 }
 
