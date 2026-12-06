@@ -18,11 +18,11 @@ int main() {
         CHECK(resolvePane(cam, obd, radio, -1) == autoWant);
         for (int pref : {-1, 0, 1, 2, 3, -2, 99, -2147483647 - 1, 2147483647}) {
             const PaneContent got = resolvePane(cam, obd, radio, pref);
-            const bool wantable = (pref == 0 && cam) || (pref == 1 && obd) || (pref == 2 && radio);
-            if (wantable) CHECK(got == (pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : PaneContent::Radio));   // an available choice is honoured
+            const bool wantable = (pref == 0 && cam) || (pref == 1 && obd) || (pref == 2 && radio) || (pref == 3 && obd && radio);
+            if (wantable) CHECK(got == (pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : pref == 2 ? PaneContent::Radio : PaneContent::Both));   // an available choice is honoured
             else CHECK(got == autoWant);                                                                                       // anything else falls back to automatic
             CHECK((got == PaneContent::None) == !(cam || obd || radio));                                                          // empty only when nothing could be shown
-            CHECK(got != PaneContent::Camera || cam); CHECK(got != PaneContent::Energy || obd); CHECK(got != PaneContent::Radio || radio);   // never something unavailable
+            CHECK(got != PaneContent::Camera || cam); CHECK(got != PaneContent::Energy || obd); CHECK(got != PaneContent::Radio || radio); CHECK(got != PaneContent::Both || (obd && radio));   // never something unavailable
         }
     }
     Prefs p; CHECK(p.pane_content == -1);                                                                                         // default: automatic

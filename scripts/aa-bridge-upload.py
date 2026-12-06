@@ -26,6 +26,7 @@ import http.client, json, os, sqlite3, ssl, subprocess, sys, time, urllib.error,
 
 CONF = os.environ.get("AA_TELEMETRY_CONF", "/etc/aa-bridge/telemetry.conf")
 MAIN_CONF = os.environ.get("AA_MAIN_CONF", "/etc/aa-bridge/aa-bridge.conf")
+HOLD_S = 14400
 STATUS = os.environ.get("AA_STATUS_FILE", "/run/aa-bridge/status.json")
 LOG = os.environ.get("AA_LOG", "/var/log/aa-bridge-upload.log")
 NMCLI = os.environ.get("AA_NMCLI", "nmcli")
@@ -290,7 +291,15 @@ def main():
         return
     db = sqlite3.connect(dbfile, timeout=30)
     db.row_factory = sqlite3.Row
-    rows = db.execute("SELECT * FROM records WHERE up = 0 ORDER BY seq").fetchall()
+    # The newest record is held back until it can no longer be merged with the next one (the bridge folds a trip or charge that starts within trip_merge_gap_s of the
+    # previous one into it, and the server keeps the first copy of an id): sent once a newer record exists, or it ended more than hold_s ago (telemetry.conf, default
+    # 4 h = the bridge's default). A record with no end time is sent at once.
+    try:
+        hold = max(0, int(c.get("hold_s", HOLD_S)))
+    except ValueError:
+        hold = HOLD_S
+    rows = db.execute("SELECT * FROM records r WHERE up = 0 AND (EXISTS (SELECT 1 FROM records n WHERE n.seq > r.seq) OR wall_end IS NULL OR wall_end + ? <= ?) ORDER BY seq",
+                      (hold, int(wall_clock()))).fetchall()
     if not rows:
         return
 

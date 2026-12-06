@@ -10,3 +10,17 @@ OsmAnd position port; the web UI is bound to the VPS's loopback.
    After that, turn registration off in Server settings.
 4. Add a device with a long random identifier (`openssl rand -hex 16`): that identifier is the only secret of the OsmAnd protocol (no password).
 5. On the Pi, `/etc/aa-bridge/telemetry.conf`: `live_url=https://traccar.example.com/` and `live_id=<the identifier>`, plus the `ssids` allowlist.
+
+## Trips and charges (optional)
+
+The same host can receive the bridge's store-and-forward trips and charge sessions (`tools/telemetry-receiver`). The compose file has a `receiver` service and the Caddyfile
+routes `https://<TRACCAR_HOST>/aa-bridge/` to it; everything else still goes to Traccar. On the VPS, next to `docker-compose.yml`:
+
+    cp ../telemetry-receiver/receiver.py .                       # (or copy it from the repository)
+    install -m 600 /dev/null receiver.token && openssl rand -hex 24 > receiver.token
+    mkdir receiver-data                                          # owned by uid 1000, the user the container runs as
+    docker compose up -d && docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+On the Pi, `/etc/aa-bridge/telemetry.conf`: `url=https://<TRACCAR_HOST>/aa-bridge` and `token=<the contents of receiver.token>`. Documents are stored as
+`receiver-data/<kind>/<id>.json`; the receiver never logs bodies or the token.
+

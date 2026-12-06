@@ -34,7 +34,7 @@ static const Menu::Pal kLight{
 #define kChip (P_->chip)
 #define kWarm (P_->warm)
 
-enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO, ICON_PLAY, ICON_STOP };
+enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO, ICON_PLAY, ICON_STOP, ICON_MIN };
 enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 4 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -51,6 +51,15 @@ static std::string clipText(Canvas& c, std::string s, int px, int maxw) {
 // Auto, or when the pane can only show one thing, they open the full page as before.
 static bool swapsPane(const Model& m) {
     return (m.mode == Mode::Pip || m.mode == Mode::Split) && (m.camera_enabled ? 1 : 0) + (m.pane_can_energy ? 1 : 0) + (m.pane_can_radio ? 1 : 0) >= 2;
+}
+
+// An Energy / Radio icon in Window / Split turns that panel on or off; the other panel stays as it is. Both on = Energy above Radio (SetPane 3). Turning the last one off
+// shows the camera if there is one, else goes back to Android Auto.
+static void paneToggle(const Model& m, bool energy, bool radio, Intent& it) {
+    const bool e = energy ? !m.pane_energy : m.pane_energy, r = radio ? !m.pane_radio : m.pane_radio;
+    if (e || r) { it.kind = Intent::SetPane; it.i = e && r ? 3 : e ? 1 : 2; }
+    else if (m.camera_enabled) { it.kind = Intent::SetPane; it.i = 0; }
+    else { it.kind = Intent::SetMode; it.i = (int)Mode::FullAA; }
 }
 
 bool Menu::needsPanel(const Model& m) const {
@@ -90,9 +99,19 @@ void Menu::build(const Model& m, int64_t now) {
             add(ID_PANE_MAX, {x, y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE); x -= sz + gp;
             if (m.mode == Mode::Split) add(ID_PANE_PIP, {x, y, sz, sz}, "", 0, false, true, ICON_PIP, ST_PANE);
         }
+        // ---- Split: one Maximize per panel (a tap on the panel itself does the same) ----
+        if (awake && m.mode == Mode::Split && !m.split_dragging && L.camera.visible && !L.camera.rect.empty() && (m.pane_energy || m.pane_radio)) {
+            const PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio);
+            const int sz = S(30), mg = S(2); Rect strip = handleRect(W_, H_); strip.x -= S(8);
+            for (int k = 0; k < 2; ++k) {
+                const Rect& pr1 = k == 0 ? pr.energy : pr.radio; if (pr1.empty()) continue;
+                Rect b{pr1.x + pr1.w - mg - sz, pr1.y + mg, sz, sz}; if (strip.intersects(b)) b.x = strip.x - mg - sz;   // never under the edge strip
+                add(k == 0 ? ID_PANE_MAX_E : ID_PANE_MAX_R, b, "", 0, false, true, ICON_MAX, ST_PANE);
+            }
+        }
         // ---- Radio pane controls: List | Play / Stop (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
-            const Rect cr = L.camera.rect;
+            const Rect cr = stackPanes(L.camera.rect, m.pane_energy, true).radio;      // Energy above Radio when both are on
             const bool bar = radioIsBar(cr), win = m.mode == Mode::Pip;        // the window (Pip) has its own layout: the buttons sit under the text, right of the logo
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
             Rect rl, rp; int fpx;
@@ -126,9 +145,13 @@ void Menu::build(const Model& m, int64_t now) {
         }
         // ---- split divider grip ----
         if (m.split_drag_enabled && m.mode == Mode::Split && !L.split_handle.empty()) add(ID_SPLIT_HANDLE, L.split_handle, "", 0, m.split_dragging, true, ICON_NONE, ST_BUTTON);
-        // ---- Energy page tab strip (left of the pill strip) ----
+        // ---- Energy page: back to the window / pane, then the tab strip (left of the pill strip) ----
+        if (m.mode == Mode::Energy && m.energy_shown) {
+            const int stripw = handleRect(W_, H_).w + S(16), bs = S(56);
+            add(ID_PANE_MIN, {W_ - stripw - S(28) - bs, S(24), bs, bs}, "", 0, false, true, ICON_MIN, ST_PANE);
+        }
         if (m.mode == Mode::Energy && m.energy_shown && !m.energy_tabs.empty()) {
-            const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg, n = std::min<int>(5, (int)m.energy_tabs.size()), gp = S(10), tw = (cw - (n - 1) * gp) / n;
+            const int stripw = handleRect(W_, H_).w + S(16) + S(56) + S(10), mg = S(28), cw = W_ - stripw - 2 * mg, n = std::min<int>(5, (int)m.energy_tabs.size()), gp = S(10), tw = (cw - (n - 1) * gp) / n;
             for (int i = 0; i < n; ++i) add(ID_ETAB0 + i, {mg + i * (tw + gp), S(24), tw, S(56)}, m.energy_tabs[i], S(24), i == m.energy_tab, true, ICON_NONE, ST_SEGMENT);
         }
         // ---- Trips tab: list rows (invisible hit areas over the drawn rows), paging, back ----
@@ -244,8 +267,6 @@ void Menu::buildRows(const Model& m, bool settings) {
         else
             row("Start on", "", {{ID_START_AA, "Android", !sl && !ss, true}, {ID_START_LAST, "Last", sl, true}});
         if (m.camera_enabled || m.pane_energy || m.pane_radio) {   // second-pane settings
-        row("Split: phone share", "",
-            {{ID_SPLIT_33, "1/3", std::fabs(p.split_ratio - 0.33) < 0.04, true}, {ID_SPLIT_50, "1/2", std::fabs(p.split_ratio - 0.5) < 0.04, true}, {ID_SPLIT_67, "2/3", std::fabs(p.split_ratio - 0.67) < 0.04, true}, {ID_SPLIT_83, "5/6", std::fabs(p.split_ratio - 0.83) < 0.04, true}});
         if (m.camera_enabled)
             row("Camera safe zone", "", {{ID_ZONE_EDIT, "Edit", false, m.camera}, {ID_ZONE_RESET, "Clear", false, !p.roi.full()}});
         }
@@ -405,6 +426,14 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
             c.fillTriangle(ax, ay, bx, by, ex, ey, col); c.fillTriangle(bx, by, fx, fy, ex, ey, col);
         }
         c.strokeRoundRect({(int)std::lround(cx - ro), (int)std::lround(cy - ro), (int)std::lround(2 * ro), (int)std::lround(2 * ro)}, ro, ro - ri, col);   // stroke lies inside the rect
+        break; }
+    case ICON_MIN: {   // four corner brackets pointing inward (leave full screen)
+        const double a = 0.20, b = 0.46, k = 0.08;
+        for (int sx = 0; sx < 2; ++sx) for (int sy = 0; sy < 2; ++sy) {
+            const double x0 = sx ? 1 - b : b, y0 = sy ? 1 - b : b, lx = (b - a) * (sx ? 1 : -1), ly = (b - a) * (sy ? 1 : -1);
+            c.fillRoundRect(R(std::min(x0, x0 + lx), sy ? y0 : y0 - k, std::abs(lx), k), 1, col);
+            c.fillRoundRect(R(sx ? x0 : x0 - k, std::min(y0, y0 + ly), k, std::abs(ly)), 1, col);
+        }
         break; }
     case ICON_MAX: {   // four corner brackets
         const double a = 0.20, b = 0.46, k = 0.08;
@@ -720,9 +749,15 @@ void Menu::drawToast(Canvas& c, const Model& m) {
     c.text(x + pad + isz + gap, y + th / 2, txt, px, fg);
 }
 
-void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) {
-    Color bg = kPaneBg; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
+// The pane's opaque background. `flat` squares the corners on the inner edge of a stacked pane (1 = bottom, 2 = top): only the outside of the pair is rounded.
+static void fillPaneBg(Canvas& c, const Rect& r, int radius, int flat, Color bg) {
     c.fillRoundRect(r, radius, bg);
+    if (flat && radius > 0) c.fillRoundRect({r.x, flat == 1 ? r.y + r.h - radius : r.y, r.w, radius}, 0, bg);
+}
+
+void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat) {
+    Color bg = kPaneBg; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
+    fillPaneBg(c, r, radius, flat, bg);
     if (r.h < S(220)) {   // the slim bar: a grid of label-over-value cells (two rows when there is room), as many as fit; the numbers are small but the whole picture is there
         struct Cell { std::string label, value, unit; Color col; };
         std::vector<Cell> cs = {{m.energy_big_a_label, m.energy_big_a, "", kText}, {m.energy_big_b_label, m.energy_big_b, "", m.energy_big_b == "regen" ? kAccent : kText}};
@@ -806,9 +841,9 @@ Menu::RadioWin Menu::radioWinGeom(const Rect& r) const {
     return g;
 }
 
-void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
+void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat) {
     Color bg = kPaneBg; bg.a = 255;
-    c.fillRoundRect(r, radius, bg);
+    fillPaneBg(c, r, radius, flat, bg);
     if (m.mode == Mode::Pip) {   // the floating window: logo tile at the left; name and title above the buttons (see build()) in the column beside it
         const RadioWin g = radioWinGeom(r);
         drawRadioTile(c, m, g.tile);
@@ -872,8 +907,11 @@ void Menu::drawPlaceholders(Canvas& c, const Model& m) {
         if (splash || !m.corner_restore || !L.phone.live)     // over a live phone the video path puts the phone's own pixels back (corner_restore); otherwise paint the cover
             c.fillRoundCorners(L.camera.rect, L.camera_radius, art ? art->data() : nullptr, splash ? L.phone.rect : Rect{0, 0, 0, 0}, Color{12, 14, 18, 255});
     }
-    if (m.pane_energy && L.camera.visible && !L.camera.rect.empty()) drawEnergyPane(c, m, L.camera.rect, m.mode == Mode::Pip ? L.camera_radius : 0);
-    else if (m.pane_radio && L.camera.visible && !L.camera.rect.empty()) drawRadioPane(c, m, L.camera.rect, m.mode == Mode::Pip ? L.camera_radius : 0);
+    if ((m.pane_energy || m.pane_radio) && L.camera.visible && !L.camera.rect.empty()) {
+        const PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio); const int rad = m.mode == Mode::Pip ? L.camera_radius : 0, both = m.pane_energy && m.pane_radio;
+        if (m.pane_energy) drawEnergyPane(c, m, pr.energy, rad, both ? 1 : 0);
+        if (m.pane_radio) drawRadioPane(c, m, pr.radio, rad, both ? 2 : 0);
+    }
     else if (!(L.camera.live && L.camera.visible)) paint(L.camera, Art::Camera, m.mode == Mode::Pip ? L.camera_radius : 0);   // same corner radius as the live picture
 }
 
@@ -902,7 +940,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
             c.fillRoundRect({hx, hy, hw, hh}, hh / 2, kAccent); c.textCentered({hx, hy, hw, hh}, hint, S(20), Color{255, 255, 255, 255});
         }
         if (now - m.mode_changed_ms < kAwakeMs && !m.split_dragging && (screen_ == Screen::Home || awakeAt(now))) {   // mode toast: what you just switched to
-            const char* name = m.mode == Mode::FullAA ? "Android Auto" : m.mode == Mode::FullCam ? "Camera" : m.mode == Mode::Pip ? (m.pane_energy ? "Energy window" : m.pane_radio ? "Radio window" : "Camera window") : m.mode == Mode::Energy ? "Energy" : "Split";
+            const char* name = m.mode == Mode::FullAA ? "Android Auto" : m.mode == Mode::FullCam ? "Camera" : m.mode == Mode::Pip ? (m.pane_energy && m.pane_radio ? "Energy + Radio window" : m.pane_energy ? "Energy window" : m.pane_radio ? "Radio window" : "Camera window") : m.mode == Mode::Energy ? "Energy" : "Split";
             const int ic = m.mode == Mode::FullAA ? ICON_AA : m.mode == Mode::FullCam ? ICON_CAM : m.mode == Mode::Pip ? ICON_PIP : m.mode == Mode::Energy ? ICON_ENERGY : ICON_SPLIT;
             const int th = S(44), tw = c.textWidth(name, S(22)) + S(70), tx = (W_ - handleRect(W_, H_).w - tw) / 2;
             Rect tr{tx, H_ - S(90) - th, tw, th};                                                  // bottom centre; over a camera window -> top centre; still covered -> no toast
@@ -1035,14 +1073,17 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_KEY_GO: it.kind = Intent::WifiGo; break;
     case ID_DEBUG: screen_ = Screen::Debug; it.kind = Intent::OpenDebug; break;
     case ID_MODE_AA: setMode(Mode::FullAA); break;
-    case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon replaces what the pane shows
+    case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon shows the camera in the pane (and hides the panels)
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
     case ID_MODE_PIP: setMode(Mode::Pip); break;
-    case ID_MODE_ENERGY: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 1; } else setMode(Mode::Energy); break;
+    case ID_MODE_ENERGY: if (swapsPane(m)) paneToggle(m, true, false, it); else setMode(Mode::Energy); break;      // Window / Split: turns the Energy panel on or off, the Radio panel stays as it is
     case ID_PANE_MAX:
-        if (m.pane_radio) { screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break; }          // the Radio pane opens the Radio page
+        if (m.pane_radio && !m.pane_energy) { screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break; }          // the Radio pane opens the Radio page
         it.kind = Intent::SetMode; it.i = (int)(m.pane_energy ? Mode::Energy : Mode::FullCam); break;   // the Energy pane opens the full Energy page
-    case ID_RADIO_OPEN: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 2; break; }
+    case ID_PANE_MAX_E: it.kind = Intent::SetMode; it.i = (int)Mode::Energy; break;
+    case ID_PANE_MAX_R: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
+    case ID_PANE_MIN: it.kind = Intent::PaneMin; break;
+    case ID_RADIO_OPEN: if (swapsPane(m)) { paneToggle(m, false, true, it); break; }
         screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_LIST: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_PLAY: it.kind = Intent::RadioToggle; break;
@@ -1065,11 +1106,6 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_SIZE_S: it.kind = Intent::SetSize; it.i = (int)PipSize::S; break;
     case ID_SIZE_M: it.kind = Intent::SetSize; it.i = (int)PipSize::M; break;
     case ID_SIZE_L: it.kind = Intent::SetSize; it.i = (int)PipSize::L; break;
-    case ID_SPLIT_169: it.kind = Intent::SetSplit; it.d = 0.0; break;
-    case ID_SPLIT_33: it.kind = Intent::SetSplit; it.d = 0.33; break;
-    case ID_SPLIT_50: it.kind = Intent::SetSplit; it.d = 0.50; break;
-    case ID_SPLIT_67: it.kind = Intent::SetSplit; it.d = 0.67; break;
-    case ID_SPLIT_83: it.kind = Intent::SetSplit; it.d = 0.83; break;
     case ID_REV_OFF: it.kind = Intent::SetAutoCam; it.i = 0; break;
     case ID_REV_ON: it.kind = Intent::SetAutoCam; it.i = 1; break;
     case ID_DBG_GEAR_T: case ID_DBG_GEAR_P: case ID_DBG_GEAR_R: case ID_DBG_GEAR_D: it.kind = Intent::SetDbgGear; it.i = id - ID_DBG_GEAR_T; break;

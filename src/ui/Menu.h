@@ -27,10 +27,10 @@ enum Id : int {
     ID_START_AA, ID_START_CAM, ID_START_SPLIT, ID_START_PIP, ID_START_SETTINGS, ID_START_LAST,
     ID_CORNER_TL, ID_CORNER_TR, ID_CORNER_BL, ID_CORNER_BR,
     ID_SIZE_S, ID_SIZE_M, ID_SIZE_L,
-    ID_SPLIT_169, ID_SPLIT_33, ID_SPLIT_50, ID_SPLIT_67,
     ID_REV_OFF, ID_REV_ON,
     ID_ZONE_EDIT, ID_ZONE_RESET, ID_ZONE_CANCEL, ID_ZONE_SAVE, ID_ZONE_CANVAS,
     ID_PANE_MAX, ID_PANE_CLOSE, ID_PANE_PIP,                     // window buttons inside the camera pane
+    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane
     ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE,   // full-screen camera bar
     ID_DBG_GEAR_T = 100, ID_DBG_GEAR_P, ID_DBG_GEAR_R, ID_DBG_GEAR_D,    // Debug page: gear override
     ID_DBG_DRV_T = 110, ID_DBG_DRV_PARKED, ID_DBG_DRV_MOVING,           // driving status sent to the phone
@@ -48,7 +48,7 @@ enum Id : int {
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
     ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
-    ID_RADIO_LIST = 458, ID_SPLIT_83 = 459, ID_PHONES_FORGET = 460,     // the pane's "List" button (opens the Radio page), Split phone share 5/6, Settings: forget paired phones
+    ID_RADIO_LIST = 458, ID_PHONES_FORGET = 460,                        // the pane's "List" button (opens the Radio page), Settings: forget paired phones
     ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
 };
 
@@ -59,7 +59,7 @@ struct Model {
     Prefs prefs;
     bool camera_enabled = true;           // config camera_enable: false hides every camera-related control
     bool pane_energy = false;             // the window / split pane shows a compact Energy panel instead of the camera (chosen, or no camera and OBD on)
-    bool pane_radio = false;              // ... or a compact Radio panel
+    bool pane_radio = false;              // ... and / or a compact Radio panel (both: Energy above Radio, stacked)
     bool pane_can_energy = false, pane_can_radio = false;   // what the Settings "Second pane" row may offer (the camera is camera_enabled)
     bool phone = false, camera = false;   // a LIVE video source feeds the phone / camera pane
     Layout layout;                        // pane rectangles in window coordinates (panes without a live source are placeholders)
@@ -136,9 +136,9 @@ struct Model {
 };
 
 struct Intent {
-    enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
+    enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, PaneMin, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
@@ -181,8 +181,8 @@ public:
     bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair || screen_ == Screen::Wifi || screen_ == Screen::WifiKey || screen_ == Screen::Radio; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
-    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
-    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)
+    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);
     struct RadioWin { Rect tile, text, btns; };                         // the floating window with the radio: logo tile at the left, name / title / buttons in a column beside it
     RadioWin radioWinGeom(const Rect& r) const;
     void drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank);

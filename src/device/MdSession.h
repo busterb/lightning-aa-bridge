@@ -62,6 +62,7 @@ public:
     // Runs the session until the head unit disconnects, the HU says bye,
     // or stop() is called. Blocks. Returns when the session has ended.
     void run();
+    std::function<void()> onTruckHeard;                                    // once per session, when the first bytes from the truck arrive: the USB link is really up
     std::function<void()> onDead;                                          // called once from the watchdog thread when the truck is declared dead (Device: unbind the UDC to wake blocked I/O)
     void checkSilence();                                                   // truck-silence watchdog (called from the reader loop)
     void stop();

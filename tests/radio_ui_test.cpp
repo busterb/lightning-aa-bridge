@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
         pu->stop();
     }
 
-    {   // Energy and Radio both available, Window mode: the pill's radio icon swaps the pane to Radio and stays in Window mode (the Settings row for this is gone)
+    {   // Energy and Radio both available, Window mode: the pill's radio icon turns the Radio panel on next to Energy (stacked) and stays in Window mode; the Energy icon then turns Energy off
         const std::string pf2 = "/tmp/radio-ui-test-prefs2.conf"; put(pf2, "start_mode=pip\n");
         Config c2 = cfg; c2.obd_enable = true; c2.prefs_path = pf2;
         auto u2 = std::make_shared<UiController>(c2, std::make_shared<Compositor>(c2)); auto f2 = std::make_shared<FakeRadio>(); f2->set({{"Alpha", U('a')}});
@@ -119,7 +119,12 @@ int main(int argc, char** argv) {
         CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Energy);                          // automatic: Energy while OBD is on
         u2->onTouch(10, 10, 0); wait(80); u2->onTouch(10, 10, 1); wait(300);                               // wake the pill
         tap(*u2, ID_RADIO_OPEN);
-        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Radio && u2->screen() != Screen::Radio);
+        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Both && u2->screen() != Screen::Radio);
+        { Model b = u2->modelSnapshot(); CHECK(b.pane_energy && b.pane_radio); }
+        tap(*u2, ID_MODE_ENERGY);
+        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Radio);
+        tap(*u2, ID_RADIO_OPEN);                                                                             // last panel off: no camera here, so back to Android Auto
+        CHECK(u2->mode() == Mode::FullAA);
         u2->stop();
     }
 

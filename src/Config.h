@@ -15,6 +15,7 @@ struct Config {
 
     // Bluetooth
     std::string bt_name        = "AA-Bridge";
+    bool aa_requires_truck     = true;   // offer wireless Android Auto to the phone (the AA Wireless Bluetooth profile) only while the truck link is up: without a truck the phone would join the Pi's Wi-Fi and then be dropped every 30 s. Pairing and calls are not affected
     bool bt_bootstrap          = true;   // run the BlueZ wireless-AA bootstrap (BtBootstrap); off for truck tests that need no phone
 
     // USB gadget
@@ -80,6 +81,7 @@ struct Config {
     double ev_pack_sign        = 1.0;     // +1: pack_a positive = discharge (the assumed convention, still UNVERIFIED on a real truck); -1 flips it for trip/charge energy math
     std::string trip_log_dir   = "/var/lib/aa-bridge";   // trips.db (trip and charge records, GPS tracks queued for upload, the in-progress checkpoint) lives here
     int  trip_park_s           = 120;     // a trip ends after this long without movement
+    int  trip_merge_gap_s      = 14400;   // consecutive trips (or charge sessions) that start within this long of the previous one's end are ONE record ("from start", like a car's trip counter); 0 = off. Keep the uploader's hold_s at least this long (telemetry.conf)
     std::string telemetry_conf = "/etc/aa-bridge/telemetry.conf";   // records are queued for upload only when this file exists (it holds the server URL and token; the uploader reads it, not the bridge)
     int  charge_switch_s       = 5;       // plugged in for this long -> the open Energy page switches to Charging (once per plug-in); not a file key
     int  unplug_clear_s        = 60;      // unplugged for this long -> the next plug-in may switch again (the charge-port sensor is only polled every 60 s while unplugged); not a file key
@@ -267,6 +269,7 @@ struct Config {
             else if (key == "ev_pack_sign") c.ev_pack_sign = (std::stod(val) < 0 ? -1.0 : 1.0);
             else if (key == "trip_log_dir") c.trip_log_dir = val;
             else if (key == "trip_park_s") c.trip_park_s = std::max(10, std::stoi(val));
+            else if (key == "trip_merge_gap_s") c.trip_merge_gap_s = std::max(0, std::stoi(val));
             else if (key == "telemetry_conf") c.telemetry_conf = val;
             else if (key == "sensor_raw_log") c.sensor_raw_log = std::max(0, std::stoi(val));
             else if (key == "truck_silence_s") c.truck_silence_s = std::stoi(val);
@@ -277,6 +280,7 @@ struct Config {
             else if (key == "split_reshape") c.split_reshape = (val == "1" || val == "true");
             else if (key == "split_touch_region") c.split_touch_region = std::atoi(val.c_str());
             else if (key == "mic_max_unacked") c.mic_max_unacked = std::atoi(val.c_str());
+            else if (key == "aa_requires_truck") c.aa_requires_truck = (val == "1" || val == "true");
             else if (key == "bt_pair_proxy") c.bt_pair_proxy = (val == "1" || val == "true");
             else if (key == "bt_pair_initiate") c.bt_pair_initiate = (val == "1" || val == "true");
             else if (key == "bt_call_model") c.bt_call_model = val;

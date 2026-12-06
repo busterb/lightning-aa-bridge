@@ -28,7 +28,7 @@ int main() {
     // 3. hostile numbers
     put(f, "pip_frac=nan\nsplit_h=inf\ncam_zoom=-nan\ncam_center=nan 5\nroi=nan nan nan nan\ndbg_gear=99999999999999999999\ndbg_night=-5\nsplit_h=1e400\n");
     { Prefs p; CHECK(UiController::loadPrefs(f, p)); CHECK(sane(p)); }
-    put(f, "pip_frac=999\nsplit_h=-3\ncam_zoom=1e9\ncam_center=-7 9\nroi=-1 -1 5 5\n"); { Prefs p; UiController::loadPrefs(f, p); CHECK(sane(p)); CHECK(p.cam_zoom == 4 && p.split_ratio == 0.5); }
+    put(f, "pip_frac=999\nsplit_h=-3\ncam_zoom=1e9\ncam_center=-7 9\nroi=-1 -1 5 5\n"); { Prefs p; UiController::loadPrefs(f, p); CHECK(sane(p)); CHECK(p.cam_zoom == 4 && p.split_ratio == 0.0); }
     // 4. truncated in the middle of a value / line, CRLF, garbage, no newline at the end, embedded NULs
     put(f, "start_mode=pip\r\npip_corner=tl\r\nsplit_h=0.6"); { Prefs p; UiController::loadPrefs(f, p); CHECK(sane(p)); CHECK(std::fabs(p.split_ratio - 0.6) < 1e-9); }
     put(f, std::string("start_mode=\0pip\npip_frac=\0\n=\n==\nzzz\n", 36)); { Prefs p; UiController::loadPrefs(f, p); CHECK(sane(p)); }

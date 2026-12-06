@@ -170,9 +170,9 @@ int main(int argc, char** argv) {
       CHECK(alphaAt(c, 2, 2) == 255 && c.data()[0] == 0 && c.data()[1] == 0 && c.data()[2] == 0); }                                   // black page (nothing shows through)
     for (int id : {ID_START_AA, ID_START_CAM, ID_START_SPLIT, ID_START_PIP, ID_START_LAST, ID_THEME_AUTO, ID_THEME_DARK, ID_THEME_LIGHT}) CHECK(findBtn(m, id));
     CHECK(!findBtn(m, ID_START_SETTINGS));                                                                                            // "start on Settings" is no longer offered
-    { const UiButton* a = findBtn(m, ID_START_AA); const UiButton* l = findBtn(m, ID_START_LAST); const UiButton* t3 = findBtn(m, ID_SPLIT_33);
+    { const UiButton* a = findBtn(m, ID_START_AA); const UiButton* l = findBtn(m, ID_START_LAST);
       CHECK(a && l && a->rect.y == l->rect.y && a->rect.h == l->rect.h && a->rect.x > W / 2 && l->rect.x + l->rect.w > W * 3 / 4 && l->rect.x + l->rect.w <= W);   // five start options: one right-aligned row (segments sized to their labels), all on screen
-      CHECK(t3 && t3->rect.x > W / 2);                                                                                               // three segments fit beside the label: right column
+      CHECK(!findBtn(m, ID_START_SETTINGS));
       it = m.activate(ID_THEME_LIGHT, md); CHECK(it.kind == Intent::SetTheme && it.i == 2);
       md.light = true; m.render(c, md, t); save("settings-light", c, bg); CHECK(c.data()[(((size_t)(H / 2)) * W + W / 2) * 4] > 200);   // light card: bright pixel mid-card
       md.light = false; }
@@ -180,7 +180,6 @@ int main(int argc, char** argv) {
     it = m.activate(ID_START_AA, md); CHECK(it.kind == Intent::SetStart && it.i == (int)Mode::FullAA);
     it = m.activate(ID_CORNER_TL, md); CHECK(it.kind == Intent::SetCorner && it.i == (int)Corner::TL);
     it = m.activate(ID_SIZE_L, md); CHECK(it.kind == Intent::SetSize && it.i == (int)PipSize::L);
-    it = m.activate(ID_SPLIT_67, md); CHECK(it.kind == Intent::SetSplit && it.d > 0.66 && it.d < 0.68);
     it = m.activate(ID_REV_ON, md); CHECK(it.kind == Intent::SetAutoCam && it.i == 1);
     CHECK(!m.tick(t + 10 * 60 * 1000) && m.screen() == Screen::Settings);                                                            // no auto-close, ever
     // a settings page whose start screen is Settings highlights it (and not the mode)
@@ -264,7 +263,7 @@ int main(int argc, char** argv) {
         CHECK(!findBtn(nm, ID_MODE_CAM) && !findBtn(nm, ID_MODE_PIP) && !findBtn(nm, ID_MODE_SPLIT) && !findBtn(nm, ID_MODE_ENERGY));
         nm.activate(ID_SETTINGS, nocam); nm.render(nc, nocam, t + 10);
         CHECK(nm.screen() == Screen::Settings && findBtn(nm, ID_START_AA) && findBtn(nm, ID_START_LAST));
-        CHECK(!findBtn(nm, ID_START_CAM) && !findBtn(nm, ID_START_PIP) && !findBtn(nm, ID_START_SPLIT) && !findBtn(nm, ID_ZONE_EDIT) && !findBtn(nm, ID_SPLIT_50));
+        CHECK(!findBtn(nm, ID_START_CAM) && !findBtn(nm, ID_START_PIP) && !findBtn(nm, ID_START_SPLIT) && !findBtn(nm, ID_ZONE_EDIT) );
         CHECK(findBtn(nm, ID_THEME_AUTO));
     }
     // ---- camera_enable=0, OBD on: window and split show a compact Energy panel instead of the camera ----
@@ -290,7 +289,7 @@ int main(int argc, char** argv) {
         { const Rect r = spl.layout.camera.rect; CHECK(r.x == 0 && r.w == W && r.y + r.h == H && r.h > H / 3);                   // the panel fills the whole lower pane
           CHECK(alphaAt(nc, r.x + 4, r.y + r.h - 4) == 255); save("energy-pane-split", nc, bg); }
         nm.activate(ID_SETTINGS, pip); nm.render(nc, pip, t + 200);
-        CHECK(findBtn(nm, ID_START_AA) && findBtn(nm, ID_START_PIP) && findBtn(nm, ID_START_SPLIT) && findBtn(nm, ID_START_LAST) && findBtn(nm, ID_SPLIT_50));
+        CHECK(findBtn(nm, ID_START_AA) && findBtn(nm, ID_START_PIP) && findBtn(nm, ID_START_SPLIT) && findBtn(nm, ID_START_LAST));
         CHECK(!findBtn(nm, ID_START_CAM) && !findBtn(nm, ID_ZONE_EDIT));
     }
     // ---- Second pane: the pill icons pick what Window / Split show; a Radio pane is an opaque panel ----
@@ -301,8 +300,13 @@ int main(int argc, char** argv) {
             pm.hide(); pm.open(); pm.render(pc, s, t);
             return std::make_pair(std::move(pm), s); };
         for (Mode md : {Mode::Pip, Mode::Split}) {   // Window / Split: the icons replace the pane's content, the layout stays (no Settings row for it any more)
-            { auto r = pillWith(md, false, true, true, true, false); Intent q = r.first.activate(ID_RADIO_OPEN, r.second); CHECK(q.kind == Intent::SetPane && q.i == 2 && r.first.screen() != Screen::Radio); }
-            { auto r = pillWith(md, false, true, true, false, true); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 1); }
+            { auto r = pillWith(md, false, true, true, true, false); Intent q = r.first.activate(ID_RADIO_OPEN, r.second); CHECK(q.kind == Intent::SetPane && q.i == 3 && r.first.screen() != Screen::Radio); }   // Energy is on: Radio joins it (stacked)
+            { auto r = pillWith(md, false, true, true, false, true); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 3); }
+            { auto r = pillWith(md, false, true, true, true, true); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 2);    // both on: each icon turns only its own panel off
+              Intent q = r.first.activate(ID_RADIO_OPEN, r.second); CHECK(q.kind == Intent::SetPane && q.i == 1); }
+            { auto r = pillWith(md, false, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetMode && e.i == (int)Mode::FullAA); }   // the last panel off, no camera: Android Auto
+            { auto r = pillWith(md, true, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 0); }               // ... with a camera: the camera
+            { auto r = pillWith(md, true, true, true, false, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 1); }              // camera showing: Energy replaces it
             { auto r = pillWith(md, true, true, true, true, false); Intent k = r.first.activate(ID_MODE_CAM, r.second); CHECK(k.kind == Intent::SetPane && k.i == 0); }
         }
         { auto r = pillWith(Mode::FullAA, false, true, true, false, false);                                   // full-screen Android Auto: the icons open the full pages
@@ -317,6 +321,41 @@ int main(int argc, char** argv) {
           const Rect pr = rp.layout.camera.rect; CHECK(pr.w > 0 && alphaAt(rc, pr.x + pr.w / 2, pr.y + pr.h / 2) == 255 && alphaAt(rc, pr.x + 4, pr.y + pr.h - 4) == 255);
           CHECK(findBtn(rm, ID_MODE_SPLIT) && findBtn(rm, ID_MODE_PIP) && !findBtn(rm, ID_MODE_CAM));             // window / split exist for a Radio pane
           Intent mx = rm.activate(ID_PANE_MAX, rp); CHECK(mx.kind == Intent::OpenRadio && rm.screen() == Screen::Radio); }   // Max opens the Radio page
+    }
+    // ---- Energy + Radio stacked: the pane splits in two, Split sizes itself, each panel can be maximized ----
+    {
+        { const Rect r{0, 100, 800, 241}; const PaneRects both = stackPanes(r, true, true);
+          CHECK(both.energy.y == r.y && both.energy.h + both.radio.h == r.h && both.radio.y == both.energy.y + both.energy.h && both.energy.w == r.w && both.radio.w == r.w);
+          const PaneRects e1 = stackPanes(r, true, false), r1 = stackPanes(r, false, true);
+          CHECK(e1.energy.h == r.h && e1.radio.empty() && r1.radio.h == r.h && r1.energy.empty()); }
+        { Prefs a; a.split_panels = 1; Layout one = compute(Mode::Split, a, W, H, 640, 360, true, false, true, true);
+          Prefs b; b.split_panels = 2; Layout two = compute(Mode::Split, b, W, H, 640, 360, true, false, true, true);
+          Prefs z; Layout none = compute(Mode::Split, z, W, H, 640, 360, true, false, true, true);
+          CHECK(std::abs(one.phone_pane.h - (int)(H * 0.83)) <= 2 && std::abs(two.phone_pane.h - (int)(H * 0.67)) <= 2 && std::abs(none.phone_pane.h - H / 2) <= 2);   // slim bar / two bars / camera
+          Prefs d; d.split_panels = 2; d.split_ratio = 0.4; CHECK(std::abs(compute(Mode::Split, d, W, H, 640, 360, true, false, true, true).phone_pane.h - (int)(H * 0.4)) <= 2); }   // an explicit (Debug drag) share wins
+        for (Mode md : {Mode::Split, Mode::Pip}) {
+            Model b = mk(md, true, false); b.camera_enabled = false; b.pane_energy = true; b.pane_radio = true; b.pane_can_energy = true; b.pane_can_radio = true; b.energy_shown = true; b.radio_available = true;
+            Prefs sp; sp.split_panels = 2; b.prefs = sp;
+            b.layout = compute(md, sp, W, H, 640, md == Mode::Pip ? 360 : 360, true, false, true, true);
+            Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
+            const Rect pr = b.layout.camera.rect; const PaneRects sub = stackPanes(pr, true, true);
+            const UiButton* pl = findBtn(bm, ID_RADIO_PLAY); const UiButton* ls = findBtn(bm, ID_RADIO_LIST);
+            CHECK(pl && ls && sub.radio.contains(pl->rect.x + pl->rect.w / 2, pl->rect.y + pl->rect.h / 2) && sub.radio.contains(ls->rect.x + ls->rect.w / 2, ls->rect.y + ls->rect.h / 2));   // the controls sit in the lower (Radio) half
+            CHECK(alphaAt(bc, sub.energy.x + sub.energy.w / 2, sub.energy.y + sub.energy.h / 2) == 255 && alphaAt(bc, sub.radio.x + sub.radio.w / 2, sub.radio.y + sub.radio.h / 2) == 255);
+            if (md == Mode::Split) {
+                const UiButton* me = findBtn(bm, ID_PANE_MAX_E); const UiButton* mr = findBtn(bm, ID_PANE_MAX_R);
+                CHECK(me && mr && sub.energy.contains(me->rect.x, me->rect.y) && sub.radio.contains(mr->rect.x, mr->rect.y));      // one Maximize per panel
+                CHECK(bm.activate(ID_PANE_MAX_E, b).kind == Intent::SetMode && bm.activate(ID_PANE_MAX_E, b).i == (int)Mode::Energy);
+                Intent q = bm.activate(ID_PANE_MAX_R, b); CHECK(q.kind == Intent::OpenRadio && bm.screen() == Screen::Radio);
+            }
+            save(md == Mode::Split ? "stack-split" : "stack-window", bc, bg);
+        }
+        { Model en = mk(Mode::Energy, true, false); en.energy_shown = true; en.energy_tabs = {"Energy", "Charging", "Trips", "Settings"};
+          Menu em(W, H); Canvas ec(W, H); em.noteActivity(t); em.render(ec, en, t);
+          const UiButton* mn = findBtn(em, ID_PANE_MIN); CHECK(mn != nullptr && em.activate(ID_PANE_MIN, en).kind == Intent::PaneMin);        // the full Energy page can go back to the window / pane
+          const UiButton* t0 = findBtn(em, ID_ETAB0); const UiButton* t3 = findBtn(em, ID_ETAB0 + 3);
+          CHECK(mn && t0 && t3 && t3->rect.x + t3->rect.w <= mn->rect.x && mn->rect.x + mn->rect.w <= W - handleRect(W, H).w);               // the tabs do not run under it
+          save("energy-page-min", ec, bg); }
     }
     // ---- Radio: controls along the bottom of the pane, and the Radio page (list, paging) ----
     {
@@ -438,11 +477,10 @@ int main(int argc, char** argv) {
         Menu sm(W, H); Canvas sc(W, H);
         Model s = mk(Mode::FullAA, true, true); s.camera_enabled = true; s.pane_can_energy = true; s.pane_can_radio = true; s.energy_shown = true; s.wifi_available = true; s.phones_available = true; s.radio_available = true;
         sm.hide(); sm.open(); sm.render(sc, s, t); sm.activate(ID_SETTINGS, s); sm.render(sc, s, t + 1);
-        for (int id : {ID_THEME_AUTO, ID_PHONES_FORGET, ID_WIFI_OPEN, ID_OBD_OPEN, ID_SPLIT_83}) { const UiButton* b = findBtn(sm, id); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H - 40); }
+        for (int id : {ID_THEME_AUTO, ID_PHONES_FORGET, ID_WIFI_OPEN, ID_OBD_OPEN}) { const UiButton* b = findBtn(sm, id); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H - 40); }
         CHECK(sm.screen() == Screen::Settings && !findBtn(sm, ID_RADIO_OPEN));                                       // the Radio page has its own pill button now
         CHECK(sm.activate(ID_PHONES_FORGET, s).kind == Intent::None);                                               // first tap only arms
         CHECK(sm.activate(ID_PHONES_FORGET, s).kind == Intent::ForgetPhones);
-        CHECK(sm.activate(ID_SPLIT_83, s).kind == Intent::SetSplit);
         save("settings-full", sc, bg);
         Model n = s; n.phones_available = false; Menu nm(W, H); Canvas nc(W, H); nm.hide(); nm.open(); nm.render(nc, n, t); nm.activate(ID_SETTINGS, n); nm.render(nc, n, t + 1); CHECK(!findBtn(nm, ID_PHONES_FORGET));
     }
