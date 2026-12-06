@@ -119,7 +119,7 @@ check(rc == 2, "CLI: unknown action is a usage error")
 os.unlink(t.name)
 
 # ---- geofence ----
-import math, sqlite3, time
+import math, time
 GLAT, GLON = 30.0, -97.0
 def at(east_m, north_m=0.0): return (GLAT + north_m / 110574.0, GLON + east_m / (111320.0 * math.cos(math.radians(GLAT))))
 def fence(): return door.Fence(GLAT, GLON, 22.86, 300)
@@ -139,7 +139,7 @@ g1.done("close", 10); check(g1.feed(*at(60), 15) is None and g1.feed(*at(90), 20
 g2 = gfence(); g2.feed(*at(40), 0); check(g2.feed(*at(60), 5) is None and g2.feed(*at(90), 10) is None, "never inside: no close")
 g3 = gfence(); g3.feed(*at(5), 0); check(g3.feed(*at(40), 5) == "close" and g3.feed(*at(44), 10) == "close", "a failed close is retried on the next fix")
 check(g3.feed(*at(55), 15) is None and g3.feed(*at(40), 20) == "close", "... but not beyond 50 m (three radii would be 45.7 m)")
-g8 = door.Fence(GLAT, GLON, 6.096, 300, True); g8.feed(*at(2), 0); check(g8.feed(*at(30), 5) == "close", "a tight 20 ft circle: the first fix 30 m out still closes (fixes are ~5 s apart)")
+g8 = door.Fence(GLAT, GLON, 6.096, 300, True); g8.feed(*at(2), 0); check(g8.feed(*at(30), 5) == "close", "a tight 20 ft circle: the first fix 30 m out still closes (fixes can be far apart after a signal dropout)")
 g4 = gfence(); g4.feed(*at(60), 0); check(g4.feed(*at(10), 5) == "open" and g4.feed(*at(5), 10) == "open", "enter: opens (the exit trigger is armed by being inside now)")
 g4.done("open", 10); check(g4.feed(*at(5), 12) is None and g4.feed(*at(30), 15) == "close", "arrive, park, leave: open, then close")
 g5 = gfence(); g5.feed(*at(5), 0); g5.done("open", 0); check(g5.feed(*at(40), 2) == "close", "the opening cooldown does not hold back the close")
@@ -148,11 +148,55 @@ f7 = fence(); f7.feed(*at(-60), 0); check(f7.feed(*at(-5), 5) == "open", "from t
 
 # ---- watcher: points table -> countdown on the FIFO -> open (or cancel) ----
 door.WIDGET_DEFAULT = "0"                                             # the older sections count every request their fake devices get: no extra state polling
-tmp = tempfile.mkdtemp(); door.STATUS = os.path.join(tmp, "doors.status"); door.REQUEST = os.path.join(tmp, "door-request"); door.DB = os.path.join(tmp, "trips.db"); door.FIFO = os.path.join(tmp, "control"); door.CANCEL = os.path.join(tmp, "door-cancel")
+class Bridge:
+    """The bridge's door socket as the script sees it: the lines the script pushes are recorded, and requests / cancels are sent down like the pane's buttons do."""
+    def __init__(self, path):
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.srv.bind(path); self.srv.listen(1); self.conn = None; self.lines = []; self.cv = threading.Condition(); self.connects = 0
+        threading.Thread(target=self._accept, daemon=True).start()
+    def _accept(self):
+        while True:
+            c, _ = self.srv.accept()
+            with self.cv: self.conn = c; self.connects += 1; self.cv.notify_all()
+            threading.Thread(target=self._read, args=(c,), daemon=True).start()
+    def _read(self, c):
+        buf = b""
+        while True:
+            try: d = c.recv(4096)
+            except OSError: d = b""
+            if not d: break
+            buf += d
+            while b"\n" in buf:
+                l, buf = buf.split(b"\n", 1)
+                with self.cv: self.lines.append(l.decode()); self.cv.notify_all()
+    def wait_for(self, pred, timeout=3.0):
+        end = time.time() + timeout
+        with self.cv:
+            while not pred(self):
+                left = end - time.time()
+                if left <= 0: return False
+                self.cv.wait(left)
+        return True
+    def send(self, line):
+        with self.cv: c = self.conn
+        c.sendall(line.encode())
+    def drop(self):
+        with self.cv: c, self.conn = self.conn, None
+        if c: c.close()
+
+tmp = tempfile.mkdtemp(); door.FIFO = os.path.join(tmp, "control"); door.SOCKET = os.path.join(tmp, "door.sock")
+bridge = Bridge(door.SOCKET); door.LINK = door.Link(door.SOCKET); bridge.wait_for(lambda b: b.conn is not None)
 os.mkfifo(door.FIFO); rfd = os.open(door.FIFO, os.O_RDONLY | os.O_NONBLOCK)
-db = sqlite3.connect(door.DB); db.execute("CREATE TABLE points(seq INTEGER PRIMARY KEY AUTOINCREMENT, boot_id TEXT, mono_ms INTEGER, wall_s INTEGER, lat REAL, lon REAL, alt_m REAL, kph REAL, bearing REAL, soc REAL, kwh REAL)"); db.commit()
-def fix(east, wall=None):
-    la, lo = at(east); db.execute("INSERT INTO points(wall_s,lat,lon) VALUES(?,?,?)", (int(time.time()) if wall is None else wall, la, lo)); db.commit()
+def push(line):                                                        # a line from the bridge: sent down, and in the script's inbox before it looks
+    bridge.send(line)
+    with door.LINK.cv:
+        end = time.time() + 2
+        while line.strip() not in door.LINK.inbox and time.time() < end: door.LINK.cv.wait(0.05)
+_Watcher = door.Watcher
+def _fresh_watcher(conf):                                              # a watcher starts from now, as in production (the link is made with it): fixes sent before it existed are not its
+    door.LINK.take(); return _Watcher(conf)
+door.Watcher = _fresh_watcher
+def fixat(lat, lon): push("fix\t%.7f\t%.7f\n" % (lat, lon))
+def fix(east): fixat(*at(east))
 def fifo_lines():
     try: return os.read(rfd, 4096).decode().split("\n")[:-1]
     except BlockingIOError: return []
@@ -168,7 +212,7 @@ def latched(c):                                       # a watcher that has taken
     fix(300); w = door.Watcher(c); w.poll(); return w
 dev2 = Fake(SEC, AUTH, "closed"); w2 = latched(dict(wc, gate_port=str(dev2.port), gate_delay_s="3"))      # 3 s: the state check runs before the countdown starts
 fix(200); w2.poll(); fifo_lines(); fix(15)
-threading.Timer(1.5, lambda: open(door.CANCEL, "w").write("gate\n")).start(); w2.poll()
+threading.Timer(1.5, lambda: bridge.send("cancel gate\n")).start(); w2.poll()
 check(dev2.log == ["QUERY"] and fifo_lines()[-1:] == ["door gate 3 opening"], "Cancel during the countdown: the gate does not open")
 fix(200); w2.poll(); fix(15); w2.poll(); check(dev2.log == ["QUERY"], "... and stays quiet for the cooldown")
 
@@ -176,8 +220,8 @@ dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dport = dead.getsockname()[
 w3 = latched(dict(wc, gate_port=str(dport))); fix(200); w3.poll(); fix(15); w3.poll()
 dev3 = Fake(SEC, AUTH, "closed"); w3.conf["gate_port"] = str(dev3.port); fix(12); w3.poll()
 check(dev3.log == ["QUERY", "QUERY", "OPEN"], "unreachable at first: retried on the next fix and then opens")
-dev4 = Fake(SEC, AUTH, "closed"); w4 = latched(dict(wc, gate_port=str(dev4.port))); fix(200, wall=1); w4.poll(); fix(15, wall=1); w4.poll()
-check(not dev4.log, "a stale fix (old timestamp) never opens the gate")
+dev4 = Fake(SEC, AUTH, "closed"); w4 = latched(dict(wc, gate_port=str(dev4.port))); fix(200); w4.poll(); push("fix\tx\ty\n"); push("fix\t30\n"); push("fix\n"); fix(15 + 1000); w4.poll()
+check(not dev4.log, "malformed fixes (not numbers, too few fields) are ignored, and a fix far away does not open the gate")
 wc5 = dict(wc, gate_port=str(dev4.port), gate_auto="0"); check(not door.Watcher(wc5).doors, "gate_auto=0 switches a door off")
 
 # ---- Ryobi (TiwiConnect cloud) against a fake: HTTP login + device state, WebSocket command ----
@@ -263,7 +307,7 @@ fix(40); wg.poll()
 check(len(ry2.cmds) == n + 1 and ry2.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and fifo_lines()[-1:] == ["door garage 1 closing"], "garage: driving out shows 'closing' and sends the close command")
 ry3 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry3.port
 fix(300); wg3 = door.Watcher(dict(gc, garage_delay_s="3")); wg3.poll(); fix(5); wg3.poll(); fifo_lines()
-threading.Timer(1.5, lambda: open(door.CANCEL, "w").write("garage\n")).start(); fix(40); wg3.poll()
+threading.Timer(1.5, lambda: bridge.send("cancel garage\n")).start(); fix(40); wg3.poll()
 check(not ry3.cmds and fifo_lines()[-1:] == ["door garage 3 closing"], "garage: Cancel during the closing countdown: it stays open")
 
 # ---- a door that is already where we want it is left alone, and nothing is shown ----
@@ -284,45 +328,48 @@ fix(300); w7 = door.Watcher(gc); w7.poll(); fix(60); w7.poll(); fifo_lines(); fi
 check(not fifo_lines(), "state unreadable (no network): no countdown for a command that cannot be sent")
 
 # ---- the nearest door for the truck screen, and its Open / Close button ----
-def status():
-    try: return dict(l.split("=", 1) for l in open(door.STATUS).read().split("\n") if "=" in l)
-    except OSError: return None
+def status():                                                          # what the script last pushed: None for "near" alone (no door near)
+    time.sleep(0.05)
+    with bridge.cv: near = [l for l in bridge.lines if l.split("\t")[0] == "near"]
+    f = near[-1].split("\t") if near else ["near"]
+    return dict(zip(("name", "label", "state", "auto", "dist_m"), f[1:])) if len(f) == 6 else None
+ask = push                                                             # (a request from the pane's button comes down the same way)
 door.WIDGET_DEFAULT = "1"
 ry8 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry8.port                     # open
 two = rconf(garage_lat=str(GLAT), garage_lon=str(GLON), garage_radius_m="30", garage_delay_s="1", garage_auto="0")                   # no automatic opening: still listed
 two.update(far_type="ryobi", far_device="dev1", far_lat=str(GLAT + 0.002), far_lon=str(GLON), far_radius_m="30")                      # ~220 m north
 fix(300); wn = door.Watcher(two); wn.poll(); fix(40); wn.poll(); time.sleep(0.3); wn.poll()
-s1 = status(); check(s1 and s1["name"] == "garage" and 30 < float(s1["dist_m"]) < 50 and s1["state"] in ("unknown", "open") and int(s1["ts"]) > time.time() - 5, "status file: the nearest door (not the one 220 m away), its distance")
+s1 = status(); check(s1 and s1["name"] == "garage" and 30 < float(s1["dist_m"]) < 50 and s1["state"] in ("unknown", "open"), "pushed state: the nearest door (not the one 220 m away), its distance")
 time.sleep(0.5); wn.poll(); s1 = status(); check(s1 and s1["state"] == "open", "... and its state, read from the opener")
-la, lo = GLAT + 0.002, GLON; db.execute("INSERT INTO points(wall_s,lat,lon) VALUES(?,?,?)", (int(time.time()), la, lo + 0.00002)); db.commit(); wn.poll()
+la, lo = GLAT + 0.002, GLON; fixat(la, lo + 0.00002); wn.poll()
 check(status() and status()["name"] == "far", "moving next to the other door: it becomes the nearest")
-db.execute("INSERT INTO points(wall_s,lat,lon) VALUES(?,?,?)", (int(time.time()), GLAT + 0.05, GLON)); db.commit(); wn.poll()
-check(status() is None, "far from every door: no widget (the file is removed)")
+fixat(GLAT + 0.05, GLON); wn.poll()
+check(status() is None, "far from every door: no widget (it sends near alone)")
 fix(100); wn.poll(); check(status() is None, "100 m from a door with a 30 m radius (more than twice): no widget")
 fix(55); wn.poll(); check(status() and status()["name"] == "garage", "within twice the radius (60 m): the widget")
 fix(64); wn.poll(); check(status() and status()["name"] == "garage", "... and it stays a little beyond that (hysteresis, 66 m), so it does not flicker")
 fix(70); wn.poll(); check(status() is None, "... but not beyond 2.2 radii")
 fix(40); wn.poll()
-open(door.REQUEST, "w").write("garage close\n"); fifo_lines(); wn.poll(); time.sleep(3.5)
-check(not os.path.exists(door.REQUEST) and ry8.cmds and ry8.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and "door garage 1 closing" in fifo_lines(), "the button's request: countdown + chime on the FIFO, then the door is closed, and the request is consumed")
-open(door.REQUEST, "w").write("nowhere open\n"); n = len(ry8.cmds); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n and not os.path.exists(door.REQUEST), "a request for an unknown door is ignored")
-open(door.REQUEST, "w").write("garage explode\n"); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n, "... and so is an unknown action")
+ask("close garage\n"); fifo_lines(); wn.poll(); time.sleep(3.5)
+check(ry8.cmds and ry8.cmds[-1]["moduleMsg"] == {"doorCommand": 0} and "door garage 1 closing" in fifo_lines(), "the button's request: countdown + chime on the FIFO, then the door is closed")
+ask("open nowhere\n"); n = len(ry8.cmds); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n, "a request for an unknown door is ignored")
+ask("explode garage\n"); wn.poll(); time.sleep(0.5); check(len(ry8.cmds) == n, "... and so is an unknown action")
 
 # ---- no delay by default (chime and go), and the Skip button: cancel the next automatic action in advance ----
 ry9 = FakeRyobi("0"); door.RYOBI = "http://127.0.0.1:%d" % ry9.port
 nd = {k: v for k, v in gc.items() if k != "garage_delay_s"}                                                    # no delay configured
 fix(300); wk = door.Watcher(nd); wk.poll(); fifo_lines(); fix(30); wk.poll(); time.sleep(0.7); wk.poll()
 s9 = status(); check(s9 and s9["auto"] == "open" and s9["state"] == "closed", "approaching a closed door: the status says the automatic open is pending")
-open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); s9 = status(); check(s9 and s9["auto"] == "skipped" and "garage" in wk.skip, "Skip: the status says skipped")
+ask("skip garage\n"); wk.poll(); s9 = status(); check(s9 and s9["auto"] == "skipped" and "garage" in wk.skip, "Skip: the status says skipped")
 fix(8); t0 = time.time(); wk.poll(); check(not ry9.cmds and not fifo_lines() and "garage" not in wk.skip, "entering after a skip: nothing happens, and only that one action is skipped")
 fix(40); wk.poll(); fix(8); t0 = time.time(); wk.poll()
 check(len(ry9.cmds) == 1 and ry9.cmds[0]["moduleMsg"] == {"doorCommand": 1} and time.time() - t0 < 2.5 and fifo_lines()[-1:] == ["door garage 0 opening"], "the next visit opens at once (no countdown, no cooldown after a skip): chime on the FIFO, then the command")
 ry9.state = "1"; fix(5); wk.poll(); time.sleep(0.7); wk.poll(); s9 = status(); check(s9 and s9["auto"] == "close", "inside with the door open: the automatic close on leaving is pending")
-open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); fix(40); n = len(ry9.cmds); wk.poll()
+ask("skip garage\n"); wk.poll(); fix(40); n = len(ry9.cmds); wk.poll()
 check(len(ry9.cmds) == n and "garage" not in wk.skip, "a skipped close: leaving does nothing")
-open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); open(door.REQUEST, "w").write("garage unskip\n"); wk.poll(); check("garage" not in wk.skip, "unskip re-enables it")
-open(door.REQUEST, "w").write("garage skip\n"); wk.poll(); fix(200); wk.poll(); check("garage" not in wk.skip, "a skip ends when the truck is well clear of the door (2.2 radii)")
-open(door.REQUEST, "w").write("nowhere skip\n"); wk.poll(); open(door.REQUEST, "w").write("garage skip now\n"); wk.poll(); check(not wk.skip, "bad skip requests are ignored")
+ask("skip garage\n"); wk.poll(); ask("unskip garage\n"); wk.poll(); check("garage" not in wk.skip, "unskip re-enables it")
+ask("skip garage\n"); wk.poll(); fix(200); wk.poll(); check("garage" not in wk.skip, "a skip ends when the truck is well clear of the door (2.2 radii)")
+ask("skip nowhere\n"); wk.poll(); ask("skip garage now\n"); wk.poll(); check(not wk.skip, "bad skip requests are ignored")
 
 # ---- the config file: [ryobi] and [door <Label>] sections, labels -> ids ----
 with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as t3:
@@ -369,7 +416,17 @@ os.unlink(t5.name)
 ry10 = FakeRyobi("1"); door.RYOBI = "http://127.0.0.1:%d" % ry10.port
 lc = rconf(garage_lat=str(GLAT), garage_lon=str(GLON), garage_radius_m="15", garage_label="Home Garage", garage_auto="0")
 fix(300); wl = door.Watcher(lc); wl.poll(); fix(20); wl.poll(); time.sleep(0.6); wl.poll()
-check(status() and status()["label"] == "Home Garage" and status()["name"] == "garage", "status file: id and label")
-fifo_lines(); open(door.REQUEST, "w").write("garage close\n"); wl.poll(); time.sleep(0.5); check("door garage 0 closing Home Garage" in fifo_lines(), "FIFO: id, seconds, verb, label")
+check(status() and status()["label"] == "Home Garage" and status()["name"] == "garage", "pushed state: id and label")
+fifo_lines(); ask("close garage\n"); wl.poll(); time.sleep(0.5); check("door garage 0 closing Home Garage" in fifo_lines(), "FIFO: id, seconds, verb, label")
+
+# ---- the link: it survives the bridge dropping the connection (a restart), pushes again after reconnecting, and repeats its state as a heartbeat ----
+wl.poll(); check(status() is not None, "a door is near before the drop")
+with bridge.cv: bridge.lines.clear(); n0 = bridge.connects
+bridge.drop(); check(bridge.wait_for(lambda b: b.connects > n0, 5), "the script reconnects after the bridge drops the connection")
+check(bridge.wait_for(lambda b: any(l.startswith("near\t") for l in b.lines), 3), "... and pushes its state again at once")
+with bridge.cv: bridge.lines.clear()
+wl.poll(); time.sleep(0.1); with_same = len(bridge.lines)
+door.LINK.sent_at -= 6; wl.poll(); time.sleep(0.1)
+check(with_same == 0 and len(bridge.lines) == 1, "an unchanged state is not repeated, until 5 s have passed (the heartbeat the bridge's 20 s timeout relies on)")
 
 print("FAILED: %d" % fails if fails else "ALL PASSED"); sys.exit(1 if fails else 0)

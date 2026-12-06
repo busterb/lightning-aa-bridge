@@ -24,30 +24,28 @@ the auth key signs), so both assignments are tried in turn (a device that gets t
 Ryobi openers go through the TiwiConnect cloud. `open` / `close` only move a door that is closed / open, never one that is moving. The cloud has no online flag, so an opener that dropped
 off the network is only noticed when a command gets no acknowledgement and the door does not move within ~12 s (reported as a failure).
 
-Geofence (watch): a door with lat and lon is opened when the truck ENTERS (or drives across) its circle, judged on the GPS fixes the bridge writes to the `points` table of trips.db (one per
-~5 s, so a segment between two fixes is tested, not only the fixes). It only fires after a fix OUTSIDE the circle (a truck parked inside never opens it), then plays a chime on the truck
+Geofence (watch): a door with lat and lon is opened when the truck ENTERS (or drives across) its circle, judged on the truck's GPS fixes, which the bridge sends over the door socket ("fix<TAB>lat<TAB>lon", one per
+~0.5 s while the position is fresh, whatever the telemetry settings: so a segment between two fixes is tested, not only the fixes). It only fires after a fix OUTSIDE the circle (a truck parked inside never opens it), then plays a chime on the truck
 speakers (`door <id> <s> opening|closing <label>` on the bridge's control FIFO) and acts at once. With delay_s=N it waits N seconds first, and with door_prompt=1 in aa-bridge.conf the
-truck screen shows "Opening <label> in N s" with a Cancel button (which writes /run/aa-bridge/door-cancel); the default is to cancel IN ADVANCE with the widget's Skip button (below).
+truck screen shows "Opening <label> in N s" with a Cancel button (the bridge sends "cancel <id>" over the door socket); the default is to cancel IN ADVANCE with the widget's Skip button (below).
 Acted on or skipped, it stays quiet for cooldown_s. With close_on_exit=1 it is also CLOSED when the truck drives out of the circle again (for openers that do not close themselves). A failed
 open or close (no network) is retried on the next fix, while the truck is inside / within three radii (at least 50 m). auto=0 turns the automatic part off for that door.
-The truck screen's combined Energy + Radio pane (and a strip along the bottom of its window) shows the NEAREST door with one button: while the truck has a fix less than 90 s old, watch writes
-its id, label, state and distance to /run/aa-bridge/doors.status every second (the state is re-read every 10 s), and only while the truck is within TWICE that door's radius; farther away
-there is no file and so no widget. Driving, the button is Skip: "<id> skip" / "<id> unskip" in /run/aa-bridge/door-request cancels the next AUTOMATIC action of the door in advance (rain:
-you do not want the door open); the status file's auto= line says what is pending (open / close / skipped), and a skip ends when the truck is more than 2.2 radii away again. Stopped, the
-button is Open / Close ("<id> open|close"), done at once with the chime. Only doors with lat / lon are considered.
-Tests redirect: AA_DOOR_CONF AA_DB AA_DOOR_FIFO AA_DOOR_CANCEL AA_DOORS_STATUS AA_DOOR_REQUEST.
+The truck screen's combined Energy + Radio pane (and a strip along the bottom of its window) shows the NEAREST door with one button: while the truck has a fix less than 90 s old, watch pushes
+its id, label, state and distance to the bridge over the door socket (/run/aa-bridge/door.sock: the bridge listens, watch connects and reconnects; /run is a tmpfs, so the socket is gone after any
+power loss) whenever they change and every 5 s (the state is re-read every 10 s), and only while the truck is within TWICE that door's radius; farther away
+it sends "near" alone and so there is no widget. Driving, the button is Skip: "skip <id>" / "unskip <id>" from the bridge cancels the next AUTOMATIC action of the door in advance (rain:
+you do not want the door open); the pushed auto field says what is pending (open / close / skipped), and a skip ends when the truck is more than 2.2 radii away again. Stopped, the
+button is Open / Close ("open <id>" / "close <id>"), done at once with the chime. Only doors with lat / lon are considered.
+Tests redirect: AA_DOOR_CONF AA_DOOR_FIFO AA_DOOR_SOCKET.
 Keys are never printed or logged. Needs python3-cryptography.
 """
-import base64, hashlib, hmac, json, math, os, socket, sqlite3, ssl, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, hmac, json, math, os, socket, ssl, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 CONF = os.environ.get("AA_DOOR_CONF", "/etc/aa-bridge/door.conf")
 DEADLINE_S = 10.0
 RYOBI = os.environ.get("AA_RYOBI_BASE", "https://tti.tiwiconnect.com")   # tests point this at a fake (http:// -> ws://)
-DB = os.environ.get("AA_DB", "/var/lib/aa-bridge/trips.db")
 FIFO = os.environ.get("AA_DOOR_FIFO", "/run/aa-bridge/control")
-CANCEL = os.environ.get("AA_DOOR_CANCEL", "/run/aa-bridge/door-cancel")
-STATUS = os.environ.get("AA_DOORS_STATUS", "/run/aa-bridge/doors.status")      # the nearest door for the truck screen's combined pane (key=value lines)
-REQUEST = os.environ.get("AA_DOOR_REQUEST", "/run/aa-bridge/door-request")     # the pane's Open / Close button: "<door> open|close"
+SOCKET = os.environ.get("AA_DOOR_SOCKET", "/run/aa-bridge/door.sock")   # the bridge listens here (a tmpfs path: gone after a power loss); see Link
 
 
 def slug(label, taken):
@@ -334,7 +332,7 @@ class Fence:
     def __init__(self, lat, lon, radius_m, cooldown_s, close_on_exit=False):
         self.lat, self.lon, self.r, self.cool, self.close_on_exit = lat, lon, radius_m, cooldown_s, close_on_exit
         self.prev = None; self.armed = False; self.exit_armed = False; self.quiet_until = {"open": 0.0, "close": 0.0}
-        self.exit_limit = max(3 * radius_m, 50.0)           # a close is tried out to here: a tight circle (6 m) with fixes 5 s apart (up to 25 m at driveway speed) must not step over it
+        self.exit_limit = max(3 * radius_m, 50.0)           # a close is tried out to here: a tight circle (6 m) with fixes 0.5 s apart (2.5 m at driveway speed, more after a dropout) must not step over it
 
     def _xy(self, lat, lon):                                # metres east / north of the door (flat earth: fine over a few hundred metres)
         return ((lon - self.lon) * 111320.0 * math.cos(math.radians(self.lat)), (lat - self.lat) * 110574.0)
@@ -364,10 +362,75 @@ class Fence:
         self.quiet_until[ev] = now + (self.cool if cool is None else cool)
 
 
+class Link:
+    """The connection to the bridge. A reader thread connects to the bridge's socket (and again, every second, whenever it drops: the bridge may not be up yet, or restarts), and puts the
+    lines the bridge sends - "skip|unskip|open|close <door>" from the pane's buttons, "cancel <door>" from the prompt's Cancel - in an inbox. update() pushes the state line ("near", or
+    "near<TAB>id<TAB>label<TAB>state<TAB>auto<TAB>dist_m") when it changes and at least every 5 s (the bridge takes 20 s of silence as a service that is gone), and again after a reconnect."""
+    def __init__(self, path):
+        self.path = path; self.cv = threading.Condition(); self.inbox = []; self.lock = threading.Lock(); self.s = None; self.want = None; self.sent = None; self.sent_at = 0.0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try: s.connect(self.path)
+            except OSError:
+                s.close(); time.sleep(1); continue
+            with self.lock: self.s = s; self.sent = None; self._flush()
+            buf = b""
+            try:
+                while True:
+                    d = s.recv(4096)
+                    if not d: break
+                    buf += d
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        with self.cv: self.inbox.append(line.decode("utf-8", "replace").strip()); self.cv.notify_all()
+                    if len(buf) > 4096: break                         # no newline in 4 kB: not the bridge
+            except OSError:
+                pass
+            with self.lock: self.s = None
+            s.close(); time.sleep(1)
+
+    def _flush(self):                                                # caller holds self.lock
+        if self.s is None or self.want is None: return
+        if self.want == self.sent and time.monotonic() - self.sent_at < 5: return
+        try: self.s.sendall((self.want + "\n").encode()); self.sent = self.want; self.sent_at = time.monotonic()
+        except OSError: pass                                         # the reader sees the break and reconnects
+
+    def update(self, line):
+        with self.lock: self.want = line; self._flush()
+
+    def take(self):
+        with self.cv: out, self.inbox = self.inbox, []
+        return out
+
+    def wait(self, timeout):                                         # sleep until the bridge sends something (or nudge()), at most timeout
+        with self.cv:
+            if not self.inbox: self.cv.wait(timeout)
+
+    def nudge(self):                                                 # wake whoever is in wait(): something new to report
+        with self.cv: self.cv.notify_all()
+
+    def cancelled(self, door, timeout):                              # True as soon as the bridge says "cancel <door>" (within timeout); other lines stay for take()
+        end = time.monotonic() + timeout
+        with self.cv:
+            while True:
+                if "cancel " + door in self.inbox: self.inbox.remove("cancel " + door); return True
+                left = end - time.monotonic()
+                if left <= 0: return False
+                self.cv.wait(left)
+
+    def forget_cancels(self, door):
+        with self.cv: self.inbox = [l for l in self.inbox if l != "cancel " + door]
+
+
+LINK = None                                                          # set by watch(); one-shot commands have no bridge to talk to
+
+
 def prompt(door, delay, verb="opening", label=""):
     """Show the countdown on the truck screen and wait it out; False if the driver cancelled. No bridge / no screen: nobody can cancel, so it just waits."""
-    try: os.unlink(CANCEL)
-    except OSError: pass
+    if LINK: LINK.forget_cancels(door)
     try:
         fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
         try: os.write(fd, ("door %s %d %s%s\n" % (door, delay, verb, (" " + label.replace("\n", " ")) if label else "")).encode())
@@ -375,13 +438,12 @@ def prompt(door, delay, verb="opening", label=""):
     except OSError:
         pass
     end = time.monotonic() + max(0, delay)               # delay 0 (the default): chime and go, nothing to wait for; the driver cancels in advance with the widget's Skip button
-    while time.monotonic() < end:
-        try:
-            if open(CANCEL).read().strip() == door: return False
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return True
+    while True:
+        left = end - time.monotonic()
+        if left <= 0: return True
+        if LINK:
+            if LINK.cancelled(door, min(left, 1.0)): return False
+        else: time.sleep(min(left, 0.2))
 
 
 def dist_m(lat1, lon1, lat2, lon2):
@@ -390,7 +452,7 @@ def dist_m(lat1, lon1, lat2, lon2):
 
 class Watcher:
     def __init__(self, conf):
-        self.conf = conf; self.seq = None; self.doors = {}
+        self.conf = conf; self.doors = {}
         self.spots = {k[:-4]: (float(conf[k]), float(conf[k[:-4] + "_lon"]), float(conf.get(k[:-4] + "_radius_m", "22.86"))) for k in conf if k.endswith("_lat") and conf.get(k[:-4] + "_lon")}   # every door we know the place of, and its activation radius
         self.skip = set()                                   # doors whose NEXT automatic action the driver cancelled in advance (the widget's Skip button)
         self.shown = None; self.pos = None; self.pos_t = 0.0; self.states = {}; self.refreshing = set(); self.manual = set()
@@ -400,27 +462,26 @@ class Watcher:
                 self.doors[d] = (Fence(float(conf[k]), float(conf[d + "_lon"]), float(conf.get(d + "_radius_m", "22.86")), float(conf.get(d + "_cooldown_s", "300")), conf.get(d + "_close_on_exit", "0") == "1"), int(conf.get(d + "_delay_s", "0")))
 
     def poll(self):
-        """Look at the fixes written since the last call (returns after any countdown / open attempt), then update what the truck screen shows."""
-        self._scan()
-        self.housekeeping()
+        """Act on what the bridge sent since the last call: position fixes (the geofences; returns after any countdown / open attempt) and the pane's requests; then report what the screen shows."""
+        fixes, reqs = [], []
+        for line in (LINK.take() if LINK else []):
+            f = line.split("\t")
+            if f[0] == "fix" and len(f) == 3:
+                try: fixes.append((float(f[1]), float(f[2])))
+                except ValueError: pass
+            else: reqs.append(line)
+        self._scan(fixes)
+        self.housekeeping(reqs)
 
-    def _scan(self):
-        try:
-            db = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=2)
-            try:
-                if self.seq is None: self.seq = db.execute("SELECT COALESCE(MAX(seq),0) FROM points").fetchone()[0]    # start from now: old fixes never fire
-                rows = db.execute("SELECT seq, wall_s, lat, lon FROM points WHERE seq > ? ORDER BY seq", (self.seq,)).fetchall()
-            finally: db.close()
-        except sqlite3.Error:
-            return
-        for i, (q, wall, lat, lon) in enumerate(rows):
-            self.seq = q
+    def _scan(self, rows):
+        """The truck's fixes (lat, lon) since the last call, oldest first: feed the geofences."""
+        for i, (lat, lon) in enumerate(rows):
             if lat is None or lon is None: continue
             self.pos = (lat, lon); self.pos_t = time.time()
             now = time.time(); last = i == len(rows) - 1
             for d, (fence, delay) in self.doors.items():
                 ev = fence.feed(lat, lon, now)
-                if not (ev and last and (not wall or abs(now - wall) < 60)): continue       # act on the newest, fresh fix only
+                if not (ev and last): continue                                              # act on the newest fix only (a fix is live: the bridge sends it as it arrives)
                 if d in self.skip:                                                          # cancelled in advance (rain ...): this one is not done, the next is
                     print("[Door] %s: %s SKIPPED (cancelled in advance by the driver)" % (d, ev), flush=True); self.skip.discard(d); fence.done(ev, now, 0); continue
                 print("[Door] %s: %s the circle (fix %.6f,%.6f) -> %s" % (d, "entering" if ev == "open" else "leaving", lat, lon, ev), flush=True)
@@ -467,11 +528,13 @@ class Watcher:
         except (OSError, ValueError, KeyError, TimeoutError): st = None
         self.states[d] = (st if st in ("open", "closed", "opening", "closing") else "unknown", time.time())
         self.refreshing.discard(d)
+        if LINK: LINK.nudge()                                  # the new state goes to the screen now, not at the next tick
 
     def _manual(self, d, action):
         try:
             verb = "opening" if action == "open" else "closing"
             self.states[d] = (verb, time.time())
+            if LINK: LINK.nudge()
             if not prompt(d, int(self.conf.get(d + "_delay_s", "0")), verb, self.conf.get(d + "_label", "")):
                 print("[Door] %s: %s CANCELLED by the driver" % (d, action), flush=True)
             else:
@@ -483,41 +546,36 @@ class Watcher:
         finally:
             self.manual.discard(d)
 
-    def housekeeping(self):
-        """Once a second: the button's request, the state of the nearest door, and the status file the truck screen reads."""
-        if self.conf.get("door_widget", WIDGET_DEFAULT) != "1": return
-        try:
-            req = open(REQUEST).read().split(); os.unlink(REQUEST)
-            if len(req) == 2 and req[0] in self.doors and req[1] in ("skip", "unskip"):
-                (self.skip.add if req[1] == "skip" else self.skip.discard)(req[0]); print("[Door] %s: automatic action %s by the driver" % (req[0], "CANCELLED in advance" if req[1] == "skip" else "re-enabled"), flush=True)
-            elif len(req) == 2 and req[0] in self.spots and req[1] in ("open", "close") and req[0] not in self.manual:
-                self.manual.add(req[0]); threading.Thread(target=self._manual, args=(req[0], req[1]), daemon=True).start()
-        except OSError:
-            pass
+    def housekeeping(self, reqs=()):
+        """The bridge's requests (the pane's buttons), then the state of the nearest door, pushed to the bridge. Runs once a second and whenever the bridge sends something."""
+        if self.conf.get("door_widget", WIDGET_DEFAULT) != "1" or not LINK: return
+        for line in reqs:
+            req = line.split()
+            if len(req) == 2 and req[1] in self.doors and req[0] in ("skip", "unskip"):
+                (self.skip.add if req[0] == "skip" else self.skip.discard)(req[1]); print("[Door] %s: automatic action %s by the driver" % (req[1], "CANCELLED in advance" if req[0] == "skip" else "re-enabled"), flush=True)
+            elif len(req) == 2 and req[1] in self.spots and req[0] in ("open", "close") and req[1] not in self.manual:
+                self.manual.add(req[1]); threading.Thread(target=self._manual, args=(req[1], req[0]), daemon=True).start()
         if self.pos:                                                                 # a skip lasts for one visit: it ends once the truck is clear of the door again
             for d, (la, lo, r) in self.spots.items():
                 if d in self.skip and dist_m(self.pos[0], self.pos[1], la, lo) > r * 2.2: self.skip.discard(d)
         n = self.nearest()
         if not n:
-            try: os.unlink(STATUS)
-            except OSError: pass
-            return
+            LINK.update("near"); return
         d, dist = n
         st, t = self.states.get(d, ("unknown", 0.0))
         if time.time() - t > 10 and d not in self.refreshing and d not in self.manual:
             self.refreshing.add(d); threading.Thread(target=self._read_state, args=(d,), daemon=True).start()
-        try:
-            with open(STATUS + ".tmp", "w") as f: f.write("name=%s\nlabel=%s\nstate=%s\ndist_m=%.1f\nauto=%s\nts=%d\n" % (d, self.conf.get(d + "_label", d.replace("_", " ")).replace("\n", " "), st, dist, self.auto_pending(d, dist, st), time.time()))
-            os.replace(STATUS + ".tmp", STATUS)
-        except OSError:
-            pass
+        label = self.conf.get(d + "_label", d.replace("_", " ")).replace("\n", " ").replace("\t", " ")
+        LINK.update("near\t%s\t%s\t%s\t%s\t%.1f" % (d, label, st, self.auto_pending(d, dist, st), dist))
 
 
 def watch(conf):
     w = Watcher(conf)
     print("[Door] watching: %s" % (", ".join(sorted(w.doors)) or "nothing (no door has _lat / _lon)"), flush=True)
+    global LINK
+    LINK = Link(SOCKET)
     while True:
-        w.poll(); time.sleep(1)
+        w.poll(); LINK.wait(1.0)
 
 
 def main(argv):
