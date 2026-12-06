@@ -19,6 +19,8 @@
 
 namespace ui {
 
+constexpr int kRadioPerPage = 12;         // the Radio page: two columns of six station buttons
+
 enum Id : int {
     ID_NONE = 0, ID_HANDLE, ID_PRECOND,
     ID_MODE_AA, ID_MODE_CAM, ID_MODE_SPLIT, ID_MODE_PIP, ID_MODE_ENERGY, ID_SETTINGS, ID_CLOSE, ID_BACK, ID_DEBUG,
@@ -48,23 +50,27 @@ enum Id : int {
     ID_BT_FORGET0 = 180,                                                // Connections: "Forget" on bonded phone row 0..3 (two taps within 3 s)
     ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
     ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+3
-    ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_OPEN = 190, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
     ID_OBD_DEV0 = 195,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_WIFI_OPEN = 186, ID_WIFI_SCAN,                                   // Settings: Wi-Fi page (the Pi's own uplink)
     ID_WIFI_NET0 = 230, ID_WIFI_FORGET0 = 240,                          // ... +4: Connect / Forget for the networks found by the scan
     ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
+    ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
+    ID_RADIO_LIST = 458, ID_SPLIT_83 = 459, ID_PHONES_FORGET = 460,     // the pane's "List" button (opens the Radio page), Split phone share 5/6, Settings: forget paired phones
+    ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
     ID_BT_RESET = 184,                                                  // Connections: Reset Bluetooth (two taps within 3 s)
 };
 
-enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ObdPair, Wifi, WifiKey, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
+enum class Screen { Hidden, Home, Settings, Debug, Experimental, Connections, ObdPair, Wifi, WifiKey, Radio, ZoneEdit };   // Home = the control bar, opened (it also stays open on its own in the full-screen camera / Energy)
 
 struct Model {
     Mode mode = Mode::FullCam;
     Prefs prefs;
     bool camera_enabled = true;           // config camera_enable: false hides every camera-related control
-    bool pane_energy = false;             // no camera but OBD on: the window / split pane shows a compact Energy panel instead of the camera
+    bool pane_energy = false;             // the window / split pane shows a compact Energy panel instead of the camera (chosen, or no camera and OBD on)
+    bool pane_radio = false;              // ... or a compact Radio panel
+    bool pane_can_energy = false, pane_can_radio = false;   // what the Settings "Second pane" row may offer (the camera is camera_enabled)
     bool phone = false, camera = false;   // a LIVE video source feeds the phone / camera pane
     Layout layout;                        // pane rectangles in window coordinates (panes without a live source are placeholders)
     bool moving = false;                  // informational only (no lock): vehicle speed state
@@ -101,9 +107,8 @@ struct Model {
     int energy_dot_tab = -1;              // a small dot on this tab (the Charging tab while plugged in and not shown); -1 none
     // Settings > OBD adapter (Bluetooth pairing); only meaningful with config obd_enable
     struct ObdDev { std::string name, addr; int rssi = 0; bool obd_like = false; };
-    bool audio_active = false;            // the running bridge relays phone audio to the vehicle (config relay_audio)
-    int  audio_pref = -1;                 // saved Settings choice: -1 none (config file decides), 0 off, 1 on
-    bool audio_pending = false;           // the saved choice differs from what is running: a restart applies it
+    bool phones_available = false;        // a phone-reset function is set: the Settings row "Phone Bluetooth" is shown
+    std::string phones_msg;               // the outcome of the last reset (or "working")
     std::string obd_current;              // paired adapter address from the prefs ("" = none)
     bool obd_fixed = false;               // config obd_port is set: the page cannot change it
     bool obd_scanning = false, obd_pairing = false;
@@ -121,6 +126,14 @@ struct Model {
     bool wifi_pw_ok = false;              // keyboard: long enough to try (WPA needs 8 characters)
     int wifi_layer = 0;                   // keyboard: 0 lower case, 1 upper case, 2 symbols
     bool wifi_show = false;
+    // Internet radio (config radio_enable): the pane controls, and the Radio page (Settings > Radio, or Max on the Radio pane)
+    struct RadioRow { std::string name; bool playing = false; };
+    bool radio_available = false;         // a radio is present (radio_enable and its player is running)
+    int radio_phase = 0;                  // 0 idle, 1 connecting, 2 playing, 3 error
+    std::string radio_name, radio_title, radio_msg;   // the station selected (or last played), what the stream says is playing, one line of status
+    bool radio_has_station = false, radio_searching = false;
+    std::vector<RadioRow> radio_rows;     // this page of the station list (at most kRadioPerPage)
+    int radio_page = 0, radio_pages = 1;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
@@ -149,7 +162,8 @@ struct Intent {
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SysApplyUpdate, SetTheme, SetSplitDrag,
                 SetExpHdCalling, SetExpHwDecode, SetExpHomeWifi, SetGpsSource, SetExpWakeZone, SetExpSplitCover,
                 BtForget, BtReset,
-                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage,
+                SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; BtForget: index into Model::bt_phones
     double d = 0;                         // split ratio
@@ -178,7 +192,7 @@ public:
     // still goes to the phone / camera as usual). Returns true when this touch just woke something that needs drawing.
     static constexpr int64_t kAwakeMs = 4000;
     bool awakeAt(int64_t t) const { return t - last_activity_ < kAwakeMs; }
-    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections || s == Screen::ObdPair || s == Screen::Wifi || s == Screen::WifiKey; }   // the flat full-window pages
+    static bool page(Screen s) { return s == Screen::Settings || s == Screen::Debug || s == Screen::Experimental || s == Screen::Connections || s == Screen::ObdPair || s == Screen::Wifi || s == Screen::WifiKey || s == Screen::Radio; }   // the flat full-window pages
     static bool fullPage(Mode m) { return m == Mode::FullCam || m == Mode::Energy; }   // device-owned full screens: the control bar stays open on its own
     bool noteActivity(int64_t now_ms) { const bool woke = !awakeAt(now_ms) && !fullPage(mode_); last_activity_ = now_ms; return woke; }
     void setPressed(int id) { pressed_ = id; }
@@ -199,9 +213,18 @@ public:
     void energyHeader(Canvas& c, const Model& m, int hdr, int charging = -1);   // icon, title, state, rule
     int energyTop(const Model& m) const;                                // top of the content under the header / tab strip
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)
+    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    struct RadioWin { Rect tile, text, btns; };                         // the floating window with the radio: logo tile at the left, name / title / buttons in a column beside it
+    RadioWin radioWinGeom(const Rect& r) const;
+    void drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank);
+    int stationTileW(int buttonH) const { return (buttonH - S(12)) * 3 / 2; }                 // every station button's tile is this wide, logo or not
+    void drawRadioTile(Canvas& c, const Model& m, const Rect& t);       // the station logo (or a radio icon) with the status badge over it: the same width whatever the status says
+    bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
+    int radioBtnH(int paneH) const;               // control height in the split pane
+    int radioBarBtnW(int paneW) const;                          // the slim bar: width of each of its two buttons, so the text keeps 45%
 
 private:
-    struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; int corners = 0; std::string label2; };
+    struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; int corners = 0; std::string label2; std::string art = {}; };
     // style: see Style in Menu.cpp. corners (segments): bit 0 = first (round left), bit 1 = last (round right). label2: second line (recovery buttons)
 
     void build(const Model& m, int64_t now);

@@ -1,8 +1,5 @@
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG
-#define STBI_NO_STDIO
-#include "third_party/stb_image.h"
 #include "Placeholder.h"
+#include "Image.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -18,9 +15,7 @@ const Bitmap& placeholderSource(Art a) {
         done[i] = true;
         const unsigned char* data = a == Art::AndroidAuto ? kArtAndroidAuto : kArtCamera;
         const unsigned long n = a == Art::AndroidAuto ? kArtAndroidAutoSize : kArtCameraSize;
-        int w = 0, h = 0, ch = 0;
-        unsigned char* px = stbi_load_from_memory(data, (int)n, &w, &h, &ch, 4);
-        if (px) { bm[i].w = w; bm[i].h = h; bm[i].rgba.assign(px, px + (size_t)w * h * 4); stbi_image_free(px); }
+        bm[i] = decodeImage(data, n);
     }
     return bm[i];
 }

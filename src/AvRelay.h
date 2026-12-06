@@ -37,6 +37,9 @@ public:
     using Data = std::function<void(int stream, uint64_t ts_us, const uint8_t* pcm, size_t n)>;
     using MicOpen = std::function<void(bool open)>;
     using MicData = std::function<void(uint64_t ts_us, const uint8_t* pcm, size_t n)>;
+    using FocusCb = std::function<void(int state)>;
+    using MediaCb = std::function<void()>;
+    static constexpr int kRadioSession = 0x52444f01;   // the session id the radio's MEDIA stream is opened with
 
     static bool phoneToTruckControl(uint16_t id) { return id == 18 || id == 23 || id == 24; }
     static bool truckToPhoneControl(uint16_t id) { return id == 17 || id == 19; }
@@ -52,13 +55,15 @@ public:
     // A new vehicle session (e.g. after a USB re-attach) is told what the phone wants right now: active audio streams, an open microphone and the
     // phone's audio focus request (observed: without the focus replay Sync acked every chunk of a whole drive and played none).
     void setTruck(Start s, Stop e, Data d, MicOpen m, Raw ctl) {
-        bool act[kStreams]; int sess[kStreams]; bool mic; Start fs; MicOpen fm; Raw fc; std::string focus;
+        bool act[kStreams]; int sess[kStreams]; bool mic; Start fs; MicOpen fm; Raw fc; std::string focus; bool ours = false;
         { std::lock_guard<std::mutex> l(m_); t_start_ = std::move(s); t_stop_ = std::move(e); t_data_ = std::move(d); t_mic_ = std::move(m); t_ctl_ = std::move(ctl);
-          for (int i = 0; i < kStreams; ++i) { act[i] = wish_active_[i]; sess[i] = session_[i]; veh_active_[i] = act[i]; } mic = wish_mic_ || call_mic_; veh_mic_ = mic;
-          fs = t_start_; fm = t_mic_; fc = t_ctl_; focus = wish_focus_; veh_focus_ = focus; release_due_ms_ = 0; deferred_focus_.clear(); reconcile_due_ms_ = 0; last_focus_sent_ms_ = 0; for (auto& p : pending_start_) p = false; }
+          // A radio that was playing on the old vehicle session carries on on the new one (effective wish = the phone's plus the radio's).
+          for (int i = 0; i < kStreams; ++i) { act[i] = effActive(i); sess[i] = effSession(i); veh_active_[i] = act[i]; } mic = wish_mic_ || call_mic_; veh_mic_ = mic;
+          radio_started_truck_ = radio_active_ && !wish_active_[MEDIA];
+          fs = t_start_; fm = t_mic_; fc = t_ctl_; focus = effFocus(); ours = radio_active_ && wish_focus_.empty(); radio_focus_wait_ = ours && !focus.empty(); veh_focus_ = focus; release_due_ms_ = 0; deferred_focus_.clear(); reconcile_due_ms_ = 0; last_focus_sent_ms_ = 0; for (auto& p : pending_start_) p = false; }
         for (int i = 0; i < kStreams; ++i) if (act[i] && fs) { log("replaying active audio stream " + std::to_string(i) + " to the new vehicle session"); fs(i, sess[i]); }
         if (mic && fm) { log("replaying open microphone to the new vehicle session"); fm(true); }
-        if (fc && !focus.empty()) { log("replaying the phone's audio focus request (" + focusName(focus) + ") to the new vehicle session"); fc(18, focus); { std::lock_guard<std::mutex> l(m_); last_focus_sent_ms_ = nowMs(); } } }
+        if (fc && !focus.empty()) { log(std::string("replaying ") + (ours ? "the radio's" : "the phone's") + " audio focus request (" + focusName(focus) + ") to the new vehicle session"); fc(18, focus); { std::lock_guard<std::mutex> l(m_); last_focus_sent_ms_ = nowMs(); } } }
     void clearTruck() { std::lock_guard<std::mutex> l(m_); t_start_ = nullptr; t_stop_ = nullptr; t_data_ = nullptr; t_mic_ = nullptr; t_ctl_ = nullptr;
         for (int i = 0; i < kStreams; ++i) veh_active_[i] = false; veh_mic_ = false; veh_focus_.clear(); release_due_ms_ = 0; deferred_focus_.clear(); reconcile_due_ms_ = 0; for (auto& p : pending_start_) p = false; }
     // ---- phone side registrations
@@ -78,6 +83,10 @@ public:
         // request goes out first, right now, pacing or not.
         // The focus PACING still holds (a RELEASE and a GAIN close together are what hung Sync): if the gap since the last focus request has not
         // passed, the START waits with the GAIN, and the worker sends GAIN then START together once it has.
+        // While the radio plays the phone's MEDIA stream is held: tracked, not sent. The phone starting music hands the radio over (callback).
+        { MediaCb mcb; bool radio_held = false;
+          { std::lock_guard<std::mutex> l(m_); if (s == MEDIA && radio_active_) { wish_active_[s] = true; session_[s] = session; mcb = phone_media_cb_; radio_held = true; } }
+          if (radio_held) { log("phone audio START stream 0 while the radio plays: held"); if (mcb) mcb(); return; } }
         Start f; Raw fc; std::string focus_first; bool dup = false, held = false;
         { std::lock_guard<std::mutex> l(m_); f = t_start_; fc = t_ctl_;
           if (s >= 0 && s < kStreams) { wish_active_[s] = true; session_[s] = session; }
@@ -92,14 +101,16 @@ public:
         if (dup) { log("phone audio START stream " + std::to_string(s) + ": the vehicle already has it (suppressed)"); return; }
         log("phone audio START stream " + std::to_string(s) + (f ? "" : " (no vehicle session: dropped)")); if (f) f(s, session); }
     void phoneAudioStop(int s) {
+        { bool radio_held = false; { std::lock_guard<std::mutex> l(m_); if (s == MEDIA && radio_active_) { wish_active_[s] = false; radio_held = true; } }
+          if (radio_held) { log("phone audio STOP stream 0 while the radio plays: held"); return; } }
         Stop f; bool had = false; { std::lock_guard<std::mutex> l(m_); f = t_stop_; if (s >= 0 && s < kStreams) { wish_active_[s] = false; had = veh_active_[s]; veh_active_[s] = false;
             if (pending_start_[s]) { pending_start_[s] = false; log_q_ = "phone audio STOP stream " + std::to_string(s) + ": its START was still held (nothing sent)"; } } }
         if (!log_q_.empty()) { std::string q; std::swap(q, log_q_); log(q); return; }
         if (f && !had) { log("phone audio STOP stream " + std::to_string(s) + ": the vehicle has no such stream (suppressed)"); return; }
         log("phone audio STOP stream " + std::to_string(s)); if (f) f(s); }
     void phoneAudioData(int s, uint64_t ts, const uint8_t* p, size_t n) {
-        Data f; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; if (!f) ++no_truck_[s]; } }
-        if (f) f(s, ts, p, n); }
+        Data f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; held = s == MEDIA && radio_active_; if (held) radio_muted_ += n; else if (!f) ++no_truck_[s]; } }
+        if (f && !held) f(s, ts, p, n); }
     void phoneMicRequest(bool open) {
         MicOpen f; bool want, same; { std::lock_guard<std::mutex> l(m_); f = t_mic_; wish_mic_ = open; want = open || call_mic_; same = (want == veh_mic_); if (f) veh_mic_ = want; }
         if (f && same) { log(std::string("phone microphone ") + (open ? "OPEN" : "CLOSE") + ": the vehicle is already there (suppressed)"); return; }
@@ -119,10 +130,58 @@ public:
         Raw f; { std::lock_guard<std::mutex> l(m_); f = t_ctl_; ++ctl_to_truck_; }
         if (!phoneToTruckControl(id)) return;
         log("control phone->vehicle id=" + std::to_string(id) + " len=" + std::to_string(b.size()) + (f ? "" : " (no vehicle session: dropped)")); if (f) f(id, b); }
+    // ---- the bridge's own radio (src/radio/RadioPlayer): a second source for the vehicle's MEDIA stream, exclusive with the phone's.
+    // It joins the wish/vehicle reconciliation as one more wisher: while it plays the effective wish is "MEDIA active" and "focus GAIN" (unless the phone asks for
+    // something of its own, e.g. a ducking prompt), the phone's MEDIA stream is tracked but held, and every change to the vehicle goes through the same focus pacing.
+    // radioStart returns false when there is no vehicle session. radioData is 48 kHz stereo s16le like the phone's. radioStop closes the MEDIA stream the radio opened
+    // (reopened for a phone that is still playing) and lets the focus go back to what the phone wants (RELEASE, held like any other).
+    // The focus callback gets the vehicle's AudioFocusNotification state (1 GAIN .. 3 LOSS ..) while the radio plays; it runs on the vehicle's receive thread: do not block in it.
+    void setPhoneMediaStartCallback(MediaCb cb) { std::lock_guard<std::mutex> l(m_); phone_media_cb_ = std::move(cb); }
+    void setRadioFocusCallback(FocusCb cb) { std::lock_guard<std::mutex> l(m_); radio_focus_cb_ = std::move(cb); }
+    bool radioActive() const { std::lock_guard<std::mutex> l(m_); return radio_active_; }
+    bool phoneMediaActive() const { std::lock_guard<std::mutex> l(m_); return wish_active_[MEDIA]; }   // the phone is streaming music (held while the radio plays)
+    long radioMutedBytes() const { std::lock_guard<std::mutex> l(m_); return radio_muted_; }
+    static std::string gainBody() { return std::string("\x08\x01", 2); }       // AudioFocusRequest{GAIN}
+    static std::string releaseBody() { return std::string("\x08\x04", 2); }    // AudioFocusRequest{RELEASE}
+    bool radioStart() {
+        Start fs; Raw fc; std::string focus_first; bool open_stream = false, held = false;
+        { std::lock_guard<std::mutex> l(m_); if (!t_start_) return false; if (radio_active_) return true;
+          radio_active_ = true; fs = t_start_; fc = t_ctl_;
+          const std::string ef = effFocus(); const bool ours = wish_focus_.empty();
+          if (fc && veh_focus_ != ef) { const int64_t now = nowMs();
+              if (now - last_focus_sent_ms_ >= focus_gap_ms_) { focus_first = ef; veh_focus_ = ef; deferred_focus_.clear(); release_due_ms_ = 0; last_focus_sent_ms_ = now; radio_focus_wait_ = ours; }
+              else { deferred_focus_ = ef; release_due_ms_ = 0; radio_focus_wait_ = ours; if (!veh_active_[MEDIA]) { pending_start_[MEDIA] = true; held = true; } } }   // the worker sends GAIN, then START
+          if (!held && !veh_active_[MEDIA]) { open_stream = true; veh_active_[MEDIA] = true; radio_started_truck_ = true; } else if (held) radio_started_truck_ = true; }
+        log(std::string("radio START (focus request ") + (!focus_first.empty() ? "sent" : held ? "deferred" : "not needed") + ", MEDIA stream " + (open_stream || held ? "opened by the radio" : "already open: the phone's") + ")");
+        if (!focus_first.empty()) fc(18, focus_first);                          // before the START, like a phone: the vehicle plays nothing without focus
+        if (open_stream) fs(MEDIA, kRadioSession);
+        if (held) cv_.notify_all();
+        return true; }
+    void radioData(uint64_t ts, const uint8_t* p, size_t n) { Data f; { std::lock_guard<std::mutex> l(m_); if (!radio_active_ || !veh_active_[MEDIA]) return; f = t_data_; } if (f) f(MEDIA, ts, p, n); }
+    void radioStop() {
+        Stop fe; Start fs; bool close_stream = false, hand_back = false; int phone_session = 0;
+        { std::lock_guard<std::mutex> l(m_); if (!radio_active_) return; radio_active_ = false; radio_focus_wait_ = false;
+          fe = t_stop_; fs = t_start_; pending_start_[MEDIA] = false;
+          close_stream = radio_started_truck_ && veh_active_[MEDIA]; radio_started_truck_ = false;
+          if (close_stream) { if (wish_active_[MEDIA]) { hand_back = true; phone_session = session_[MEDIA]; } else veh_active_[MEDIA] = false; }
+          // focus: back to what the phone wants; nothing wanted = a RELEASE, held like any other
+          if (wish_focus_.empty()) { if (!veh_focus_.empty() && t_ctl_) release_due_ms_ = nowMs() + focus_hold_ms_; }
+          else if (veh_focus_ != wish_focus_ && t_ctl_) { deferred_focus_ = wish_focus_; release_due_ms_ = 0; } }
+        log(std::string("radio STOP") + (close_stream ? ", MEDIA stream closed" : ", MEDIA stream left to the phone") + (hand_back ? " and reopened for the phone" : ""));
+        if (close_stream && fe) fe(MEDIA);
+        if (hand_back && fs) fs(MEDIA, phone_session);
+        cv_.notify_all(); }
+
     // ---- vehicle -> phone
     void micDataFromTruck(uint64_t ts, const uint8_t* p, size_t n) { MicData f, tap; { std::lock_guard<std::mutex> l(m_); f = p_mic_; tap = call_tap_; mic_bytes_ += n; } if (tap) tap(ts, p, n); else if (f) f(ts, p, n); }
     void controlFromTruck(uint16_t id, const std::string& b) {
-        Raw f; { std::lock_guard<std::mutex> l(m_); f = p_ctl_; ++ctl_to_phone_; } if (!truckToPhoneControl(id)) return;
+        Raw f; FocusCb rf; bool mine = false;
+        { std::lock_guard<std::mutex> l(m_); f = p_ctl_; ++ctl_to_phone_;
+          if (id == 19 && radio_active_) { rf = radio_focus_cb_; if (radio_focus_wait_) { radio_focus_wait_ = false; mine = true; } } }
+        if (!truckToPhoneControl(id)) return;
+        if (rf) rf(focusType(b));                                                 // AudioFocusNotification.focus_state is field 1, the same varint layout as the request
+        // The answer to the radio's own focus request is not the phone's business: a phone that gets an unasked GAIN may resume its music.
+        if (mine) { log("control vehicle->phone id=19: the answer to the radio's focus request (state " + std::to_string(focusType(b)) + "), not forwarded"); return; }
         log("control vehicle->phone id=" + std::to_string(id) + " len=" + std::to_string(b.size()) + (f ? "" : " (no phone session: dropped)")); if (f) f(id, b); }
 
     long bytesIn(int s) const { std::lock_guard<std::mutex> l(m_); return bytes_in_[s]; }
@@ -130,23 +189,29 @@ public:
     long phoneGoneCount() const { std::lock_guard<std::mutex> l(m_); return phone_gone_; }
     long suppressedToVehicle() const { std::lock_guard<std::mutex> l(m_); return suppressed_; }
 private:
+    // effective wishes (callers hold m_): the phone's plus the radio's
+    bool effActive(int i) const { return wish_active_[i] || (radio_active_ && i == MEDIA); }
+    int effSession(int i) const { return wish_active_[i] ? session_[i] : (radio_active_ && i == MEDIA ? kRadioSession : session_[i]); }
+    std::string effFocus() const { return radio_active_ && wish_focus_.empty() ? gainBody() : wish_focus_; }
     static int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     void log(const std::string& s) { std::lock_guard<std::mutex> l(lm_); if (++logged_ <= 600) std::cout << "[Av] " << s << std::endl; }
     // focus from the phone: RELEASE is held; a gain inside the hold window cancels both; a gain equal to what the vehicle holds is suppressed; otherwise paced.
     void focusFromPhone(const std::string& b) {
-        const int t = focusType(b); Raw f; std::string send, msg;
+        int t = focusType(b); Raw f; std::string send, msg; std::string req = b; bool regain = false;
         { std::lock_guard<std::mutex> l(m_); ++ctl_to_truck_; f = t_ctl_;
+          // The phone letting go of focus (e.g. a navigation prompt ended) must not take it from the radio: the vehicle is asked for GAIN instead, so a ducked radio comes back up.
+          if (t == 4 && radio_active_) { regain = true; req = gainBody(); t = 1; wish_focus_.clear(); radio_focus_wait_ = true; }
           if (t == 4) { wish_focus_.clear(); deferred_focus_.clear();
               if (!f) return;
               if (veh_focus_.empty()) { ++suppressed_; msg = "focus RELEASE: the vehicle holds no focus for us (suppressed)"; }
               else { release_due_ms_ = nowMs() + focus_hold_ms_; msg = "focus RELEASE held " + std::to_string(focus_hold_ms_) + " ms (a GAIN inside the window cancels both)"; }
-          } else { wish_focus_ = b;
-              if (!f) { msg = "focus " + focusName(b) + " remembered (no vehicle session)"; }
-              else if (release_due_ms_ && veh_focus_ == b) { release_due_ms_ = 0; ++suppressed_; deferred_focus_.clear(); msg = "focus " + focusName(b) + " right after a RELEASE: both cancelled, the vehicle keeps " + focusName(veh_focus_); }
-              else if (veh_focus_ == b) { ++suppressed_; deferred_focus_.clear(); msg = "focus " + focusName(b) + ": the vehicle already holds it (suppressed)"; }
+          } else { if (!regain) wish_focus_ = b;
+              if (!f) { msg = "focus " + focusName(req) + " remembered (no vehicle session)"; }
+              else if (release_due_ms_ && veh_focus_ == req) { release_due_ms_ = 0; ++suppressed_; deferred_focus_.clear(); msg = "focus " + focusName(req) + " right after a RELEASE: both cancelled, the vehicle keeps " + focusName(veh_focus_); }
+              else if (veh_focus_ == req) { ++suppressed_; deferred_focus_.clear(); msg = "focus " + focusName(req) + ": the vehicle already holds it (suppressed)"; }
               else { release_due_ms_ = 0; const int64_t now = nowMs();
-                  if (now - last_focus_sent_ms_ < focus_gap_ms_) { deferred_focus_ = b; msg = "focus " + focusName(b) + " deferred (last request to the vehicle " + std::to_string(now - last_focus_sent_ms_) + " ms ago)"; }
-                  else { send = b; veh_focus_ = b; last_focus_sent_ms_ = now; } } } }
+                  if (now - last_focus_sent_ms_ < focus_gap_ms_) { deferred_focus_ = req; msg = "focus " + focusName(req) + " deferred (last request to the vehicle " + std::to_string(now - last_focus_sent_ms_) + " ms ago)"; }
+                  else { send = req; veh_focus_ = req; last_focus_sent_ms_ = now; } } } }
         if (!msg.empty()) log(msg);
         if (!send.empty()) { log("control phone->vehicle id=18 (" + focusName(send) + ")"); f(18, send); }
         cv_.notify_all(); }
@@ -167,23 +232,25 @@ private:
             if (!deferred_focus_.empty() && now - last_focus_sent_ms_ >= focus_gap_ms_) { std::string b = deferred_focus_; deferred_focus_.clear();
                 if (fc && veh_focus_ != b) { veh_focus_ = b; last_focus_sent_ms_ = now; l.unlock(); log("control phone->vehicle id=18 (" + focusName(b) + ", deferred)"); fc(18, b); l.lock(); }
                 for (int i = 0; i < kStreams; ++i) if (pending_start_[i]) { pending_start_[i] = false;   // held STARTs go right behind their focus request
-                    Start st = t_start_; const int se = session_[i]; if (!st || !wish_active_[i] || veh_active_[i]) continue; veh_active_[i] = true;
+                    Start st = t_start_; const int se = effSession(i); if (!st || !effActive(i) || veh_active_[i]) continue; veh_active_[i] = true;
                     l.unlock(); log("phone audio START stream " + std::to_string(i) + " (held for the focus request)"); st(i, se); l.lock(); }
                 continue; }
             if (reconcile_due_ms_ && now >= reconcile_due_ms_) {   // one difference per pass, step_ms_ apart
                 bool done = true;
-                for (int i = 0; i < kStreams && done; ++i) if (veh_active_[i] && !wish_active_[i]) { done = false; veh_active_[i] = false; reconcile_due_ms_ = now + step_ms_;
+                for (int i = 0; i < kStreams && done; ++i) if (veh_active_[i] && !effActive(i)) { done = false; veh_active_[i] = false; reconcile_due_ms_ = now + step_ms_;
                     if (fs) { l.unlock(); log("reconcile: the phone no longer streams " + std::to_string(i) + " -> audio STOP to the vehicle"); fs(i); l.lock(); } }
                 if (done) { const bool want = wish_mic_ || call_mic_; if (veh_mic_ != want) { done = false; veh_mic_ = want; reconcile_due_ms_ = now + step_ms_;
                     if (fm) { l.unlock(); log(std::string("reconcile: microphone ") + (want ? "OPEN" : "CLOSE") + " to the vehicle"); fm(want); l.lock(); } } }
-                if (done) { if (!veh_focus_.empty() && wish_focus_.empty()) { done = false; veh_focus_.clear(); last_focus_sent_ms_ = now; reconcile_due_ms_ = now + step_ms_;
+                if (done) { const std::string ef = effFocus(); if (!veh_focus_.empty() && ef.empty()) { done = false; veh_focus_.clear(); last_focus_sent_ms_ = now; reconcile_due_ms_ = now + step_ms_;
                     if (fc) { l.unlock(); log("reconcile: the phone holds no focus -> RELEASE to the vehicle"); fc(18, std::string("\x08\x04", 2)); l.lock(); } }
-                    else if (!wish_focus_.empty() && veh_focus_ != wish_focus_) { done = false; veh_focus_ = wish_focus_; last_focus_sent_ms_ = now; reconcile_due_ms_ = now + step_ms_; std::string b = veh_focus_;
+                    else if (!ef.empty() && veh_focus_ != ef) { done = false; veh_focus_ = ef; last_focus_sent_ms_ = now; reconcile_due_ms_ = now + step_ms_; std::string b = veh_focus_;
                     if (fc) { l.unlock(); log("reconcile: focus " + focusName(b) + " to the vehicle"); fc(18, b); l.lock(); } } }
                 if (done) { reconcile_due_ms_ = 0; l.unlock(); log("reconcile: the vehicle matches the phone (nothing to send)"); l.lock(); }
                 continue; }
         }
     }
+    MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;
+    bool radio_active_ = false, radio_started_truck_ = false, radio_focus_wait_ = false;   // radio_*: see radioStart/radioStop
     mutable std::mutex m_, lm_; std::condition_variable cv_; std::thread worker_; bool quit_ = false;
     int grace_ms_ = 45000, focus_hold_ms_ = 1500, focus_gap_ms_ = 1000, step_ms_ = 500;
     int64_t release_due_ms_ = 0, reconcile_due_ms_ = 0, last_focus_sent_ms_ = 0; std::string deferred_focus_;

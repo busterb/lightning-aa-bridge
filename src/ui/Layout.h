@@ -6,11 +6,24 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ui {
 
 enum class Mode { FullAA, FullCam, Split, Pip, Energy };   // Energy: full-screen vehicle data page (OBD-II), no video pane; beta of the data view
 enum class Corner { TL, TR, BL, BR };
+// Split: the phone's share of the height. 0.85 leaves the second pane a slim 1/6 bar, enough for the Energy / Radio panels drawn as one dense strip.
+constexpr double kSplitMin = 0.25, kSplitMax = 0.85;
+
+// What the second pane of Window and Split shows. Camera is the picture, Energy and Radio are compact panels drawn by the UI (opaque, laid out like a 16:9 picture).
+enum class PaneContent { None, Camera, Energy, Radio };
+// `pref` is Prefs::pane_content: -1 automatic, 0 camera, 1 Energy, 2 Radio. A choice that is not available (no camera, OBD off, radio off) falls back to automatic, so a
+// saved preference can never leave the pane empty. Automatic is what the bridge always did: the camera if there is one, else Energy when the OBD poller is on; Radio last.
+inline PaneContent resolvePane(bool camera, bool energy, bool radio, int pref) {
+    const PaneContent want = pref == 0 ? PaneContent::Camera : pref == 1 ? PaneContent::Energy : pref == 2 ? PaneContent::Radio : PaneContent::None;
+    if ((want == PaneContent::Camera && camera) || (want == PaneContent::Energy && energy) || (want == PaneContent::Radio && radio)) return want;
+    return camera ? PaneContent::Camera : energy ? PaneContent::Energy : radio ? PaneContent::Radio : PaneContent::None;
+}
 enum class PipSize { S, M, L };
 
 struct Rect {
@@ -61,7 +74,9 @@ struct Prefs {
     bool cam_mirror = false, cam_flip = false;   // horizontal / vertical flip (how the camera is mounted)
     double cam_zoom = 1.0;               // 1..4, pinch in the full-screen camera
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
-    int audio_relay = -1;                // Settings > Phone audio in the truck: -1 follow the config file, 0 off, 1 on (relay_audio + bt_call_aa); applied at start-up (AudioPref.h)
+    int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio (resolvePane; unavailable choices fall back to automatic)
+    // internet radio (src/radio)
+    std::string radio_last;              // the stream URL played last ("" = none)
     std::string obd_addr;                // paired Bluetooth OBD-II adapter chosen on the Settings page ("AA:BB:CC:DD:EE:FF"); empty = none. Config obd_port wins when set.
 };
 
@@ -106,7 +121,7 @@ inline Layout shifted(Layout L, int dx, int dy) {
 
 // Top-centre control bar (design "combined", identical at every geometry: 52 px tiles are a touch-target size, not a layout size).
 // Panel: 1 px border + 6 px padding, tiles 52x52 with 4 px gaps, group separators 1 px wide with 6 px margins. Top edge 12 px below the window top.
-constexpr int kBarTile = 52, kBarPad = 6, kBarGap = 4, kBarSepMargin = 6, kBarTop = 12, kBarMaxTiles = 7, kBarMaxSeps = 2;
+constexpr int kBarTile = 52, kBarPad = 6, kBarGap = 4, kBarSepMargin = 6, kBarTop = 12, kBarMaxTiles = 8, kBarMaxSeps = 2;
 inline int barWidth(int tiles, int seps) { return 2 + 2 * kBarPad + kBarTile * tiles + (1 + 2 * kBarSepMargin) * seps + kBarGap * (tiles + seps - 1); }
 inline int barHeight() { return kBarTile + 2 * kBarPad + 2; }
 // Fixed region (output px) the control bar always lies in, so the small overlay layer that carries it over live Android Auto never needs renegotiation.
@@ -155,7 +170,7 @@ inline Layout compute(Mode mode, const Prefs& p, int W, int H, int cam_w, int ca
     // Fill: trim the view to the target's aspect so the picture covers it. Full-screen camera: when the Fill setting is on. Split: always (the
     // camera pane is wide and short; a letterboxed picture there wasted most of it); the safe zone still decides what the crop keeps.
     int split_ph = 0;
-    if (mode == Mode::Split) { split_ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : 0.5, 0.25, 0.75)); split_ph = std::clamp(even(split_ph), even(H / 4), even(H * 3 / 4)); }
+    if (mode == Mode::Split) { split_ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : 0.5, kSplitMin, kSplitMax)); split_ph = std::clamp(even(split_ph), even((int)(H * kSplitMin)), even((int)(H * kSplitMax))); }
     const bool cover = splitCover() || p.exp_split_cover;
     const bool fill = (p.cam_fill && mode == Mode::FullCam) || (mode == Mode::Split && cover);
     const int tw = W, th = mode == Mode::Split ? H - split_ph : H;      // the rect the camera must cover

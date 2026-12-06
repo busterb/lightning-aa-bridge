@@ -1,0 +1,8 @@
+# Radio stations for the Radio pane and page: one per line, "Name | stream URL" (http or https). Copy this file to /etc/aa-bridge/stations.conf and edit it.
+# Lines starting with # are ignored. A line with only a URL is named after its host. The "Nearby" button adds the stations its lookup finds (see radio_country and
+# radio_region in aa-bridge.conf); stations you list here come first. Favorites you mark on the truck screen are kept separately and shown first.
+#
+# These three are examples of public streams, not your local stations. Replace them.
+SomaFM Groove Salad | https://ice2.somafm.com/groovesalad-128-mp3
+Radio Paradise | http://stream-uk1.radioparadise.com/aac-320
+NPR 24 Hour Program Stream | http://npr-ice.streamguys1.com/live.mp3

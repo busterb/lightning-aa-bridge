@@ -1,4 +1,5 @@
 #include "Menu.h"
+#include "Image.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -28,7 +29,7 @@ static const Menu::Pal kLight{
     hex(0xFBE3E4), hex(0xB4232A), hex(0xA0585C), hex(0xFFE0E1), hex(0xF6F7F9, 242), hex(0x141A26, 204), hex(0xFFFFFF), hex(0x000000, 110)};
 
 enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY,
-            ICON_CHEV, ICON_CHECK, ICON_BANG };
+            ICON_CHEV, ICON_CHECK, ICON_BANG, ICON_RADIO, ICON_PLAY, ICON_STOP };
 enum Style { ST_BUTTON = 0, ST_SEGMENT, ST_PANE, ST_TILE, ST_CHIP, ST_HEADER, ST_ROW, ST_TOGGLE, ST_DANGER, ST_XBTN, ST_DANGER_SM };   // ST_DANGER_SM: one-line two-tap button inside a list row
 
 int Menu::G(int a1080, int a720) const {
@@ -56,6 +57,19 @@ static const Canvas& meas() { static Canvas c(1, 1); return c; }
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Which layers carry content
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+// `s` cut at a character boundary and ended with "..." so that it is at most maxw pixels wide at px (a long station name must never run into the buttons beside it).
+static std::string clipText(Canvas& c, std::string s, int px, int maxw) {
+    if (c.textWidth(s, px) <= maxw) return s;
+    while (!s.empty() && c.textWidth(s + "...", px) > maxw) { while (!s.empty()) { const unsigned char b = (unsigned char)s.back(); s.pop_back(); if ((b & 0xC0) != 0x80) break; } }   // drops one whole UTF-8 character
+    return s + "...";
+}
+
+// Window / Split with more than one thing the pane could show (camera, Energy, Radio): the icons replace what the pane shows and keep the layout. In full-screen Android
+// Auto, or when the pane can only show one thing, they open the full page as before.
+static bool swapsPane(const Model& m) {
+    return (m.mode == Mode::Pip || m.mode == Mode::Split) && (m.camera_enabled ? 1 : 0) + (m.pane_can_energy ? 1 : 0) + (m.pane_can_radio ? 1 : 0) >= 2;
+}
+
 bool Menu::needsPanel(const Model& m) const {
     if (page(screen_) || screen_ == Screen::ZoneEdit) return true;
     if (m.toast_on) return true;                                         // the toast is outside the control bar: it needs the full-window layer while it is up
@@ -81,11 +95,12 @@ void Menu::build(const Model& m, int64_t now) {
         struct B { int id; int ic; Mode md; bool isMode; bool sepBefore; };
         std::vector<B> bs = {{ID_MODE_AA, ICON_AA, Mode::FullAA, true, false}};
         if (m.camera_enabled) bs.push_back({ID_MODE_CAM, ICON_CAM, Mode::FullCam, true, false});      // camera_enable=0: no full-screen camera
-        if (m.camera_enabled || m.pane_energy) {                                                     // window and split need a second pane: the camera, or the Energy panel
+        if (m.camera_enabled || m.pane_energy || m.pane_radio) {                                     // window and split need a second pane: the camera, the Energy panel or the Radio panel
             bs.push_back({ID_MODE_PIP, ICON_PIP, Mode::Pip, true, false});
             bs.push_back({ID_MODE_SPLIT, ICON_SPLIT, Mode::Split, true, false});
         }
         if (m.energy_shown) bs.push_back({ID_MODE_ENERGY, ICON_ENERGY, Mode::Energy, true, false});
+        if (m.radio_available) bs.push_back({ID_RADIO_OPEN, ICON_RADIO, Mode::FullAA, false, false});       // the Radio page (or, in Window / Split, the radio in the pane)
         if (m.precond_shown) bs.push_back({ID_PRECOND, ICON_PRECOND, Mode::FullAA, false, true});
         bs.push_back({ID_SETTINGS, ICON_GEAR, Mode::FullAA, false, true});
         int nsep = 0; for (const auto& b : bs) nsep += b.sepBefore;
@@ -97,10 +112,32 @@ void Menu::build(const Model& m, int64_t now) {
             const Rect cr = L.camera.rect;
             const int sz = kBarTile, gp = 8, in = 10, gw = 2 * sz + gp;
             Rect grp{cr.x + cr.w - in - gw, cr.y + cr.h - in - sz, gw, sz};
+            if (m.pane_radio) grp.y = cr.y + in;                              // the radio window's own buttons fill the bottom: Max / Close sit at the top right
             if (barUp && grp.intersects(bar_)) grp.x = cr.x + in;             // a small PiP pushed up under the bar: use the bottom-left corner instead
             if (barUp && grp.intersects(bar_) && cr.y + cr.h + 8 + sz <= H_) { grp.x = cr.x + cr.w - gw; grp.y = cr.y + cr.h + 8; }   // both under it: just below the pane
             add(ID_PANE_MAX, {grp.x, grp.y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE);
             add(ID_PANE_CLOSE, {grp.x + sz + gp, grp.y, sz, sz}, "", 0, false, true, ICON_CLOSE, ST_PANE);
+        }
+        // ---- Radio pane controls: List | Play / Stop (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
+        if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
+            const Rect cr = L.camera.rect;
+            const bool bar = radioIsBar(cr), win = m.mode == Mode::Pip;        // the window (Pip) has its own layout: the buttons sit under the text, right of the logo
+            const int pad = std::max(S(8), cr.h / 22), gap = S(8);
+            Rect rl, rp; int fpx;
+            if (win) {
+                const RadioWin g = radioWinGeom(cr); const int bw = (g.btns.w - gap) / 2;
+                rl = {g.btns.x, g.btns.y, bw, g.btns.h}; rp = {g.btns.x + bw + gap, g.btns.y, bw, g.btns.h}; fpx = S(18);
+            } else {
+                const int bw = bar ? radioBarBtnW(cr.w) : (cr.w - 2 * pad - gap) / 2;
+                const int bh = bar ? std::min(cr.h - 2 * pad, S(64)) : radioBtnH(cr.h);
+                const int y = bar ? cr.y + (cr.h - bh) / 2 : cr.y + cr.h - pad - bh;
+                const int x = bar ? cr.x + cr.w - pad - 2 * bw - gap : cr.x + pad;
+                rl = {x, y, bw, bh}; rp = {x + bw + gap, y, bw, bh}; fpx = bw < S(84) ? S(18) : S(22);
+            }
+            const bool active = m.radio_phase != 0;                           // connecting, playing, or retrying after an error: the button stops it
+            const bool any = m.radio_has_station || !m.radio_rows.empty();
+            add(ID_RADIO_LIST, rl, "List", fpx, false, true, ICON_NONE, ST_BUTTON);
+            add(ID_RADIO_PLAY, rp, active ? "Stop" : "Play", fpx + S(2), active, active || any, active ? ICON_STOP : ICON_PLAY, ST_BUTTON);
         }
         // ---- full-screen camera bar: three toggles | two actions ----
         if (m.mode == Mode::FullCam) {
@@ -137,7 +174,8 @@ void Menu::build(const Model& m, int64_t now) {
             int x = bx + 1 + kBarPad; const int y = by + 1 + kBarPad;
             for (size_t i = 0; i < bs.size(); ++i) {
                 if (bs[i].sepBefore) { x += kBarSepMargin; bar_divs_.push_back({x, y + (kBarTile - 32) / 2, 1, 32}); x += 1 + kBarSepMargin + kBarGap; }
-                const bool sel = bs[i].id == ID_PRECOND ? m.precond != 0 : (bs[i].isMode && m.mode == bs[i].md);
+                const bool paneSel = swapsPane(m) && (bs[i].id == ID_MODE_ENERGY ? m.pane_energy : bs[i].id == ID_RADIO_OPEN ? m.pane_radio : bs[i].id == ID_MODE_CAM ? !m.pane_energy && !m.pane_radio : false);   // Window / Split: the icon of what the pane shows is lit
+                const bool sel = bs[i].id == ID_PRECOND ? m.precond != 0 : paneSel || (bs[i].isMode && m.mode == bs[i].md);
                 add(bs[i].id, {x, y, kBarTile, kBarTile}, "", 0, sel, true, bs[i].ic, ST_TILE);
                 x += kBarTile + kBarGap;
             }
@@ -168,7 +206,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     auto add = [&](int id, Rect r, std::string label, int px, bool sel, bool en, int icon = ICON_NONE, int style = ST_BUTTON, int corners = 0, std::string l2 = "") {
         added.push_back({id, r, std::move(label), px, sel, en, icon, style, corners, std::move(l2)});
     };
-    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections, obdpair = screen_ == Screen::ObdPair, wifi = screen_ == Screen::Wifi, wifikey = screen_ == Screen::WifiKey;
+    const bool settings = screen_ == Screen::Settings, experimental = screen_ == Screen::Experimental, debug = screen_ == Screen::Debug, connections = screen_ == Screen::Connections, obdpair = screen_ == Screen::ObdPair, wifi = screen_ == Screen::Wifi, wifikey = screen_ == Screen::WifiKey, radiopage = screen_ == Screen::Radio;
     const bool compact = H_ < 900;                                                  // the 720-line geometry (694x720 / 1280x720)
     const int mx = G(48, 24), cw = W_ - 2 * mx, hdr = G(84, 64), bh = 52, fc = fCap(), fl = fLabel(), fb = fBody();
     const Prefs& p = m.prefs;
@@ -178,7 +216,7 @@ void Menu::pagePass(const Model& m, Canvas* c) {
     // ---- header ----
     if (c) c->fillRoundRect({0, 0, W_, H_}, 0, P_->bg);
     add(settings ? ID_CLOSE : ID_BACK, {mx - 12, (hdr - bh) / 2, bh, bh}, "", 0, false, true, ICON_CLOSE, ST_XBTN);
-    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : obdpair ? "OBD adapter" : wifi ? "Wi-Fi" : wifikey ? "Wi-Fi password" : "Experimental", fb, P_->text, true);
+    if (c) c->text(mx - 12 + bh + 16, hdr / 2, settings ? "Settings" : debug ? "Debug" : connections ? "Connections" : obdpair ? "OBD adapter" : wifi ? "Wi-Fi" : wifikey ? "Wi-Fi password" : radiopage ? "Radio" : "Experimental", fb, P_->text, true);
     hline(0, hdr - 1, W_);
     if (settings) {   // right side: "Connections >", "Experimental >", then "Debug >" (rightmost)
         int right = W_ - mx;
@@ -262,14 +300,14 @@ void Menu::pagePass(const Model& m, Canvas* c) {
         if (m.camera_enabled)
             block("Start on", "What the screen shows when the vehicle starts.", {{ID_START_AA, "Android", on(Mode::FullAA), true}, {ID_START_CAM, "Camera", on(Mode::FullCam), true},
                 {ID_START_PIP, "Window", on(Mode::Pip), true}, {ID_START_SPLIT, "Split", on(Mode::Split), true}, {ID_START_LAST, "Last", sl, true}});
-        else if (m.pane_energy)
+        else if (m.pane_energy || m.pane_radio)
             block("Start on", "What the screen shows when the vehicle starts.", {{ID_START_AA, "Android", on(Mode::FullAA), true},
                 {ID_START_PIP, "Window", on(Mode::Pip), true}, {ID_START_SPLIT, "Split", on(Mode::Split), true}, {ID_START_LAST, "Last", sl, true}});
         else
             block("Start on", "What the screen shows when the vehicle starts.", {{ID_START_AA, "Android", !sl && !ss, true}, {ID_START_LAST, "Last", sl, true}});
-        if (m.camera_enabled || m.pane_energy)                     // second-pane settings
+        if (m.camera_enabled || m.pane_energy || m.pane_radio)     // second-pane settings
         block("Split: phone share", m.split_drag_enabled ? "How much of the screen the phone gets in Split. Drag the divider for any other size." : "How much of the screen the phone gets in Split.",
-            {{ID_SPLIT_33, "1/3", std::fabs(p.split_ratio - 0.33) < 0.04, true}, {ID_SPLIT_50, "1/2", std::fabs(p.split_ratio - 0.5) < 0.04, true}, {ID_SPLIT_67, "2/3", std::fabs(p.split_ratio - 0.67) < 0.04, true}});
+            {{ID_SPLIT_33, "1/3", std::fabs(p.split_ratio - 0.33) < 0.04, true}, {ID_SPLIT_50, "1/2", std::fabs(p.split_ratio - 0.5) < 0.04, true}, {ID_SPLIT_67, "2/3", std::fabs(p.split_ratio - 0.67) < 0.04, true}, {ID_SPLIT_83, "5/6", std::fabs(p.split_ratio - 0.83) < 0.04, true}});
         block("GPS source", H_ >= 1000 ? "Position Android Auto navigates with. Applies at the next phone connection." : "",   // the short window has no room for the hints of the two self-explanatory rows
             {{ID_GPS_VEHICLE, "Vehicle", p.gps_source == 0, true}, {ID_GPS_PHONE, "Phone", p.gps_source == 1, true}});
         block("Appearance", H_ >= 1000 ? "Auto follows the vehicle's day and night mode." : "", {{ID_THEME_AUTO, "Auto", p.theme == 0, true}, {ID_THEME_DARK, "Dark", p.theme == 1, true}, {ID_THEME_LIGHT, "Light", p.theme == 2, true}});
@@ -288,23 +326,12 @@ void Menu::pagePass(const Model& m, Canvas* c) {
                 const int vw = ms.textWidth(val, fl); c->text(rx - chev - 16 - vw, row.y + row.h / 2, val, fl, P_->dim);
             }
         }
-        if (m.energy_shown) {   // Bluetooth OBD-II adapter: opens the pairing page
-            y += blk;
-            const int pw = 32 + std::max(ms.textWidth("Change", fl, true), ms.textWidth("Pair", fl, true));
-            const Rect row = listRow(true, "OBD adapter", m.obd_fixed ? "Set by obd_port in the config file." : !m.obd_current.empty() ? "Bluetooth adapter " + m.obd_current : "Pair a Bluetooth OBD-II adapter (OBDLink LX and similar).", pw, true);
-            add(ID_OBD_OPEN, {W_ - mx - pw, row.y + (row.h - bh) / 2, pw, bh}, m.obd_current.empty() ? "Pair" : "Change", fl, false, !m.obd_fixed, ICON_NONE, ST_BUTTON);
-        }
-        {   // phone audio (music, navigation voice, calls) through the truck's speakers; a saved choice, applied at the next start
-            const bool on = m.audio_pref >= 0 ? m.audio_pref == 1 : m.audio_active;
-            std::vector<Seg> segs = {{ID_AUDIO_ON, "On", on, true}, {ID_AUDIO_OFF, "Off", !on, true}};
-            if (m.audio_pending) segs.push_back({ID_AUDIO_RESTART, "Restart bridge", false, true});
-            block("Phone audio in the truck", m.audio_pending ? "Applies after the bridge restarts: tap Restart bridge (Android Auto reconnects by itself)." : "Music, navigation voice and calls through the truck's speakers.", segs);
-        }
-        if (m.wifi_available) {   // the Pi's own Wi-Fi connection: opens the Wi-Fi page
-            y += blk;
-            const int pw = 32 + std::max(ms.textWidth("Change", fl, true), ms.textWidth("Connect", fl, true));
-            const Rect row = listRow(true, "Wi-Fi", m.wifi_current.empty() ? "The Pi's own connection (for example the truck's hotspot). Not connected." : "The Pi's own connection (for example the truck's hotspot). Connected to " + m.wifi_current + ".", pw, true);
-            add(ID_WIFI_OPEN, {W_ - mx - pw, row.y + (row.h - bh) / 2, pw, bh}, m.wifi_current.empty() ? "Connect" : "Change", fl, false, true, ICON_NONE, ST_BUTTON);
+        {   // setup actions in one block: the OBD adapter and the Pi's own Wi-Fi (each opens its page)
+            std::vector<Seg> a;
+            if (m.energy_shown) a.emplace_back(ID_OBD_OPEN, m.obd_current.empty() ? "Pair OBD adapter" : "OBD adapter", false, !m.obd_fixed);
+            if (m.wifi_available) a.emplace_back(ID_WIFI_OPEN, m.wifi_current.empty() ? "Connect Wi-Fi" : "Wi-Fi: " + m.wifi_current, false, true);
+            if (m.phones_available) a.emplace_back(ID_PHONES_FORGET, armed(ID_PHONES_FORGET) ? "Tap again" : "Forget BT", armed(ID_PHONES_FORGET), true);
+            if (!a.empty()) block("Setup", m.phones_msg, a);          // the hint is only the outcome of the last phone reset
         }
         footLeft = {"Changes apply right away.", ""};
         footRight = m.build;
@@ -325,6 +352,31 @@ void Menu::pagePass(const Model& m, Canvas* c) {
         }
         footLeft = {"Experiments can be switched off here at any time.", "Experiments can be switched off any time.", ""};
         footRight = m.software_line.empty() ? m.build : m.software_line;
+    } else if (radiopage) {   // Radio: what plays now, the station buttons, paging
+        const bool busy = m.radio_phase != 0;
+        const int icw = 64, nw = 32 + std::max(ms.textWidth("Searching", fl, true), ms.textWidth("Nearby", fl, true)), gap = 12;
+        const std::string now = !m.radio_name.empty() ? m.radio_name + (m.radio_title.empty() ? "" : "  -  " + m.radio_title) : "No station selected. Tap a station below.";
+        const Rect r0 = listRow(true, "Now", now, icw + gap + nw, true);
+        add(ID_RADIO_PLAY, {W_ - mx - icw - gap - nw, r0.y + (r0.h - bh) / 2, icw, bh}, "", 0, false, busy || m.radio_has_station, busy ? ICON_STOP : ICON_PLAY, ST_BUTTON);
+        add(ID_RADIO_NEARBY, {W_ - mx - nw, r0.y + (r0.h - bh) / 2, nw, bh}, m.radio_searching ? "Searching" : "Nearby", fl, m.radio_searching, !m.radio_searching, ICON_NONE, ST_BUTTON);
+        {   // the stations: two columns of buttons, tap one to play it (the playing one is lit)
+            const int cols = 2, cg = 12, rg = G(10, 6), gh = G(m.radio_pages > 1 ? 58 : 64, 46), cwid = (cw - cg) / cols, n = (int)std::min<size_t>(m.radio_rows.size(), kRadioPerPage);
+            y += G(12, 8);
+            for (int i = 0; i < n; ++i) {
+                add(ID_RADIO_ROW0 + i, {mx + (i % cols) * (cwid + cg), y + (i / cols) * (gh + rg), cwid, gh}, m.radio_rows[i].name, fl, m.radio_rows[i].playing, true, ICON_NONE, ST_BUTTON);
+                { const std::string k = stationArtName(m.radio_rows[i].name); widgets_.back().art = k.empty() ? "station-" : k; }   // never empty: every station button gets a tile
+            }
+            y += ((n + cols - 1) / cols) * (gh + rg);
+            if (m.radio_rows.empty()) { y += G(12, 8); textTop(mx, y, "No stations. Put \"Name | https://stream-url\" lines in the stations file, or tap Nearby.", fl, P_->dim); y += lh(fl); }
+        }
+        if (m.radio_pages > 1) {   // Previous | Page 1 of 4 | Next
+            const int bw = G(130, 110); y += G(6, 2);
+            add(ID_RADIO_PAGE_PREV, {mx, y, bw, bh}, "Previous", fl, false, m.radio_page > 0, ICON_NONE, ST_BUTTON);
+            add(ID_RADIO_PAGE_NEXT, {W_ - mx - bw, y, bw, bh}, "Next", fl, false, m.radio_page + 1 < m.radio_pages, ICON_NONE, ST_BUTTON);
+            if (c) c->textCentered({mx + bw, y, cw - 2 * bw, bh}, "Page " + std::to_string(m.radio_page + 1) + " of " + std::to_string(m.radio_pages), fl, P_->dim);
+            y += bh;
+        }
+        footLeft = {m.radio_msg, ""}; footRight = m.build;
     } else if (wifi) {   // Wi-Fi: the Pi's own uplink. Scan, connect, forget
         const bool busy = m.wifi_connecting;
         const int sw = 32 + std::max(ms.textWidth("Scanning", fl, true), ms.textWidth("Scan", fl, true));
@@ -583,6 +635,7 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
             return;
         }
     }
+    const double t = std::max(2.0, u * 0.075);                                   // stroke of the hand-drawn icons
     switch (icon) {
     case ICON_AA:      // navigation arrow (the Android Auto mark)
         c.fillTriangle(X(0.5), Y(0.14), X(0.18), Y(0.84), X(0.5), Y(0.68), col);
@@ -606,8 +659,26 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
         c.line(X(0.5), Y(0.20), X(0.5), Y(0.56), std::max(2.0, u * 0.13), col);
         c.fillRoundRect(R(0.43, 0.70, 0.14, 0.14), u * 0.07, col);
         break;
+    case ICON_PLAY: c.fillTriangle(X(0.30), Y(0.18), X(0.30), Y(0.82), X(0.82), Y(0.50), col); break;
+    case ICON_STOP: c.fillRoundRect(R(0.22, 0.22, 0.56, 0.56), u * 0.08, col); break;
+    case ICON_RADIO: {     // a portable radio: body, speaker, two dial lines, antenna
+        c.strokeRoundRect(R(0.12, 0.34, 0.76, 0.48), u * 0.07, t, col);
+        c.strokeRoundRect(R(0.22, 0.45, 0.26, 0.26), u * 0.13, std::max(1.5, t * 0.8), col);
+        c.line(X(0.58), Y(0.50), X(0.78), Y(0.50), t * 0.9, col);
+        c.line(X(0.58), Y(0.66), X(0.78), Y(0.66), t * 0.9, col);
+        c.line(X(0.64), Y(0.34), X(0.80), Y(0.12), t * 0.9, col);
+        break; }
     default: break;
     }
+}
+
+// A station logo (art key from stationArtName) centred on a light rounded tile, so dark logos stay readable; false (nothing drawn) when the station has no art.
+static bool drawLogoTile(Canvas& c, const std::string& key, const Rect& t, int pad, int radius) {
+    const Bitmap* a = key.empty() ? nullptr : art(key, t.w - 2 * pad, t.h - 2 * pad);
+    if (!a) return false;
+    c.fillRoundRect(t, radius, Color{245, 245, 245, 255});
+    c.drawImage(a->rgba.data(), a->w, a->h, t.x + (t.w - a->w) / 2, t.y + (t.h - a->h) / 2);   // drawImage blends transparent pixels onto the tile
+    return true;
 }
 
 void Menu::drawWidget(Canvas& c, const Widget& w) {
@@ -693,7 +764,11 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
         const Color fg = !w.enabled ? P_->off : w.selected ? white : P_->text;
         c.fillRoundRect(w.r, 6, bg);
         if (w.icon != ICON_NONE) drawIcon(c, w.icon, {w.r.x + w.r.w / 5, w.r.y + w.r.h / 5, w.r.w * 3 / 5, w.r.h * 3 / 5}, fg, 1.0);
-        else c.textCentered(w.r, w.label, w.px, fg, w.selected);
+        else if (!w.art.empty()) {                                                      // a station button: its logo (or a placeholder) at the left, the name after it, the same place every time
+            const int sz = w.r.h - S(12), tw = stationTileW(w.r.h), tx = w.r.x + S(6);
+            drawStationTile(c, w.art, {tx, w.r.y + S(6), tw, sz}, S(4), P_->surf);
+            c.textCentered({tx + tw + S(6), w.r.y, w.r.x + w.r.w - (tx + tw + S(6)) - S(6), w.r.h}, w.label, w.px, fg, w.selected);
+        } else c.textCentered(w.r, w.label, w.px, fg, w.selected);
     } }
 }
 
@@ -798,6 +873,8 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
         const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;
         auto R = [&](int x, int yy, int w, int h, int r, Color col) { c.fillRoundRect({x, yy, w, h}, r, col); };
+        if (const Bitmap* a = art("truck", Wd * 14 / 10, L)) c.drawImage(a->rgba.data(), a->w, a->h, cx - a->w / 2, by + (L - a->h) / 2);   // photo-style art replaces the drawn body; lamps, port and gear still draw on top
+        else {
         const int ww = (int)(L * 0.06), wl = (int)(L * 0.15);                                                // wheels stick out a little at each side
         for (int fy : {(int)(L * 0.17), (int)(L * 0.80)}) { R(bx - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, P_->dim); R(bx + Wd - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, P_->dim); }
         R(bx, by, Wd, L, Wd / 6, P_->line);                                                               // body
@@ -805,6 +882,7 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         R(bx + Wd / 9, by + (int)(L * 0.30), Wd - 2 * Wd / 9, (int)(L * 0.07), Wd / 14, P_->surf);            // windshield
         R(bx + Wd / 9, by + (int)(L * 0.51), Wd - 2 * Wd / 9, (int)(L * 0.06), Wd / 14, P_->surf);            // rear glass
         R(bx - Wd / 9, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, P_->dim); R(bx + Wd, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, P_->dim);   // mirrors
+        }
         const Color lamp = m.truck_night == 1 ? P_->text : P_->off; const int hw = std::max(S(14), Wd / 4), hh = std::max(S(8), (int)(L * 0.02));
         R(bx + Wd / 14, by + (int)(L * 0.012), hw, hh, hh / 2, lamp); R(bx + Wd - Wd / 14 - hw, by + (int)(L * 0.012), hw, hh, hh / 2, lamp);          // headlamps follow night mode
         const Color rev = m.truck_gear == 102 ? P_->text : P_->off;
@@ -1076,6 +1154,25 @@ void Menu::drawToast(Canvas& c, const Model& m) {
 void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = P_->surf; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
     c.fillRoundRect(r, radius, bg);
+    if (r.h < S(220)) {   // the slim bar: a grid of label-over-value cells (two rows when there is room), as many as fit; the numbers are small but the whole picture is there
+        struct Cell { std::string label, value, unit; Color col; };
+        std::vector<Cell> cs = {{m.energy_big_a_label, m.energy_big_a, "", P_->text}, {m.energy_big_b_label, m.energy_big_b, "", m.energy_big_b == "regen" ? P_->acc : P_->text}};
+        for (const auto& row : m.energy_rows)
+            cs.push_back({row.label, row.level < 0 ? std::string("\xe2\x80\x94") : row.value, row.level < 0 ? std::string() : row.unit,
+                          row.level < 0 ? P_->off : row.level == 1 ? P_->acc : row.level == 2 ? P_->warn : row.level == 3 ? P_->dim : P_->text});
+        const int pad = S(10), gy = S(6), nr = r.h >= S(120) ? 2 : 1, ch = (r.h - 2 * pad - (nr - 1) * gy) / nr;
+        const int cols = std::max(1, std::min((r.w - 2 * pad) / S(170), ((int)cs.size() + nr - 1) / nr)), cw = (r.w - 2 * pad) / cols;
+        const int lpx = std::clamp(ch * 30 / 100, S(12), S(18)), maxv = std::clamp(ch * 50 / 100, S(18), S(34));
+        for (int i = 0; i < (int)cs.size() && i < cols * nr; ++i) {
+            const int x = r.x + pad + (i % cols) * cw, y = r.y + pad + (i / cols) * (ch + gy);
+            c.text(x + S(4), y + ch * 28 / 100, clipText(c, cs[i].label, lpx, cw - S(10)), lpx, P_->dim);
+            const int upx = std::max(S(12), lpx), uw = cs[i].unit.empty() ? 0 : c.textWidth(cs[i].unit, upx) + S(4);
+            int px = maxv; while (px > S(14) && c.textWidth(cs[i].value, px) + uw > cw - S(12)) px -= S(2);
+            c.text(x + S(4), y + ch * 72 / 100, cs[i].value, px, cs[i].col);
+            if (uw) c.text(x + S(4) + c.textWidth(cs[i].value, px) + S(4), y + ch * 78 / 100, cs[i].unit, upx, P_->dim);
+        }
+        return;
+    }
     const int pad = std::max(S(8), r.h / 22), iw = r.w - 2 * pad, gap = pad;
     const int tileh = r.h >= S(260) ? std::min(r.h * 2 / 5, S(150)) : r.h - 2 * pad;     // tall pane: tiles on top, rows below; small pane: the tiles fill it
     const int tw = (iw - gap) / 2;
@@ -1103,6 +1200,87 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
     }
 }
 
+// The Radio pane (compact, opaque like the Energy pane): a status line, the station, what the stream says is playing, and (drawn as widgets by build()) the controls
+// along the bottom. Top-right stays clear of text: the window buttons (Max / Close / PiP) appear there for a few seconds after a touch.
+// The slim bar gives the text 45% of its width: the controls get the rest, two buttons (List, Play / Stop) of 64 to 100 px.
+int Menu::radioBtnH(int paneH) const {
+    return std::clamp((int)(paneH * 0.26), S(44), S(72));
+}
+
+int Menu::radioBarBtnW(int paneW) const {
+    const int pad = S(8), gap = S(8), budget = paneW - 2 * pad - S(16) - paneW * 45 / 100;
+    return std::clamp((budget - gap) / 2, S(64), S(100));
+}
+
+// The station's logo on a light tile, or - without one - a plain tile in `blank` with a radio icon, so a name never moves.
+void Menu::drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank) {
+    if (drawLogoTile(c, key, t, pad, S(8))) return;
+    c.fillRoundRect(t, S(8), blank);
+    drawIcon(c, ICON_RADIO, {t.x + t.w / 4, t.y + t.h / 8, t.w / 2, t.h * 3 / 4}, P_->dim, 1.0);
+}
+
+void Menu::drawRadioTile(Canvas& c, const Model& m, const Rect& t) {
+    drawStationTile(c, m.radio_name.empty() ? std::string() : stationArtName(m.radio_name), t, std::max(S(3), t.h / 10), P_->surf);
+    const char* sts = m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "STOPPED";
+    int px = std::clamp(t.h * 20 / 100, S(11), S(18)); Canvas tmp(1, 1);
+    while (px > S(9) && tmp.textWidth(sts, px) > t.w - S(12)) px -= 1;                                // shrink to fit the tile
+    const int bh = px + S(8), by = t.y + t.h - bh - S(3);
+    c.fillRoundRect({t.x + S(3), by, t.w - S(6), bh}, bh / 2, Color{0, 0, 0, 190});
+    c.textCentered({t.x + S(3), by, t.w - S(6), bh}, sts, px, m.radio_phase == 3 ? P_->warn : m.radio_phase == 2 ? P_->acc : P_->text);
+}
+
+Menu::RadioWin Menu::radioWinGeom(const Rect& r) const {
+    const int pad = std::max(S(6), r.h / 16), bh = std::max(S(28), std::min(std::clamp(r.h * 30 / 100, S(28), S(44)), r.h / 6)), tsz = r.h - 2 * pad;
+    const int tw = std::min(tsz * 3 / 2, r.w * 36 / 100), cx = r.x + pad + tw + pad;
+    RadioWin g; g.tile = {r.x + pad, r.y + pad, tw, tsz}; g.btns = {cx, r.y + r.h - pad - bh, r.x + r.w - pad - cx, bh};
+    g.text = {cx, r.y + pad, g.btns.w - (2 * kBarTile + 8 + 10), g.btns.y - S(4) - (r.y + pad)};   // leaves the top right to the window's Max / Close
+    return g;
+}
+
+void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius) {
+    Color bg = P_->surf; bg.a = 255;
+    c.fillRoundRect(r, radius, bg);
+    if (m.mode == Mode::Pip) {   // the floating window: logo tile at the left; name and title above the buttons (see build()) in the column beside it
+        const RadioWin g = radioWinGeom(r);
+        drawRadioTile(c, m, g.tile);
+        const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
+        const int npx = std::clamp(g.text.h * 50 / 100, S(18), S(26)), tpx = std::clamp(g.text.h * 32 / 100, S(13), S(18));
+        int n2 = npx; while (n2 > S(15) && c.textWidth(name, n2) > g.text.w) n2 -= S(2);
+        const int tp = std::min(tpx, n2);                                              // the title is never bigger than the name
+        c.text(g.text.x, g.text.y + n2 / 2 + S(2), clipText(c, name, n2, g.text.w), n2, P_->text);
+        const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station" : m.radio_msg) : "";
+        if (!line2.empty()) c.text(g.text.x, g.text.y + n2 + S(6) + tp / 2, clipText(c, line2, tp, g.text.w), tp, m.radio_title.empty() ? P_->warn : P_->dim);
+        return;
+    }
+    if (radioIsBar(r)) {   // the slim bar: status + station on the first line, the stream title (or what to do) on the second; the controls (see build()) fill the right end
+        const int pad = std::max(S(8), r.h / 22);
+        const int tsz = r.h - 2 * pad, tw = tsz * 3 / 2;
+        drawRadioTile(c, m, {r.x + pad, r.y + pad, tw, tsz});                                                // logo + status: always the same width
+        const int left = r.x + pad + tw + S(12);
+        const int right = r.x + r.w - pad - (2 * radioBarBtnW(r.w) + S(8)) - S(16);
+        const int px1 = std::clamp(r.h * 17 / 100, S(17), S(20)), px2 = std::clamp(r.h * 14 / 100, S(14), S(18)), y1 = r.y + r.h * 36 / 100, y2 = r.y + r.h * 72 / 100;
+        const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
+        c.text(left, y1, clipText(c, name, px1, right - left), px1, P_->text);
+        const std::string l2 = !m.radio_title.empty() ? m.radio_title : (m.radio_phase == 3 || m.radio_name.empty()) && !m.radio_msg.empty() ? m.radio_msg : m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : "";
+        if (!l2.empty()) c.text(left, y2, clipText(c, l2, px2, right - left), px2, m.radio_title.empty() && m.radio_phase == 3 ? P_->warn : P_->dim);
+        return;
+    }
+    const int pad = std::max(S(8), r.h / 22), bh = radioBtnH(r.h);
+    const int avail = std::max(S(40), r.h - bh - 3 * pad);
+    const int lh = std::clamp(avail * 55 / 100, S(36), S(96)), lw = std::min(lh * 3 / 2, (r.w - 2 * pad) / 3);   // the station tile (logo + status) left of the name and the title
+    drawRadioTile(c, m, {r.x + pad, r.y + pad, lw, lh});
+    const int tx = r.x + pad + lw + pad, fullw = r.w - pad - (tx - r.x);                                     // the text block's left edge and width
+    const bool win = m.mode == Mode::Pip;                                            // the floating window keeps its larger text; the split pane uses about the station buttons' size (19) so a long name shows more
+    const int npx = win ? std::clamp(avail * 38 / 100, S(22), S(46)) : std::clamp(avail * 38 / 100, S(20), S(24));
+    const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
+    int npx2 = npx; while (npx2 > S(15) && c.textWidth(name, npx2) > fullw) npx2 -= S(2);                    // shrink to fit before clipping (a small window)
+    c.text(tx, r.y + pad + npx2 / 2, clipText(c, name, npx2, fullw), npx2, P_->text);
+    int y = r.y + pad + npx + S(6) + S(11);
+    const std::string line2 = !m.radio_title.empty() ? m.radio_title : m.radio_phase == 3 || m.radio_name.empty() ? (m.radio_msg.empty() && m.radio_name.empty() ? "Tap List to choose a station, or Play for the first one" : m.radio_msg) : "";
+    int lpx = win ? S(20) : S(18); while (lpx > S(12) && c.textWidth(line2, lpx) > fullw) lpx -= S(2);
+    if (!line2.empty() && y + S(11) < r.y + r.h - bh - pad) c.text(tx, y, clipText(c, line2, lpx, fullw), lpx, m.radio_title.empty() ? P_->warn : P_->dim);
+}
+
 void Menu::drawPlaceholders(Canvas& c, const Model& m) {
     const Layout& L = m.layout;
     auto paint = [&](const Pane& p, Art a, int radius) {
@@ -1126,6 +1304,7 @@ void Menu::drawPlaceholders(Canvas& c, const Model& m) {
             c.fillRoundCorners(L.camera.rect, L.camera_radius, art ? art->data() : nullptr, splash ? L.phone.rect : Rect{0, 0, 0, 0}, Color{12, 14, 18, 255});
     }
     if (m.pane_energy && L.camera.visible && !L.camera.rect.empty()) drawEnergyPane(c, m, L.camera.rect, m.mode == Mode::Pip ? L.camera_radius : 0);
+    else if (m.pane_radio && L.camera.visible && !L.camera.rect.empty()) drawRadioPane(c, m, L.camera.rect, m.mode == Mode::Pip ? L.camera_radius : 0);
     else if (!(L.camera.live && L.camera.visible)) paint(L.camera, Art::Camera, m.mode == Mode::Pip ? L.camera_radius : 0);   // same corner radius as the live picture
 }
 
@@ -1142,19 +1321,20 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
         for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
+        for (const auto& w : widgets_) if (w.id == ID_RADIO_PLAY || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
         for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
             drawWidget(c, w);
             if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), P_->acc);
         }
         if (m.split_dragging && m.split_edge != 0 && !L.split_handle.empty()) {        // edge zone hint while dragging: inside the divider band, left of the grip
-            const std::string hint = m.split_edge < 0 ? (m.pane_energy ? "Full Energy" : "Full camera") : "Full Android Auto";                    // short: it must fit left of the grip inside the band
+            const std::string hint = m.split_edge < 0 ? (m.pane_energy ? "Full Energy" : m.pane_radio ? "Full radio" : "Full camera") : "Full Android Auto";                    // short: it must fit left of the grip inside the band
             const int fl = fLabel();
             const Rect b = L.split_handle; const int hh = std::min(b.h, S(40)), hw = c.textWidth(hint, fl) + S(32), hx = std::max(b.x + S(16), (W_ - S(96)) / 2 - S(28) - hw), hy = b.y + (b.h - hh) / 2;
             c.fillRoundRect({hx, hy, hw, hh}, hh / 2, P_->acc); c.textCentered({hx, hy, hw, hh}, hint, fl, white);
         }
         const bool barUp = !bar_.empty();
         if (now - m.mode_changed_ms < kAwakeMs && !m.split_dragging && (screen_ == Screen::Home || awakeAt(now)) && m.mode != Mode::Energy) {   // mode toast under the bar
-            const char* name = m.mode == Mode::FullAA ? "Android Auto" : m.mode == Mode::FullCam ? "Camera" : m.mode == Mode::Pip ? (m.pane_energy ? "Energy window" : "Camera window") : "Split";
+            const char* name = m.mode == Mode::FullAA ? "Android Auto" : m.mode == Mode::FullCam ? "Camera" : m.mode == Mode::Pip ? (m.pane_energy ? "Energy window" : m.pane_radio ? "Radio window" : "Camera window") : "Split";
             const int ic = m.mode == Mode::FullAA ? ICON_AA : m.mode == Mode::FullCam ? ICON_CAM : m.mode == Mode::Pip ? ICON_PIP : ICON_SPLIT;
             const int fb = fBody(), th = 52, tw = c.textWidth(name, fb) + 28 + 12 + 36;
             const Rect tr{(W_ - tw) / 2, kBarTop + barHeight() + 12, tw, th};
@@ -1227,8 +1407,6 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_TRIP_NEXT: it.kind = Intent::SetTripPage; it.i = std::min(m.trip_pages - 1, m.trip_page + 1); break;
     case ID_TRIP_BACK: it.kind = Intent::TripBack; break;
     case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
-    case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
-    case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;
     case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
     case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;
@@ -1243,11 +1421,21 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_KEY_SHOW: it.kind = Intent::WifiShow; break;
     case ID_KEY_GO: it.kind = Intent::WifiGo; break;
     case ID_MODE_AA: setMode(Mode::FullAA); break;
-    case ID_MODE_CAM: setMode(Mode::FullCam); break;
+    case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon replaces what the pane shows
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
     case ID_MODE_PIP: setMode(Mode::Pip); break;
-    case ID_MODE_ENERGY: setMode(Mode::Energy); break;
-    case ID_PANE_MAX: it.kind = Intent::SetMode; it.i = (int)(m.pane_energy ? Mode::Energy : Mode::FullCam); break;   // the Energy pane opens the full Energy page
+    case ID_MODE_ENERGY: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 1; } else setMode(Mode::Energy); break;
+    case ID_PANE_MAX:
+        if (m.pane_radio) { screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break; }          // the Radio pane opens the Radio page
+        it.kind = Intent::SetMode; it.i = (int)(m.pane_energy ? Mode::Energy : Mode::FullCam); break;   // the Energy pane opens the full Energy page
+    case ID_RADIO_OPEN: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 2; break; }
+        screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
+    case ID_RADIO_LIST: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
+    case ID_RADIO_PLAY: it.kind = Intent::RadioToggle; break;
+    case ID_RADIO_NEARBY: it.kind = Intent::RadioNearby; break;
+    case ID_RADIO_PAGE_PREV: it.kind = Intent::RadioPage; it.i = std::max(0, m.radio_page - 1); break;
+    case ID_RADIO_PAGE_NEXT: it.kind = Intent::RadioPage; it.i = std::min(m.radio_pages - 1, m.radio_page + 1); break;
+    case ID_RADIO_ROW0: case ID_RADIO_ROW0 + 1: case ID_RADIO_ROW0 + 2: case ID_RADIO_ROW0 + 3: case ID_RADIO_ROW0 + 4: case ID_RADIO_ROW0 + 5: case ID_RADIO_ROW0 + 6: case ID_RADIO_ROW0 + 7: case ID_RADIO_ROW0 + 8: case ID_RADIO_ROW0 + 9: case ID_RADIO_ROW0 + 10: case ID_RADIO_ROW0 + 11: it.kind = Intent::RadioPlayRow; it.i = id - ID_RADIO_ROW0; break;
     case ID_PANE_CLOSE: it.kind = Intent::SetMode; it.i = (int)Mode::FullAA; break;       // close the camera window -> Android Auto
     case ID_PANE_PIP: it.kind = Intent::SetMode; it.i = (int)Mode::Pip; break;
     case ID_START_AA: setStart(Mode::FullAA); break;
@@ -1267,6 +1455,7 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_SPLIT_33: it.kind = Intent::SetSplit; it.d = 0.33; break;
     case ID_SPLIT_50: it.kind = Intent::SetSplit; it.d = 0.50; break;
     case ID_SPLIT_67: it.kind = Intent::SetSplit; it.d = 0.67; break;
+    case ID_SPLIT_83: it.kind = Intent::SetSplit; it.d = 0.83; break;
     case ID_REV_OFF: it.kind = Intent::SetAutoCam; it.i = 0; break;
     case ID_REV_ON: it.kind = Intent::SetAutoCam; it.i = 1; break;
 #ifdef AA_BRIDGE_DEBUG_SENSORS   // bench/test builds only
@@ -1282,8 +1471,8 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_GPS_VEHICLE: case ID_GPS_PHONE: it.kind = Intent::SetGpsSource; it.i = id - ID_GPS_VEHICLE; break;
     case ID_EXP_SPLITCOVER_OFF: case ID_EXP_SPLITCOVER_ON: it.kind = Intent::SetExpSplitCover; it.i = id - ID_EXP_SPLITCOVER_OFF; break;
     case ID_EXP_WAKEZONE_OFF: case ID_EXP_WAKEZONE_ON: it.kind = Intent::SetExpWakeZone; it.i = id - ID_EXP_WAKEZONE_OFF; break;
-    case ID_DBG_RESTART: case ID_DBG_REBOOT: case ID_DBG_APPLY_UPDATE:
-        if (armed(id)) { it.kind = id == ID_DBG_RESTART ? Intent::SysRestart : id == ID_DBG_REBOOT ? Intent::SysReboot : Intent::SysApplyUpdate; arm_id_ = 0; }
+    case ID_DBG_RESTART: case ID_DBG_REBOOT: case ID_DBG_APPLY_UPDATE: case ID_PHONES_FORGET:
+        if (armed(id)) { it.kind = id == ID_DBG_RESTART ? Intent::SysRestart : id == ID_DBG_REBOOT ? Intent::SysReboot : id == ID_PHONES_FORGET ? Intent::ForgetPhones : Intent::SysApplyUpdate; arm_id_ = 0; }
         else { arm_id_ = id; arm_t_ = now_; arm_draw_ = now_; }     // first tap: arm (the same button turns red, "Tap again to confirm", for 3 s)
         break;
     case ID_BT_FORGET0: case ID_BT_FORGET0 + 1: case ID_BT_FORGET0 + 2: case ID_BT_FORGET0 + 3: case ID_BT_RESET:   // Connections: same two-tap rule
