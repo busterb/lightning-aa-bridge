@@ -14,6 +14,7 @@ namespace radio {
 
 RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av) : cfg_(cfg), av_(std::move(av)) {
     page_ms = cfg.cluster_page_ms;
+    player_.music_dir = cfg.uniqlock_dir;
     reloadStations();
     player_.hooks.log = [this](const std::string& s) { say(s); };
     player_.hooks.start = [this] {                                          // the first audio of a connection: take the truck's MEDIA stream
@@ -124,7 +125,9 @@ ui::RadioState RadioController::state() { std::lock_guard<std::mutex> l(m_); ret
 unsigned RadioController::serial() { std::lock_guard<std::mutex> l(m_); return st_.serial; }
 
 void RadioController::reloadStations() {
-    auto list = mergeStations(loadStations(cfg_.radio_stations), loadStations(cfg_.radio_nearby));
+    std::vector<Station> own;
+    if (!RadioPlayer::listTracks(cfg_.uniqlock_dir).empty()) own.push_back({"Uniqlock", kUniqlockUrl});   // first in the list when its music is installed
+    auto list = mergeStations(std::move(own), mergeStations(loadStations(cfg_.radio_stations), loadStations(cfg_.radio_nearby)));
     std::lock_guard<std::mutex> l(m_);
     st_.stations.clear();
     for (const auto& s : list) st_.stations.push_back({s.name, s.url});
