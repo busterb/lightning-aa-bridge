@@ -14,6 +14,12 @@ struct Color {
     Color withAlpha(double k) const { return {r, g, b, (uint8_t)(a * k)}; }
 };
 
+enum class Font { Bold, Regular };
+
+// Fallback fonts for characters the embedded DejaVu faces lack: TrueType / OpenType files (a .ttc uses its first face), memory-mapped on first use and tried in order.
+// Files that are missing or unreadable are skipped. Call before the first text is drawn; later calls are ignored.
+void setFallbackFonts(const std::vector<std::string>& paths);
+
 class Canvas {
 public:
     Canvas(int w, int h) : w_(w), h_(h), px_((size_t)w * h * 4, 0) {}
@@ -36,10 +42,11 @@ public:
     // Draw an alpha mask (mw x mh, 0..255) scaled into dst (bilinear), tinted with c. Used for the icon set.
     void drawMask(const uint8_t* mask, int mw, int mh, const Rect& dst, Color c);
 
-    // Text: px = glyph height in pixels. y is the vertical centre of the line.
-    int textWidth(const std::string& utf8, int px) const;
-    void text(int x, int cy, const std::string& utf8, int px, Color c);
-    void textCentered(const Rect& r, const std::string& utf8, int px, Color c);
+    // Text: px = glyph height in pixels. y is the vertical centre of the line. Bold (DejaVu Sans Bold) is the default: titles, names, values, buttons; Regular is for labels and
+    // secondary lines. A character the DejaVu face lacks (CJK, emoji, ...) comes from the first fallback font that has it (setFallbackFonts), else DejaVu's missing-glyph box.
+    int textWidth(const std::string& utf8, int px, Font f = Font::Bold) const;
+    void text(int x, int cy, const std::string& utf8, int px, Color c, Font f = Font::Bold);
+    void textCentered(const Rect& r, const std::string& utf8, int px, Color c, Font f = Font::Bold);
 
     void blendPixel(int x, int y, Color c, double coverage);
 

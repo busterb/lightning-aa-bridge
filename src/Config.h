@@ -117,6 +117,9 @@ struct Config {
     int  radio_duck_voice_pct  = 15;      // while the phone listens (a voice command), the radio is turned down to this percentage; 100 = leave it alone
     bool radio_enable          = false;
     std::string radio_stations = "/etc/aa-bridge/stations.conf";          // the user's list: "Name | https://stream-url" per line
+    // Fonts for characters the built-in DejaVu faces lack (a phone track in Japanese / Korean / Chinese, emoji): files tried in order, ":"-separated, missing ones skipped.
+    // Install fonts-noto-cjk for CJK; emoji need an OUTLINE font (a colour bitmap font such as Noto Color Emoji cannot be drawn). Empty = none (DejaVu's box for those characters).
+    std::string font_fallback  = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc:/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc:/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf:/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf:/usr/share/fonts/truetype/unifont/unifont.ttf";
     std::string art_dir        = "/etc/aa-bridge/art";                       // truck.png, station-<name>.png (see src/ui/Image.h); missing files = the drawn defaults
     std::string radio_nearby   = "/var/lib/aa-bridge/stations.nearby";    // written by scripts/aa-bridge-stations.py (same format)
     std::string radio_helper   = "/usr/local/bin/aa-bridge-stations";    // the Nearby lookup (scripts/aa-bridge-stations.py); run as a separate process
@@ -310,6 +313,7 @@ struct Config {
             else if (key == "radio_helper") c.radio_helper = val;
             else if (key == "radio_nearby") c.radio_nearby = val;
             else if (key == "art_dir") c.art_dir = val;
+            else if (key == "font_fallback") c.font_fallback = val;
             else if (key == "radio_country") c.radio_country = val;
             else if (key == "radio_region") c.radio_region = val;
             else if (key == "radio_exclude") c.radio_exclude = val;

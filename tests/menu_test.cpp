@@ -342,7 +342,7 @@ int main(int argc, char** argv) {
             Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
             const Rect pr = b.layout.camera.rect; PaneRects sub = stackPanes(pr, true, true);
             if (md == Mode::Split) { const ComboRects cb = comboRects(pr); sub.energy = cb.energy; sub.radio = cb.radio; }      // Split with both has its own arrangement
-            const UiButton* pl = findBtn(bm, ID_RADIO_PLAY); const UiButton* ls = findBtn(bm, ID_RADIO_LIST);
+            const UiButton* pl = findBtn(bm, ID_MEDIA_PLAY); const UiButton* ls = findBtn(bm, ID_MEDIA_SWITCH);
             CHECK(pl && ls && sub.radio.contains(pl->rect.x + pl->rect.w / 2, pl->rect.y + pl->rect.h / 2) && sub.radio.contains(ls->rect.x + ls->rect.w / 2, ls->rect.y + ls->rect.h / 2));   // the controls sit in the lower (Radio) half
             CHECK(alphaAt(bc, sub.energy.x + sub.energy.w / 2, sub.energy.y + sub.energy.h / 2) == 255 && alphaAt(bc, sub.radio.x + sub.radio.w / 2, sub.radio.y + sub.radio.h / 2) == 255);
             if (md == Mode::Split) {
@@ -357,7 +357,7 @@ int main(int argc, char** argv) {
           Menu em(W, H); Canvas ec(W, H); em.noteActivity(t); em.render(ec, en, t);
           const UiButton* mn = findBtn(em, ID_PANE_MIN); CHECK(mn != nullptr && em.activate(ID_PANE_MIN, en).kind == Intent::PaneMin);        // the full Energy page can go back to the window / pane
           const UiButton* t0 = findBtn(em, ID_ETAB0); const UiButton* t3 = findBtn(em, ID_ETAB0 + 3);
-          CHECK(mn && t0 && t3 && t3->rect.x + t3->rect.w <= mn->rect.x && mn->rect.x + mn->rect.w <= W - handleRect(W, H).w);               // the tabs do not run under it
+          CHECK(mn && t0 && t3 && mn->rect.x + mn->rect.w <= t0->rect.x && t3->rect.x + t3->rect.w <= W - handleRect(W, H).w && mn->rect.x < t0->rect.x);   // the X sits at the left, the tabs fill the rest of the row and stay clear of the strip
           save("energy-page-min", ec, bg); }
     }
     // ---- the gate countdown prompt ----
@@ -385,7 +385,7 @@ int main(int argc, char** argv) {
         { Model b = cm(true, "closed"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
           const ComboRects cb = comboRects(b.layout.camera.rect);
           CHECK(cb.energy.y == b.layout.camera.rect.y && cb.radio.y == cb.energy.y + cb.energy.h && cb.door.y == cb.radio.y && cb.radio.x == cb.energy.x && cb.door.x == cb.radio.x + cb.radio.w && cb.door.x + cb.door.w == cb.energy.x + cb.energy.w);
-          const UiButton* pl = findBtn(bm, ID_RADIO_PLAY); const UiButton* ls = findBtn(bm, ID_RADIO_LIST); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
+          const UiButton* pl = findBtn(bm, ID_MEDIA_PLAY); const UiButton* ls = findBtn(bm, ID_MEDIA_SWITCH); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
           CHECK(pl && ls && dt);
           if (pl && ls && dt) {
               CHECK(cb.radio.contains(pl->rect.x + pl->rect.w / 2, pl->rect.y + pl->rect.h / 2) && cb.radio.contains(ls->rect.x + ls->rect.w / 2, ls->rect.y + ls->rect.h / 2));   // the radio's buttons stay in its lower-left corner
@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
         { Model b = cm(true, "opening"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
           CHECK(dt && bm.activate(ID_DOOR_TOGGLE, b).kind == Intent::None); }                                     // moving: nothing to press
         { Model with = cm(true, "closed"), without = cm(false, ""); Menu m1(W, H), m2(W, H); Canvas c1(W, H), c2(W, H); m1.noteActivity(t); m2.noteActivity(t); m1.render(c1, with, t); m2.render(c2, without, t);
-          const UiButton *p1 = findBtn(m1, ID_RADIO_PLAY), *p2 = findBtn(m2, ID_RADIO_PLAY), *l1 = findBtn(m1, ID_RADIO_LIST), *l2 = findBtn(m2, ID_RADIO_LIST);
+          const UiButton *p1 = findBtn(m1, ID_MEDIA_PLAY), *p2 = findBtn(m2, ID_MEDIA_PLAY), *l1 = findBtn(m1, ID_MEDIA_SWITCH), *l2 = findBtn(m2, ID_MEDIA_SWITCH);
           CHECK(!findBtn(m2, ID_DOOR_TOGGLE) && p1 && p2 && l1 && l2);
           if (p1 && p2 && l1 && l2) CHECK(p1->rect.x == p2->rect.x && p1->rect.y == p2->rect.y && p1->rect.w == p2->rect.w && l1->rect.x == l2->rect.x && l1->rect.w == l2->rect.w);   // the radio never moves or resizes
           save("combo-split-nodoor", c2, bg); }                                                               // no door reported: the right-hand part is just empty
@@ -447,7 +447,7 @@ int main(int argc, char** argv) {
         const Rect cam = with.layout.camera.rect, body = windowBody(cam, true), strip = windowStrip(cam); const PaneRects sub = stackPanes(body, true, true);
         CHECK(body.h + strip.h == cam.h && strip.h >= 40 && strip.y == body.y + body.h);
         CHECK(without.layout.camera.rect.h < with.layout.camera.rect.h && without.layout.camera.rect.w == with.layout.camera.rect.w);                    // no door: the window is shorter by the strip
-        const UiButton *dt = findBtn(m1, ID_DOOR_TOGGLE), *p1 = findBtn(m1, ID_RADIO_PLAY);
+        const UiButton *dt = findBtn(m1, ID_DOOR_TOGGLE), *p1 = findBtn(m1, ID_MEDIA_PLAY);
         CHECK(dt && p1 && !findBtn(m2, ID_DOOR_TOGGLE) && !findBtn(m3, ID_DOOR_TOGGLE));                  // no door reported / no strip: no button
         if (dt && p1) {
             CHECK(strip.contains(dt->rect.x, dt->rect.y) && strip.contains(dt->rect.x + dt->rect.w - 1, dt->rect.y + dt->rect.h - 1) && dt->rect.h >= 36);    // the button sits in the strip and is finger-sized
@@ -474,22 +474,22 @@ int main(int argc, char** argv) {
             Menu rm(W, H); Canvas rc(W, H);
             Model rp = radioModel(md, 2); rm.render(rc, rp, t);
             const Rect pr = rp.layout.camera.rect;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) {
+            for (int id : {md == Mode::Pip ? ID_MEDIA_SWITCH : ID_MEDIA_PREV, ID_MEDIA_PLAY}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) { CHECK(b->rect.x >= pr.x && b->rect.y >= pr.y + pr.h / 2 && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.y + b->rect.h <= pr.y + pr.h); CHECK(b->rect.w >= 40 && b->rect.h >= (md == Mode::Pip ? 22 : 40)); if (md == Mode::Pip) CHECK(b->rect.h * 6 <= pr.h); }   // the overlay buttons are small: under a sixth of the pane
             }
-            CHECK(rm.activate(ID_RADIO_PLAY, rp).kind == Intent::RadioToggle);
+            CHECK(rm.activate(ID_MEDIA_PLAY, rp).kind == Intent::RadioToggle);
             CHECK(alphaAt(rc, pr.x + pr.w / 2, pr.y + pr.h / 2) == 255);
             if (md == Mode::Split) save("radio-pane-split", rc, bg); else save("radio-pane-pip", rc, bg);
         }
         { Menu rm(W, H); Canvas rc(W, H); Model idle = radioModel(Mode::Split, 0); idle.radio_has_station = false; idle.radio_name.clear(); idle.radio_rows.clear();
           rm.render(rc, idle, t);                                                                                   // nothing to play: Play is disabled, the pane says so
-          CHECK(findBtn(rm, ID_RADIO_PLAY) && rm.activate(ID_RADIO_PLAY, idle).kind == Intent::None); save("radio-pane-empty", rc, bg); }
+          CHECK(findBtn(rm, ID_MEDIA_PLAY) && rm.activate(ID_MEDIA_PLAY, idle).kind == Intent::None); save("radio-pane-empty", rc, bg); }
         { Menu rm(W, H); Canvas rc(W, H); Model e = radioModel(Mode::Split, 3); e.radio_msg = "No internet: connect to Wi-Fi in Settings"; rm.render(rc, e, t); save("radio-pane-error", rc, bg);
-          CHECK(rm.activate(ID_RADIO_PLAY, e).kind == Intent::RadioToggle); }
+          CHECK(rm.activate(ID_MEDIA_PLAY, e).kind == Intent::RadioToggle); }
         // nothing selected: the pane still has a way to pick one (List opens the page), and Play with no station is allowed when the list has rows
         { Menu rm(W, H); Canvas rc(W, H); Model none = radioModel(Mode::Split, 0); none.radio_has_station = false; none.radio_name.clear(); rm.render(rc, none, t);
-          const UiButton* l = findBtn(rm, ID_RADIO_LIST); CHECK(l != nullptr && l->rect.h >= 40);
+          CHECK(!findBtn(rm, ID_RADIO_LIST));                                                                    // no List button: the logo opens the list
           Intent o = rm.activate(ID_RADIO_LIST, none); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio); }
         // the slim bar (the phone keeps 5/6): two controls in one row at the right, text at the left, all inside a pane of about 1/6 of the height
         {
@@ -497,12 +497,12 @@ int main(int argc, char** argv) {
             Model bar = radioModel(Mode::Split, 2); bar.prefs = sp; bar.layout = compute(Mode::Split, sp, W, H, 640, 360, true, false, true, true);
             const Rect pr = bar.layout.camera.rect; CHECK(pr.h <= H / 6 + 4 && pr.h >= H / 6 - 6 && pr.w == W);
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, bar, t);
-            int y0 = -1, xmin = W;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) {
+            int y0 = -1, xmax = 0;
+            for (int id : {ID_MEDIA_PREV, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
-                if (b) { if (y0 < 0) y0 = b->rect.y; CHECK(b->rect.y == y0 && b->rect.x >= pr.x + pr.w / 2 && b->rect.y >= pr.y && b->rect.y + b->rect.h <= pr.y + pr.h && b->rect.x + b->rect.w <= pr.x + pr.w); xmin = std::min(xmin, b->rect.x); }
+                if (b) { if (y0 < 0) y0 = b->rect.y; CHECK(b->rect.y == y0 && b->rect.x > pr.x + pr.h / 2 && b->rect.y >= pr.y && b->rect.y + b->rect.h <= pr.y + pr.h && b->rect.x + b->rect.w <= pr.x + pr.w); xmax = std::max(xmax, b->rect.x + b->rect.w); }
             }
-            CHECK(xmin > pr.x + pr.w / 3);                                                                          // the text keeps at least a third of the bar
+            CHECK(xmax <= pr.x + pr.w * 4 / 5);                                                                     // the logo at the far left, then the four buttons, leave the text at least a fifth of the bar
             save("radio-bar", rc, bg);
             Model idle = bar; idle.radio_phase = 0; idle.radio_name.clear(); idle.radio_title.clear(); idle.radio_has_station = false; Menu rm2(W, H); Canvas rc2(W, H); rm2.render(rc2, idle, t); save("radio-bar-empty", rc2, bg);
             Model en = mk(Mode::Split, true, false); en.camera_enabled = false; en.pane_energy = true; en.energy_shown = true; en.prefs = sp;
@@ -518,16 +518,16 @@ int main(int argc, char** argv) {
             Prefs sp; sp.split_ratio = 0.83; Model nb = radioModel(Mode::Split, 2); nb.prefs = sp; nb.layout = compute(Mode::Split, sp, W, H, 640, 360, true, false, true, true);
             nb.layout.camera.rect = {0, H - 120, w, 120};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, nb, t);
-            const Rect pr = nb.layout.camera.rect; int xmin = W, cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmin = std::min(xmin, b->rect.x); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 60); }
-            CHECK(findBtn(rm, ID_RADIO_PLAY) && cnt == 2 && xmin >= pr.x + pr.w * 45 / 100 - 8);
+            const Rect pr = nb.layout.camera.rect; int xmax = 0, cnt = 0;
+            for (int id : {ID_MEDIA_PREV, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmax = std::max(xmax, b->rect.x + b->rect.w); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 44); }
+            CHECK(findBtn(rm, ID_MEDIA_PLAY) && cnt == 4 && xmax <= pr.x + pr.w * 9 / 10);
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
         // the window with the radio is half the height of a 16:9 picture (UiController gives it 640x180): logo tile at the left, the buttons right below the text and right of the tile
         {
             Model w = radioModel(Mode::Pip, 2); w.layout.camera.rect = {W - 370, 30, 360, 101};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, w, t); const Rect pr = w.layout.camera.rect;
-            const UiButton* l = findBtn(rm, ID_RADIO_LIST); const UiButton* p = findBtn(rm, ID_RADIO_PLAY); CHECK(l && p);
+            const UiButton* l = findBtn(rm, ID_MEDIA_PLAY); const UiButton* p = findBtn(rm, ID_MEDIA_SWITCH); CHECK(l && p && !findBtn(rm, ID_MEDIA_PREV) && !findBtn(rm, ID_MEDIA_NEXT));   // the window: Play / Pause and Switch only
             if (l && p) { CHECK(l->rect.x >= pr.x + pr.w / 3 && l->rect.y >= pr.y + pr.h / 2 && p->rect.x + p->rect.w <= pr.x + pr.w && p->rect.y + p->rect.h <= pr.y + pr.h && l->rect.y == p->rect.y && l->rect.x + l->rect.w <= p->rect.x && l->rect.h >= 28); }
             save("radio-window-half", rc, bg);
         }
@@ -535,10 +535,10 @@ int main(int argc, char** argv) {
         {
             Model sw = radioModel(Mode::Pip, 2); sw.layout.camera.rect = {W - 330, 30, 300, 190};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, sw, t); const Rect pr = sw.layout.camera.rect; int cnt = 0;
-            for (int id : {ID_RADIO_LIST, ID_RADIO_PLAY}) if (const UiButton* b = findBtn(rm, id)) {
+            for (int id : {ID_MEDIA_SWITCH, ID_MEDIA_PLAY}) if (const UiButton* b = findBtn(rm, id)) {
                 ++cnt; CHECK(b->rect.y >= pr.y + pr.h / 2 && b->rect.x >= pr.x && b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 40 && b->rect.h * 3 <= pr.h);
             }
-            CHECK(cnt == 2 && findBtn(rm, ID_RADIO_PLAY));
+            CHECK(cnt == 2 && findBtn(rm, ID_MEDIA_PLAY));
             save("radio-window-small", rc, bg);
         }
         // the Radio quick link: in the pill whenever the radio exists, absent without it
@@ -546,14 +546,14 @@ int main(int argc, char** argv) {
           const UiButton* q = findBtn(rm, ID_RADIO_OPEN); CHECK(q != nullptr); if (q) CHECK(q->rect.x > W * 3 / 4);
           Menu rn(W, H); Canvas rc2(W, H); Model nr = r; nr.radio_available = false; rn.hide(); rn.open(); rn.render(rc2, nr, t); CHECK(!findBtn(rn, ID_RADIO_OPEN)); }
         { Menu rm(W, H); Canvas rc(W, H); Model cam = mk(Mode::Split, true, true); cam.radio_available = true; rm.render(rc, cam, t);              // not the Radio pane: no radio controls at all
-          CHECK(!findBtn(rm, ID_RADIO_PLAY) && !findBtn(rm, ID_RADIO_LIST)); }
+          CHECK(!findBtn(rm, ID_MEDIA_PLAY) && !findBtn(rm, ID_MEDIA_PREV)); }
         // the Radio quick link in the pill opens the page (like the Energy bolt); the page shows the stations as two columns of buttons, pages, and a Nearby button; everything fits the window
         {
             Menu rm(W, H); Canvas rc(W, H); Model s = radioModel(Mode::Pip, 2); s.radio_pages = 3; s.radio_page = 1;
             rm.hide(); rm.open(); rm.render(rc, s, t);
             CHECK(findBtn(rm, ID_RADIO_OPEN)); Intent o = rm.activate(ID_RADIO_OPEN, s); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio);
             rm.render(rc, s, t + 2); save("radio-page", rc, bg);
-            for (int id : std::initializer_list<int>{ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_ROW0, ID_RADIO_ROW0 + 1, ID_RADIO_ROW0 + 2, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT, ID_BACK}) {
+            for (int id : std::initializer_list<int>{ID_MEDIA_PLAY, ID_RADIO_NEARBY, ID_RADIO_ROW0, ID_RADIO_ROW0 + 1, ID_RADIO_ROW0 + 2, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT, ID_BACK}) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) CHECK(b->rect.x >= 0 && b->rect.y >= 0 && b->rect.x + b->rect.w <= W && b->rect.y + b->rect.h <= H);
             }
@@ -562,7 +562,7 @@ int main(int argc, char** argv) {
             Intent pp = rm.activate(ID_RADIO_PAGE_PREV, s); CHECK(pp.kind == Intent::RadioPage && pp.i == 0);
             Intent pn = rm.activate(ID_RADIO_PAGE_NEXT, s); CHECK(pn.kind == Intent::RadioPage && pn.i == 2);
             Intent nb = rm.activate(ID_RADIO_NEARBY, s); CHECK(nb.kind == Intent::RadioNearby);
-            Intent tg = rm.activate(ID_RADIO_PLAY, s); CHECK(tg.kind == Intent::RadioToggle);
+            Intent tg = rm.activate(ID_MEDIA_PLAY, s); CHECK(tg.kind == Intent::RadioToggle);
             Intent bk = rm.activate(ID_BACK, s); CHECK(rm.screen() == Screen::Hidden);                             // back leaves the page
             // a full page of twelve stations (two columns of six) still fits, in two columns, with the names inside the buttons; an empty list says what to do instead of showing nothing
             Model five = s; five.radio_pages = 1; five.radio_page = 0; five.radio_rows.clear(); for (int i = 0; i < kRadioPerPage; ++i) five.radio_rows.push_back({"Station " + std::to_string(i) + (i == 3 ? " with a rather long name that must be cut" : ""), i == 0});

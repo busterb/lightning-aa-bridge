@@ -58,6 +58,15 @@ int main() {
     }
     std::printf("%d strokes compared, %ld differing bytes\n", scases, sdiffs);
     CHECK(sdiffs == 0);
+    {   // text: Regular is narrower than Bold, joiners / variation selectors take no room, an unusable fallback list changes nothing, and a missing glyph still has a width
+        Canvas c(400, 100); const std::string t = "Pack temperature";
+        CHECK(c.textWidth(t, 24, Font::Regular) > 0 && c.textWidth(t, 24, Font::Regular) < c.textWidth(t, 24, Font::Bold));
+        CHECK(c.textWidth(t, 24) == c.textWidth(t, 24, Font::Bold));                                   // Bold stays the default
+        CHECK(c.textWidth("A\xEF\xB8\x8F", 24) == c.textWidth("A", 24) && c.textWidth("A\xE2\x80\x8D", 24) == c.textWidth("A", 24));
+        setFallbackFonts({"/nonexistent/font.ttf", "/dev/null"});
+        const int jp = c.textWidth("\xE6\x97\xA5", 24); CHECK(jp > 0);                                // no CJK anywhere: DejaVu's box, but it still takes room
+        c.text(10, 50, "Ab\xE6\x97\xA5", 24, Color{255, 255, 255, 255}, Font::Regular); CHECK(c.contentBounds().w > 0);
+    }
     std::printf(fails ? "GFX FILL TEST FAILED (%d)\n" : "GFX FILL TEST PASSED (ALL PASSED)\n", fails);
     return fails ? 1 : 0;
 }

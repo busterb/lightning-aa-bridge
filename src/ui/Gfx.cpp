@@ -5,16 +5,37 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <mutex>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "FontData.h"
 
 namespace ui {
 
-static stbtt_fontinfo& font() {
-    static stbtt_fontinfo f;
-    static bool ok = false;
-    if (!ok) { stbtt_InitFont(&f, kFontBold, stbtt_GetFontOffsetForIndex(kFontBold, 0)); ok = true; }
-    return f;
+static stbtt_fontinfo& font(Font w) {
+    static stbtt_fontinfo bold = [] { stbtt_fontinfo f; stbtt_InitFont(&f, kFontBold, stbtt_GetFontOffsetForIndex(kFontBold, 0)); return f; }();
+    static stbtt_fontinfo regular = [] { stbtt_fontinfo f; stbtt_InitFont(&f, kFontRegular, stbtt_GetFontOffsetForIndex(kFontRegular, 0)); return f; }();
+    return w == Font::Bold ? bold : regular;
 }
+
+// Fallback faces: the files are mapped, not read (a CJK font is tens of MB; only the pages of glyphs actually drawn are touched).
+static std::vector<std::string> g_fallback_paths;
+static std::vector<stbtt_fontinfo>& fallbacks() {
+    static std::vector<stbtt_fontinfo> faces; static std::once_flag once;
+    std::call_once(once, [] {
+        for (const auto& p : g_fallback_paths) {
+            const int fd = ::open(p.c_str(), O_RDONLY); if (fd < 0) continue;
+            struct stat st; void* m = fstat(fd, &st) == 0 && st.st_size > 0 ? ::mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+            ::close(fd); if (m == MAP_FAILED) continue;
+            stbtt_fontinfo f; const unsigned char* d = (const unsigned char*)m;
+            if (stbtt_InitFont(&f, d, stbtt_GetFontOffsetForIndex(d, 0))) faces.push_back(f); else ::munmap(m, (size_t)st.st_size);
+        }
+    });
+    return faces;
+}
+void setFallbackFonts(const std::vector<std::string>& paths) { static bool set = false; if (!set) { set = true; g_fallback_paths = paths; } }
 
 void Canvas::blendPixel(int x, int y, Color c, double cov) {
     if (x < 0 || y < 0 || x >= w_ || y >= h_ || cov <= 0) return;
@@ -171,40 +192,47 @@ static std::vector<int> decodeUtf8(const std::string& s) {
     return out;
 }
 
-int Canvas::textWidth(const std::string& s, int px) const {
-    stbtt_fontinfo& f = font();
-    float scale = stbtt_ScaleForPixelHeight(&f, (float)px);
-    double w = 0; int prev = 0;
+// Joiners and variation selectors have no width of their own (an emoji sequence would show them as boxes).
+static bool zeroWidth(int cp) { return (cp >= 0x200B && cp <= 0x200F) || cp == 0x2060 || (cp >= 0xFE00 && cp <= 0xFE0F); }
+
+// Lay out `s` along a line: for every glyph call draw(face, scale, codepoint, x offset from the start); returns the line's width. The glyph comes from the DejaVu face, else
+// from the first fallback face that has it (scaled so its em matches DejaVu's); kerning only applies between glyphs of one face.
+template <class F> static double walk(const std::string& s, int px, Font w, F draw) {
+    stbtt_fontinfo& pf = font(w);
+    const float dv = stbtt_ScaleForPixelHeight(&pf, (float)px);
+    double cx = 0; int prev = 0; const stbtt_fontinfo* prevf = nullptr;
     for (int cp : decodeUtf8(s)) {
-        int adv, lsb; stbtt_GetCodepointHMetrics(&f, cp, &adv, &lsb);
-        if (prev) w += stbtt_GetCodepointKernAdvance(&f, prev, cp) * scale;
-        w += adv * scale; prev = cp;
+        if (zeroWidth(cp)) continue;
+        const stbtt_fontinfo* f = &pf; float sc = dv;
+        if (cp >= 0x80 && !stbtt_FindGlyphIndex(&pf, cp))
+            for (const auto& fb : fallbacks()) if (stbtt_FindGlyphIndex(&fb, cp)) { f = &fb; sc = stbtt_ScaleForMappingEmToPixels(&fb, dv * 2048.0f); break; }   // 2048 = DejaVu's units per em
+        int adv, lsb; stbtt_GetCodepointHMetrics(f, cp, &adv, &lsb);
+        if (prev && prevf == f) cx += stbtt_GetCodepointKernAdvance(f, prev, cp) * sc;
+        draw(*f, sc, cp, cx);
+        cx += adv * sc; prev = cp; prevf = f;
     }
-    return (int)std::ceil(w);
+    return cx;
 }
 
-void Canvas::text(int x, int cy, const std::string& s, int px, Color c) {
-    stbtt_fontinfo& f = font();
-    float scale = stbtt_ScaleForPixelHeight(&f, (float)px);
-    int baseline = cy + (int)std::lround(0.364 * px);   // DejaVu cap height ~0.729em: centres capitals/digits on cy
-    double cx = x; int prev = 0;
-    for (int cp : decodeUtf8(s)) {
-        int adv, lsb; stbtt_GetCodepointHMetrics(&f, cp, &adv, &lsb);
-        if (prev) cx += stbtt_GetCodepointKernAdvance(&f, prev, cp) * scale;
-        int w, h, xo, yo;
+int Canvas::textWidth(const std::string& s, int px, Font fnt) const {
+    return (int)std::ceil(walk(s, px, fnt, [](const stbtt_fontinfo&, float, int, double) {}));
+}
+
+void Canvas::text(int x, int cy, const std::string& s, int px, Color c, Font fnt) {
+    const int baseline = cy + (int)std::lround(0.364 * px);   // DejaVu cap height ~0.729em: centres capitals/digits on cy
+    walk(s, px, fnt, [&](const stbtt_fontinfo& f, float scale, int cp, double off) {
+        const double cx = x + off; int w, h, xo, yo;
         unsigned char* bmp = stbtt_GetCodepointBitmapSubpixel(&f, scale, scale, (float)(cx - std::floor(cx)), 0, cp, &w, &h, &xo, &yo);
-        if (bmp) {
-            for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i)
-                blendPixel((int)std::floor(cx) + xo + i, baseline + yo + j, c, bmp[j * w + i] / 255.0);
-            stbtt_FreeBitmap(bmp, nullptr);
-        }
-        cx += adv * scale; prev = cp;
-    }
+        if (!bmp) return;
+        for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i)
+            blendPixel((int)std::floor(cx) + xo + i, baseline + yo + j, c, bmp[j * w + i] / 255.0);
+        stbtt_FreeBitmap(bmp, nullptr);
+    });
 }
 
-void Canvas::textCentered(const Rect& r, const std::string& s, int px, Color c) {
-    int w = textWidth(s, px);
-    text(r.x + (r.w - w) / 2, r.y + r.h / 2, s, px, c);
+void Canvas::textCentered(const Rect& r, const std::string& s, int px, Color c, Font fnt) {
+    int w = textWidth(s, px, fnt);
+    text(r.x + (r.w - w) / 2, r.y + r.h / 2, s, px, c, fnt);
 }
 
 Rect Canvas::contentBounds() const {

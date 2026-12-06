@@ -15,6 +15,7 @@
 #include "../src/Config.h"
 #include "../src/compositor/Compositor.h"
 #include "../src/ui/UiController.h"
+#include "../src/ui/Image.h"
 using namespace ui;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -33,17 +34,26 @@ struct FakeRadio : RadioControl {
     void set(const std::vector<RadioStation>& s) { std::lock_guard<std::mutex> l(m); st.stations = s; ++st.serial; }
     std::string lastPlay() { std::lock_guard<std::mutex> l(m); return plays.empty() ? "" : plays.back(); }
 };
+struct FakeMedia : MediaControl {
+    std::mutex m; PhoneMedia pm; std::vector<int> keys;
+    PhoneMedia now() override { std::lock_guard<std::mutex> l(m); return pm; }
+    unsigned serial() override { std::lock_guard<std::mutex> l(m); return pm.serial; }
+    void key(int k) override { std::lock_guard<std::mutex> l(m); keys.push_back(k); }
+    void set(const std::string& song, const std::string& artist, int state) { std::lock_guard<std::mutex> l(m); pm.song = song; pm.artist = artist; pm.album = "Album"; pm.state = state; ++pm.serial; }
+    int lastKey() { std::lock_guard<std::mutex> l(m); return keys.empty() ? 0 : keys.back(); }
+};
 static std::string U(char c) { return std::string("https://") + c + ".example/s"; }
 
 int main(int argc, char** argv) {
     gst_init(&argc, &argv);
+    if (const char* f = getenv("RADIO_UI_FONTS")) setFallbackFonts({f});                                                   // screenshots with a real CJK / emoji font
     const std::string pf = "/tmp/radio-ui-test-prefs.conf"; put(pf, "start_mode=pip\n");
     Config cfg; cfg.camera_enable = false; cfg.obd_enable = false; cfg.radio_enable = true; cfg.prefs_path = pf;
 
     {   // no radio object: no radio controls, no Settings row
         auto ui = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg));
         ui->start(); wait(300);
-        Model m = ui->modelSnapshot(); CHECK(!m.radio_available && m.pane_radio && ui->buttonRect(ID_RADIO_PLAY).w == 0 && ui->buttonRect(ID_RADIO_LIST).w == 0);
+        Model m = ui->modelSnapshot(); CHECK(!m.radio_available && m.pane_radio && ui->buttonRect(ID_MEDIA_PLAY).w == 0 && ui->buttonRect(ID_MEDIA_SWITCH).w == 0);
         ui->stop();
     }
 
@@ -55,11 +65,11 @@ int main(int argc, char** argv) {
     {   // the pane: nothing selected yet; the controls are there (there is no Fav any more)
         Model m = ui->modelSnapshot();
         CHECK(m.radio_available && m.pane_radio && m.radio_phase == 0 && m.radio_name.empty() && m.radio_has_station && m.radio_pages == 1);
-        CHECK(ui->buttonRect(ID_RADIO_PLAY).w > 0 && ui->buttonRect(ID_RADIO_LIST).w > 0);
+        CHECK(ui->buttonRect(ID_MEDIA_PLAY).w > 0 && ui->buttonRect(ID_MEDIA_SWITCH).w > 0 && ui->buttonRect(ID_MEDIA_PREV).w == 0 && ui->buttonRect(ID_MEDIA_NEXT).w == 0 && ui->buttonRect(ID_RADIO_LIST).w == 0);   // the window: Play / Pause and Switch only, no List button
         { const Rect r = m.layout.camera.rect; CHECK(r.w > 0 && r.w * 2 >= r.h * 7); }                       // the window with the radio is short: at least 3.5 : 1 (half the height of a 16:9 window)
     }
     // Play with nothing selected starts the first station, and remembers it
-    tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('a'));
+    tap(*ui, ID_MEDIA_PLAY); CHECK(fake->lastPlay() == U('a'));
     { Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 2 && m.radio_name == "Alpha" && m.radio_title == "Song at a"); }
     CHECK(ui->prefs().radio_last == U('a'));
     // steering-wheel Next / Prev while the radio plays: next / previous station in list order, wrapping
@@ -68,9 +78,9 @@ int main(int argc, char** argv) {
     CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('a'));
     CHECK(ui->radioStep(-1)); CHECK(fake->lastPlay() == U('c'));
     // Stop: while playing the same button stops it; with the radio off the wheel keys are the phone's again
-    { const int stops0 = fake->stops; tap(*ui, ID_RADIO_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); CHECK(!ui->radioStep(1)); }
+    { const int stops0 = fake->stops; tap(*ui, ID_MEDIA_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); CHECK(!ui->radioStep(1)); }
     // Play again resumes the selected station, not the first one
-    tap(*ui, ID_RADIO_PLAY); CHECK(fake->lastPlay() == U('c'));
+    tap(*ui, ID_MEDIA_PLAY); CHECK(fake->lastPlay() == U('c'));
 
     // a failure shows in the pane
     { std::lock_guard<std::mutex> l(fake->m); fake->st.phase = RadioState::Error; fake->st.message = "Stream not available"; ++fake->st.serial; }
@@ -91,7 +101,7 @@ int main(int argc, char** argv) {
     tap(*ui, ID_RADIO_NEARBY); CHECK(fake->nearbys == 1);
     { Model m = ui->modelSnapshot(); CHECK(m.radio_searching && m.radio_msg == "Searching..."); }
     tap(*ui, ID_BACK); CHECK(ui->screen() != Screen::Radio);
-    tap(*ui, ID_RADIO_LIST); CHECK(ui->screen() == Screen::Radio);                       // the pane's List button opens the page
+    { const Rect pr = ui->modelSnapshot().layout.camera.rect; const int x = pr.x + pr.w / 8, y = pr.y + pr.h / 4; ui->onTouch(x, y, 0); wait(120); ui->onTouch(x, y, 1); wait(200); CHECK(ui->screen() == Screen::Radio); }   // a tap on the station logo opens the page
     tap(*ui, ID_BACK); CHECK(ui->screen() != Screen::Radio);
 
     // the last station survives a restart
@@ -213,6 +223,44 @@ int main(int argc, char** argv) {
             if (on) { tap(*u5, ID_DOOR_TOGGLE); CHECK(slurp(rq) == "cabin_garage close\n"); }
             u5->stop();
         }
+    }
+
+    {   // the phone is the source: radio idle + the phone playing -> its track, artist and transport replace the station; Radio goes back to the last station
+        auto fm = std::make_shared<FakeMedia>(); fake->stop(); wait(100);
+        auto u6 = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); u6->setRadio(fake); u6->setMedia(fm); u6->start(); wait(400);
+        u6->command("mode split"); wait(400);                                                                                                           // Split: the pane has all four buttons
+        Model m = u6->modelSnapshot(); CHECK(!m.phone_media && u6->buttonRect(ID_MEDIA_PLAY).w > 0);      // the phone has said nothing: the station view
+        fm->set("Phone Song", "The Artist", PhoneMedia::Playing); wait(1300);
+        m = u6->modelSnapshot(); CHECK(m.phone_media && m.pm_song == "Phone Song" && m.pm_artist == "The Artist" && m.pm_state == 2);
+        CHECK(u6->buttonRect(ID_MEDIA_PREV).w > 0 && u6->buttonRect(ID_MEDIA_PLAY).w > 0 && u6->buttonRect(ID_MEDIA_NEXT).w > 0 && u6->buttonRect(ID_MEDIA_SWITCH).w > 0);
+        tap(*u6, ID_MEDIA_PLAY); CHECK(fm->lastKey() == 127);                                                                                         // playing: the button pauses
+        tap(*u6, ID_MEDIA_NEXT); CHECK(fm->lastKey() == 87); tap(*u6, ID_MEDIA_PREV); CHECK(fm->lastKey() == 88);
+        if (const char* shots = getenv("RADIO_UI_SHOTS")) {                                                                                          // screenshots: the pane and the Drive tab, with a made-up cover
+            auto cover = std::make_shared<Bitmap>(); cover->w = cover->h = 200; cover->rgba.resize(200 * 200 * 4);
+            for (int y = 0; y < 200; ++y) for (int x = 0; x < 200; ++x) { uint8_t* p = &cover->rgba[(y * 200 + x) * 4]; p[0] = (uint8_t)x; p[1] = (uint8_t)y; p[2] = 160; p[3] = 255; }
+            auto dump = [&](const std::string& f, const Canvas& c, int W, int H) { std::ofstream o(f, std::ios::binary); o << "P6\n" << W << " " << H << "\n255\n"; const uint8_t* d = c.data(); for (int i = 0; i < W * H; ++i) { o.put((char)d[i * 4]); o.put((char)d[i * 4 + 1]); o.put((char)d[i * 4 + 2]); } };
+            Model sm = u6->modelSnapshot(); sm.pm_art = cover; sm.pm_song = "Tsunami \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E \xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4 \xF0\x9F\x8E\xB5 Long Track"; sm.build = "aa-bridge test";
+            { Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, sm, 5000); dump(std::string(shots) + "/media-pane.ppm", c, 1280, 720); }
+            { Model rm = sm; rm.phone_media = false; rm.radio_phase = 2; rm.radio_name = "KUT 90.5"; rm.radio_title = "Morning Edition"; rm.media_available = true;
+              { Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, rm, 5000); dump(std::string(shots) + "/radio-pane.ppm", c, 1280, 720); }
+              Model e = rm; e.mode = Mode::Energy; e.energy_shown = true; e.camera_enabled = false; e.energy_tabs = {"Drive", "Charging", "Trips"}; e.energy_tab = 0; e.energy_big_a_label = "Power"; e.energy_big_a = "12.3 kW"; e.energy_big_b_label = "Wh/mi (30 s)"; e.energy_big_b = "412";
+              Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, e, 5000); dump(std::string(shots) + "/radio-drive.ppm", c, 1280, 720); }
+            for (int W : {1280, 700}) { const int H = W == 700 ? 720 : 720; Model e = sm; e.mode = Mode::Energy; e.energy_shown = true; e.camera_enabled = false; e.energy_tabs = {"Drive", "Charging", "Trips"}; e.energy_tab = 0;
+                e.energy_big_a_label = "Power"; e.energy_big_a = "12.3 kW"; e.energy_big_b_label = "Wh/mi (30 s)"; e.energy_big_b = "412";
+                for (const char* l : {"Battery", "Energy remaining", "Pack temperature", "12 V battery", "Odometer"}) { Model::EnergyRow r; r.label = l; r.value = "54"; r.unit = "%"; e.energy_rows.push_back(r); }
+                Menu mn(W, H); Canvas c(W, H); mn.render(c, e, 5000); dump(std::string(shots) + "/media-drive-" + std::to_string(W) + ".ppm", c, W, H); }
+        }
+        fm->set("Phone Song", "The Artist", PhoneMedia::Paused); wait(1300); tap(*u6, ID_MEDIA_PLAY); CHECK(fm->lastKey() == 126);                     // paused: the button plays
+        fm->set("Phone Song", "The Artist", PhoneMedia::Playing); wait(1300);
+        const std::string last = fake->state().url; CHECK(!last.empty());
+        { const Rect hr = handleRect(1280, 720), r = u6->buttonRect(ID_MEDIA_SWITCH); CHECK(r.x + r.w <= hr.x || r.y >= hr.y + hr.h || r.y + r.h <= hr.y); }   // the edge strip never covers a transport button
+        tap(*u6, ID_MEDIA_SWITCH);
+        CHECK(fake->lastPlay() == last && u6->modelSnapshot().radio_phase == 2 && !u6->modelSnapshot().phone_media);       // back to the last station; the station view returns
+        { const size_t pn = fake->plays.size(); tap(*u6, ID_MEDIA_NEXT); CHECK(fake->plays.size() == pn + 1 && fake->lastPlay() != last); }                  // the radio's transport: next station
+        tap(*u6, ID_MEDIA_SWITCH); wait(300); CHECK(fake->state().phase == RadioState::Idle && fm->lastKey() == 126);                                    // Switch: to the phone (the station stops, the phone plays)
+        fake->stop(); wait(1300); CHECK(u6->modelSnapshot().phone_media);                                                                              // the radio stops: the phone's player shows again
+        fm->set("", "", PhoneMedia::Stopped); wait(1300); CHECK(!u6->modelSnapshot().phone_media);                                                     // a stopped phone: back to the station
+        u6->stop();
     }
 
     std::printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);

@@ -182,6 +182,7 @@ int main(int argc, char* argv[]) {
         uictl->setDoorSound([av, gain = config.door_chime_gain_pct](bool opening) { std::thread([av, pcm = doorChime(opening, gain)] { av->chime(pcm); }).detach(); });
     uictl->setPhoneReset([&bt](std::function<void(int)> done) { bt.forgetPhones(std::move(done)); });   // Settings > Phone Bluetooth: unpair the phones
     ui::setArtDir(config.art_dir);
+    { std::vector<std::string> fb; std::stringstream ss(config.font_fallback); for (std::string p; std::getline(ss, p, ':');) if (!p.empty()) fb.push_back(p); ui::setFallbackFonts(fb); }
     uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)
@@ -196,6 +197,10 @@ int main(int argc, char* argv[]) {
     device->setVehicleCallback([&uictl, obdp](int what, int v) { uictl->setTruckSensor(what, v); if (obdp && what == 5 && v >= 0) obdp->setSpeedMps(v / 1000.0); });
     uictl->setPhoneSensorSink([&headunit](int driving_status, bool night) { headunit->setPhoneSensors(driving_status, night); });
     if (config.relay_keys) {
+        if (media_relay) {                                                                    // the phone player's now-playing and transport on the Pi's screens (pane, Radio page, Drive tab)
+            media_relay->setKeySend([&headunit](int kc) { headunit->injectKey(kc, true, false); headunit->injectKey(kc, false, false); });
+            uictl->setMedia(media_relay);
+        }
         if (radio_ctl) radio_ctl->setPhoneKeys([&headunit](int kc) { headunit->injectKey(kc, true, false); headunit->injectKey(kc, false, false); });   // radio on = phone player paused, radio off = resumed
         auto swallow = std::make_shared<std::atomic<bool>>(false);                          // the Next / Prev press in progress belongs to the radio (its release must not reach the phone)
         device->setKeyCallback([&headunit, &uictl, swallow](int kc, bool down, bool lp, int) {

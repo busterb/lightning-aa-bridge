@@ -32,6 +32,7 @@
 #include "ObdPairer.h"
 #include "WifiConnector.h"
 #include "RadioControl.h"
+#include "MediaControl.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -151,6 +152,8 @@ public:
     void setPhoneReset(std::function<void(std::function<void(int)>)> f) { std::lock_guard<std::mutex> l(m_); phone_reset_ = std::move(f); }
     // Steering-wheel Next / Previous while the radio is on: the next / previous station in list order, wrapping. False (nothing done) when the radio is off: the key is the phone's then.
     bool radioStep(int dir);
+    bool radioStepLocked(int dir);
+    void setMedia(std::shared_ptr<MediaControl> r) { std::lock_guard<std::mutex> l(m_); media_ = std::move(r); }   // the phone player's now-playing and keys (RawRelay); without it the panes keep showing the station
     void setRadio(std::shared_ptr<RadioControl> r) { std::lock_guard<std::mutex> l(m_); radio_ = std::move(r); }   // internet radio (config radio_enable); without it the pane and page stay out of the way
 
     static bool loadPrefs(const std::string& path, Prefs& p);
@@ -179,10 +182,13 @@ private:
     std::shared_ptr<WifiConnector> wifi_; unsigned wifi_serial_ = 0; mutable WifiState wifi_shown_;   // wifi_shown_: the network list as last drawn (a tap picks from what the user saw)
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     struct RadioRow { std::string name, url; };
+    std::shared_ptr<MediaControl> media_; unsigned media_serial_ = 0;
+    mutable std::shared_ptr<const std::string> art_src_; mutable std::shared_ptr<const Bitmap> art_bmp_;       // the cover as sent, and its decoded + scaled copy (decoded once per cover)
+    bool mediaTickLocked();
     std::shared_ptr<RadioControl> radio_; unsigned radio_serial_ = 0; int radio_page_ = 0;
     mutable std::vector<RadioRow> radio_rows_;                // the list as last drawn: a tap picks from what the user saw
     bool radioTickLocked();                                    // radio progress -> redraw (only while its pane or page is up)
-    bool radioShownLocked() const { return radio_ && ((paneRadio() && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio); }
+    bool radioShownLocked() const { return radio_ && ((paneRadio() && (mode_ == Mode::Pip || mode_ == Mode::Split)) || menu_.screen() == Screen::Radio || (mode_ == Mode::Energy && energy_tab_ == 0)); }   // (the Drive tab shows a playing station)
     std::vector<RadioRow> radioList(const RadioState& s) const;   // the stations in list order
     void radioPlayLocked(const std::string& url);              // play it and remember it as the last station
     void applyIntentLocked(const Intent& it);
@@ -225,7 +231,6 @@ private:
     uint64_t liveSigLocked() const;                                           // hash of everything the live Energy page draws: the 1 Hz refresh is skipped while it is unchanged
     uint64_t live_sig_ = 0; unsigned overlay_renders_ = 0;                  // the adapter's status line, same on every Energy tab   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
-    void fillVehicleLocked(Model& m, const obd::Snapshot& s) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
     std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
     trip::Consumption::View cons_;
@@ -252,7 +257,7 @@ private:
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };
     std::deque<ToastItem> toast_q_; std::string toast_text_; int toast_level_ = 0, toast_icon_ = 0; int64_t toast_until_ms_ = 0, toast_end_ms_ = 0;                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw
-    int energy_tab_ = 0;                                       // selected tab of the full Energy page (0 Energy, 1 Charging, 2 Vehicle)
+    int energy_tab_ = 0;                                       // selected tab of the full Energy page (0 Drive, 1 Charging, 2 Trips)
     bool plugged_state_ = false, plug_candidate_ = false, auto_switched_ = false; int64_t plug_change_ms_ = 0;
     void evalSensorsLocked();                              // effective reverse (Debug override) + the values sent to the phone
     bool phone_session_ = false;                           // a phone session is up (video may not have started yet)
