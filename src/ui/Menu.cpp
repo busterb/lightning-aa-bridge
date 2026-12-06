@@ -40,6 +40,7 @@ enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 bool Menu::needsPanel(const Model& m) const {
     if (rowsPage() || screen_ == Screen::ZoneEdit) return true;
+    if (m.toast_on) return true;                                         // the toast is outside the edge strip: it needs the full-window layer while it is up
     const Layout& L = m.layout;
     if ((L.phone.visible && !L.phone.live && !m.base_art) || (L.camera.visible && !L.camera.live)) return true;   // placeholder art in the overlay somewhere
     return m.mode != Mode::FullAA;                                                                   // camera bar / window buttons
@@ -89,6 +90,23 @@ void Menu::build(const Model& m, int64_t now) {
         }
         // ---- split divider grip ----
         if (m.split_drag_enabled && m.mode == Mode::Split && !L.split_handle.empty()) add(ID_SPLIT_HANDLE, L.split_handle, "", 0, m.split_dragging, true, ICON_NONE, ST_BUTTON);
+        // ---- Energy page tab strip (left of the pill strip) ----
+        if (m.mode == Mode::Energy && m.energy_shown && !m.energy_tabs.empty()) {
+            const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg, n = std::min<int>(5, (int)m.energy_tabs.size()), gp = S(10), tw = (cw - (n - 1) * gp) / n;
+            for (int i = 0; i < n; ++i) add(ID_ETAB0 + i, {mg + i * (tw + gp), S(24), tw, S(56)}, m.energy_tabs[i], S(24), i == m.energy_tab, true, ICON_NONE, ST_SEGMENT);
+        }
+        // ---- Trips tab: list rows (invisible hit areas over the drawn rows), paging, back ----
+        if (m.mode == Mode::Energy && m.energy_shown && m.energy_tab == 2) {
+            const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg;
+            const int ry0 = S(24) + S(56) + S(18) + S(150) + S(18), rh = S(56), by = H_ - S(120);
+            if (!m.trip_detail) {
+                for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) add(ID_TRIP_ROW0 + (int)i, {mg, ry0 + (int)i * rh, cw, rh - S(4)}, "", 0, false, true, ICON_NONE, ST_BUTTON);
+                if (m.trip_pages > 1) {
+                    add(ID_TRIP_PREV, {mg + cw - S(240), by, S(110), S(52)}, "<", S(30), false, m.trip_page > 0, ICON_NONE, ST_SEGMENT);
+                    add(ID_TRIP_NEXT, {mg + cw - S(120), by, S(110), S(52)}, ">", S(30), false, m.trip_page + 1 < m.trip_pages, ICON_NONE, ST_SEGMENT);
+                }
+            } else add(ID_TRIP_BACK, {mg, by, S(200), S(52)}, "< Back", S(24), false, true, ICON_NONE, ST_SEGMENT);
+        }
         // ---- right-edge pill / tab ----
         const Rect R = handleRect(W_, H_);
         pill_ = R;
@@ -191,6 +209,12 @@ void Menu::buildRows(const Model& m, bool settings) {
         if (m.energy_shown)
             row("OBD adapter", m.obd_fixed ? "Set by obd_port in the config file" : !m.obd_current.empty() ? "Bluetooth adapter " + m.obd_current : "Pair a Bluetooth OBD-II adapter (OBDLink LX and similar)",
                 {{ID_OBD_OPEN, m.obd_current.empty() ? "Pair" : "Change", false, !m.obd_fixed}});
+        {   // phone audio (music, navigation voice, calls) through the truck's speakers; a saved choice, applied at the next start
+            const bool on = m.audio_pref >= 0 ? m.audio_pref == 1 : m.audio_active;
+            std::vector<std::tuple<int, std::string, bool, bool>> segs = {{ID_AUDIO_ON, "On", on, true}, {ID_AUDIO_OFF, "Off", !on, true}};
+            if (m.audio_pending) segs.push_back({ID_AUDIO_RESTART, "Restart bridge", false, true});
+            row("Phone audio in the truck", m.audio_pending ? "Applies after the bridge restarts: tap Restart bridge (Android Auto reconnects by itself)" : "Music, navigation voice and calls through the truck's speakers and microphone", segs);
+        }
         row("Appearance", "Auto follows the vehicle's day and night mode", {{ID_THEME_AUTO, "Auto", p.theme == 0, true}, {ID_THEME_DARK, "Dark", p.theme == 1, true}, {ID_THEME_LIGHT, "Light", p.theme == 2, true}});
         foot_left_ = m.status; foot_right_ = m.build;
     } else if (screen_ == Screen::ObdPair) {
@@ -384,35 +408,119 @@ void Menu::drawWidget(Canvas& c, const Widget& w) {
 // Energy page (Mode::Energy, beta): opaque, device-owned. Two large readouts on top (live power, 30 s efficiency), then a fixed-type list of rows in
 // priority order; the list simply shows as many rows as fit (a smaller window later = fewer rows, same type size). Stale values are dashes.
 void Menu::drawEnergyPage(Canvas& c, const Model& m) {
-    c.fillRoundRect({0, 0, W_, H_}, 0, Color{0, 0, 0, 255});
+    Color pageBg = kPanel; pageBg.a = 255;                              // opaque, in the current theme: text colours follow the palette, so a hard-coded black page made day-mode values unreadable
+    c.fillRoundRect({0, 0, W_, H_}, 0, pageBg);
     const int stripw = handleRect(W_, H_).w + S(16);                    // keep clear of the right-edge pill
     const int mg = S(28), cw = W_ - stripw - 2 * mg;
-    int y = S(24);
-    // two big tiles
-    const int th = S(150), tw = (cw - S(16)) / 2;
+    int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
+    // two big tiles (a Trips detail uses shorter ones: its statistics need the room)
+    const bool det = m.trip_detail;
+    const int th = det ? S(112) : S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
+        c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
         c.text(x + S(20), y + S(26), label, S(22), kDim);
-        int px = S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
-        c.text(x + S(20), y + th - S(58), big, px, accent ? kAccent : kText);
+        int px = det ? S(60) : S(84); while (px > S(36) && c.textWidth(big, px) > tw - S(40)) px -= S(4);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
+        c.text(x + S(20), y + th - (det ? S(40) : S(58)), big, px, accent ? kAccent : kText);
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
     tile(mg + tw + S(16), m.energy_big_b, m.energy_big_b_label, m.energy_big_b == "regen");
-    y += th + S(18);
+    y += th + (det ? S(14) : S(18));
+    if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
+        const int trh = S(56);
+        for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) {
+            const auto& tr = m.trip_rows[i]; const int ry = y + (int)i * trh;
+            c.fillRoundRect({mg, ry + trh - std::max(1, S(1)) - S(4), cw, std::max(1, S(1))}, 0, kPillBorder);
+            const Color tc = tr.level == 1 ? kAccent : kText, sc = tr.level == 2 ? kWarm : tr.level == 1 ? kAccent : kText;
+            c.fillRoundRect({mg, ry + S(10), S(6), trh - S(28)}, S(3), tr.kind == 1 ? kAccent : kDim);          // the bar's colour tells a charge from a trip
+            std::string title = tr.title; int tpx = S(24);
+            c.text(mg + S(20), ry + trh / 2 - S(2), title, tpx, tc);
+            const int sw = c.textWidth(tr.summary, S(26)); int spx = S(26);
+            const int room = cw - S(20) - c.textWidth(title, tpx) - S(40); while (spx > S(16) && c.textWidth(tr.summary, spx) > room) spx -= S(2);
+            c.text(mg + cw - c.textWidth(tr.summary, spx), ry + trh / 2 - S(2), tr.summary, spx, sc); (void)sw;
+        }
+        if (m.trip_rows.empty()) c.text(mg, y + S(30), "No trips or charges recorded yet", S(26), kDim);
+        if (m.trip_pages > 1) { const std::string pg = "Page " + std::to_string(m.trip_page + 1) + " / " + std::to_string(m.trip_pages); c.text(mg, H_ - S(120) + S(26), pg, S(22), kDim); }
+        c.text(mg, H_ - S(28), m.energy_link, S(18), kDim);
+        if (!m.build.empty()) { const int bw = c.textWidth(m.build, S(18)); c.text(mg + cw - bw, H_ - S(28), m.build, S(18), kDim); }
+        return;
+    }
+    // GPS track mini-map (trip detail): the polyline fitted into a box on the right, start and end marked
+    int rows_cw = cw;
+    if (m.trip_detail && m.trip_track.size() >= 2) {
+        rows_cw = cw * 55 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        double la0 = 1e9, la1 = -1e9, lo0 = 1e9, lo1 = -1e9;
+        for (const auto& p : m.trip_track) { la0 = std::min(la0, p.first); la1 = std::max(la1, p.first); lo0 = std::min(lo0, p.second); lo1 = std::max(lo1, p.second); }
+        const double kx = std::cos((la0 + la1) / 2.0 * 3.14159265358979 / 180.0);            // a degree of longitude is shorter away from the equator
+        const double w = std::max(1e-6, (lo1 - lo0) * kx), h = std::max(1e-6, la1 - la0), pad = S(28);
+        const double sc = std::min((box.w - 2 * pad) / w, (box.h - 2 * pad) / h);
+        const double ox = box.x + (box.w - w * sc) / 2.0, oy = box.y + (box.h - h * sc) / 2.0;
+        auto pt = [&](const std::pair<double, double>& p) { return std::make_pair(ox + (p.second - lo0) * kx * sc, oy + (la1 - p.first) * sc); };
+        for (size_t i = 1; i < m.trip_track.size(); ++i) { const auto a = pt(m.trip_track[i - 1]), b = pt(m.trip_track[i]); c.line(a.first, a.second, b.first, b.second, std::max(2.0, (double)S(4)), kAccent); }
+        const auto s0 = pt(m.trip_track.front()), s1 = pt(m.trip_track.back());
+        c.fillRoundRect({(int)s0.first - S(9), (int)s0.second - S(9), S(18), S(18)}, S(9), kText);
+        c.fillRoundRect({(int)s1.first - S(9), (int)s1.second - S(9), S(18), S(18)}, S(9), kWarm);
+    }
+    // Energy tab graph: one bar per half mile (newest on the right), the 15 mile average as a line; empty until the first half mile is driven
+    if (!m.wh_bars.empty() && m.energy_tab == 0 && H_ - y > S(400)) {
+        const Rect box{mg, y, cw, S(210)};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        c.text(box.x + S(20), box.y + S(26), "Last 30 mi, Wh per mile", S(20), kDim);
+        const Rect g{box.x + S(20), box.y + S(48), box.w - S(40), box.h - S(66)};
+        float top = 200; for (float b : m.wh_bars) top = std::max(top, b); top = std::ceil(top / 100) * 100;          // the scale steps in 100s so it does not jump every second
+        const int n = (int)60, slot = g.w / n, bw = std::max(2, slot - std::max(1, S(2)));
+        const int x0 = g.x + g.w - (int)m.wh_bars.size() * slot;
+        for (size_t i = 0; i < m.wh_bars.size(); ++i) {
+            const float b = m.wh_bars[i]; const int bh = (int)(std::min<float>(std::fabs(b), top) / top * g.h);
+            c.fillRoundRect({x0 + (int)i * slot, g.y + g.h - bh, bw, std::max(1, bh)}, 0, b < 0 ? kAccent : kText);   // regen bars in the accent colour
+        }
+        if (m.wh_avg > 0) { const int ly = g.y + g.h - (int)(std::min<double>(m.wh_avg, top) / top * g.h); c.fillRoundRect({g.x, ly, g.w, std::max(2, S(3))}, 0, kWarm);
+            const std::string t = std::to_string((int)(m.wh_avg + 0.5)); c.text(g.x + g.w - c.textWidth(t, S(20)), ly - S(22), t, S(20), kWarm); }
+        y += box.h + S(14);
+    }
+    if (m.truck_on) {                                                    // overhead truck, nose up, in a box on the right; the rows stay on the left
+        rows_cw = cw * 50 / 100;
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(80) - y};
+        c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        const int L = std::min(box.h - S(90), (int)((box.w - S(60)) / 0.46)), Wd = (int)(L * 0.36);           // body length / width
+        const int cx = box.x + box.w / 2, bx = cx - Wd / 2, by = box.y + S(40) + (box.h - S(40) - L) / 2;
+        auto R = [&](int x, int yy, int w, int h, int r, Color col) { c.fillRoundRect({x, yy, w, h}, r, col); };
+        const int ww = (int)(L * 0.06), wl = (int)(L * 0.15);                                                // wheels stick out a little at each side
+        for (int fy : {(int)(L * 0.17), (int)(L * 0.80)}) { R(bx - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); R(bx + Wd - ww / 2, by + fy - wl / 2, ww, wl, ww / 3, kDim); }
+        R(bx, by, Wd, L, Wd / 6, kPillBorder);                                                               // body
+        R(bx + Wd / 12, by + (int)(L * 0.62), Wd - Wd / 6, (int)(L * 0.35), Wd / 20, kPaneBg);               // bed
+        R(bx + Wd / 9, by + (int)(L * 0.30), Wd - 2 * Wd / 9, (int)(L * 0.07), Wd / 14, kPaneBg);            // windshield
+        R(bx + Wd / 9, by + (int)(L * 0.51), Wd - 2 * Wd / 9, (int)(L * 0.06), Wd / 14, kPaneBg);            // rear glass
+        R(bx - Wd / 9, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim); R(bx + Wd, by + (int)(L * 0.32), Wd / 9, (int)(L * 0.05), Wd / 30, kDim);   // mirrors
+        const Color lamp = m.truck_night == 1 ? kText : kOff; const int hw = std::max(S(14), Wd / 4), hh = std::max(S(8), (int)(L * 0.02));
+        R(bx + Wd / 14, by + (int)(L * 0.012), hw, hh, hh / 2, lamp); R(bx + Wd - Wd / 14 - hw, by + (int)(L * 0.012), hw, hh, hh / 2, lamp);          // headlamps follow night mode
+        const Color rev = m.truck_gear == 102 ? kText : kOff;
+        R(bx + Wd / 14 + hw / 2, by + L - (int)(L * 0.012) - hh, hw / 2, hh, hh / 2, rev); R(bx + Wd - Wd / 14 - hw, by + L - (int)(L * 0.012) - hh, hw / 2, hh, hh / 2, rev);   // reverse lamps
+        const Color port = m.truck_port == 2 ? kAccent : m.truck_port == 1 ? kText : kOff;                   // charge port: front left fender (driver side)
+        R(bx - S(3), by + (int)(L * 0.21), S(10), (int)(L * 0.05), S(3), port);
+        if (m.truck_gear >= 0) { const char* g = m.truck_gear == 101 ? "P" : m.truck_gear == 102 ? "R" : m.truck_gear == 100 ? "D" : "N"; c.textCentered({bx, by + (int)(L * 0.38), Wd, (int)(L * 0.12)}, g, S(44), kText); }
+        if (m.truck_brake == 1) c.textCentered({box.x, box.y + S(6), box.w, S(36)}, "PARKING BRAKE", S(22), kWarm);
+    }
     // rows: label left, value+unit right, in two columns when the width allows
-    const int rh = S(50), cols = cw >= S(820) ? 2 : 1, colw = (cw - (cols - 1) * S(24)) / cols;
+    const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
+    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);
     int col = 0, rowy = y;
     for (const auto& r : m.energy_rows) {
-        if (rowy + rh > H_ - S(56)) break;                               // what does not fit is simply not shown
+        if (rowy + rh > H_ - (m.trip_detail ? S(130) : S(56))) break;    // what does not fit is simply not shown (a detail keeps room for its Back button)
         const int x = mg + col * (colw + S(24));
         c.fillRoundRect({x, rowy + rh - std::max(1, S(1)), colw, std::max(1, S(1))}, 0, kPillBorder);
-        c.text(x, rowy + rh / 2, r.label, S(24), kDim);
-        const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : kText;
+        c.text(x, rowy + rh / 2, r.label, lpx, kDim);
+        const Color vc = r.level < 0 ? kOff : r.level == 1 ? kAccent : r.level == 2 ? kWarm : r.level == 3 ? kDim : kText;     // 3 = raw / undecoded value
         const std::string v = r.level < 0 ? std::string("\xe2\x80\x94") : r.value;        // em dash for stale
-        const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6), vw = c.textWidth(v, S(28));
-        c.text(x + colw - uw - vw, rowy + rh / 2, v, S(28), vc);
+        const int uw = r.unit.empty() || r.level < 0 ? 0 : c.textWidth(r.unit, S(18)) + S(6);
+        int vpx = vpx0; const int lw = c.textWidth(r.label, lpx);
+        while (vpx > S(15) && lw + S(24) + uw + c.textWidth(v, vpx) > colw) vpx -= S(2);           // a long value shrinks until it fits beside its label instead of running over it
+        const int vw = c.textWidth(v, vpx);
+        c.text(x + colw - uw - vw, rowy + rh / 2, v, vpx, vc);
         if (uw) c.text(x + colw - uw + S(6), rowy + rh / 2 + S(3), r.unit, S(18), kDim);
-        if (++col >= cols) { col = 0; rowy += rh + S(6); }
+        if (++col >= cols) { col = 0; rowy += rh + rgap; }
     }
     c.text(mg, H_ - S(28), m.energy_link, S(18), kDim);
     if (!m.build.empty()) { const int bw = c.textWidth(m.build, S(18)); c.text(mg + cw - bw, H_ - S(28), m.build, S(18), kDim); }
@@ -420,6 +528,34 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
 
 // Compact Energy panel for the window / split pane: the two big readouts side by side, then as many rows as fit. Everything is sized from the pane (a small
 // window shows just the two readouts); text is shrunk until it fits its cell, so nothing runs outside the rectangle.
+// Event toast: one line in a rounded chip, top centre (bottom centre on the Energy page, whose tabs are at the top). Warnings get a warm border and a "!",
+// faults the red scheme. It is not a widget: touches go through to whatever is underneath, and it never wakes the pill.
+void Menu::drawToast(Canvas& c, const Model& m) {
+    if (!m.toast_on || m.toast_text.empty()) return;
+    const int th = S(56), pad = S(22), isz = m.toast_icon ? S(28) : 0, gap = isz ? S(12) : 0;
+    const int avail = W_ - handleRect(W_, H_).w - S(48);
+    std::string txt = m.toast_text;
+    int px = S(26); while (px > S(16) && c.textWidth(txt, px) + 2 * pad + isz + gap > avail) px -= S(2);
+    if (c.textWidth(txt, px) + 2 * pad + isz + gap > avail) {                         // still too long at the smallest size: cut it and add an ellipsis (never run into the strip)
+        const int room = avail - 2 * pad - isz - gap;
+        while (txt.size() > 1 && c.textWidth(txt + "...", px) > room) { txt.pop_back(); while (txt.size() > 1 && ((unsigned char)txt.back() & 0xC0) == 0x80) txt.pop_back(); }
+        txt += "...";
+    }
+    const int tw = std::min(avail, c.textWidth(txt, px) + 2 * pad + isz + gap), x = (W_ - handleRect(W_, H_).w - tw) / 2;
+    const int y = m.mode == Mode::Energy ? H_ - S(130) - th : S(28);
+    const Rect r{x, y, tw, th};
+    const bool fault = m.toast_level >= 2, warn = m.toast_level == 1;
+    c.fillRoundRect(r, th / 2, fault ? P_->warnBg : kPillBg);
+    c.strokeRoundRect(r, th / 2, std::max(1, S(warn || fault ? 3 : 2)), fault ? P_->warnFg : warn ? kWarm : kPillBorder);
+    const Color fg = fault ? P_->warnFg : kText;
+    if (isz) {
+        const Rect ir{x + pad, y + (th - isz) / 2, isz, isz};
+        if (m.toast_icon == 3) { c.fillRoundRect(ir, isz / 2, fault ? P_->warnFg : kWarm); c.textCentered(ir, "!", S(22), Color{255, 255, 255, 255}); }
+        else drawIcon(c, m.toast_icon == 2 ? ICON_PRECOND : ICON_ENERGY, ir, kAccent, 1.0);
+    }
+    c.text(x + pad + isz + gap, y + th / 2, txt, px, fg);
+}
+
 void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
     c.fillRoundRect(r, radius, bg);
@@ -441,7 +577,7 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius) 
         if (y + rh > r.y + r.h - pad) break;                                // what does not fit is simply not shown
         c.fillRoundRect({r.x + pad, y + rh - std::max(1, S(1)), iw, std::max(1, S(1))}, 0, kPillBorder);
         c.text(r.x + pad, y + rh / 2, row.label, rpx, kDim);
-        const Color vc = row.level < 0 ? kOff : row.level == 1 ? kAccent : row.level == 2 ? kWarm : kText;
+        const Color vc = row.level < 0 ? kOff : row.level == 1 ? kAccent : row.level == 2 ? kWarm : row.level == 3 ? kDim : kText;
         const std::string v = row.level < 0 ? std::string("\xe2\x80\x94") : row.value;
         const int uw = row.unit.empty() || row.level < 0 ? 0 : c.textWidth(row.unit, S(16)) + S(5), vw = c.textWidth(v, vpx);
         c.text(r.x + r.w - pad - uw - vw, y + rh / 2, v, vpx, vc);
@@ -489,6 +625,11 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
     if (screen_ == Screen::Hidden || screen_ == Screen::Home) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
+        for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
+        for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
+            drawWidget(c, w);
+            if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
+        }
         if (m.split_dragging && m.split_edge != 0 && !L.split_handle.empty()) {        // edge zone hint while dragging: inside the divider band, left of the grip
             const std::string hint = m.split_edge < 0 ? (m.pane_energy ? "Full Energy" : "Full camera") : "Full Android Auto";                    // short: it must fit left of the grip inside the band
             const Rect b = L.split_handle; const int hh = std::min(b.h, S(40)), hw = c.textWidth(hint, S(20)) + S(32), hx = std::max(b.x + S(16), (W_ - S(96)) / 2 - S(28) - hw), hy = b.y + (b.h - hh) / 2;
@@ -506,6 +647,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
                 c.text(tr.x + S(48), tr.y + th / 2, name, S(22), kText);
             }
         }
+        drawToast(c, m);                                                              // above the content, below the pill
         if (pillOpen(m) && !m.split_dragging) {
             const Rect R = pill_;
             c.fillRoundRect({R.x, R.y, R.w + S(30), R.h}, S(28), kPillBg);
@@ -599,6 +741,13 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_BACK:
         if (screen_ == Screen::ObdPair) { screen_ = Screen::Settings; it.kind = Intent::CloseObdPair; break; }
         screen_ = (screen_ == Screen::Debug) ? Screen::Settings : Screen::Hidden; break;
+    case ID_TRIP_ROW0: case ID_TRIP_ROW0 + 1: case ID_TRIP_ROW0 + 2: case ID_TRIP_ROW0 + 3: case ID_TRIP_ROW0 + 4: case ID_TRIP_ROW5: it.kind = Intent::OpenTrip; it.i = id - ID_TRIP_ROW0; break;
+    case ID_TRIP_PREV: it.kind = Intent::SetTripPage; it.i = std::max(0, m.trip_page - 1); break;
+    case ID_TRIP_NEXT: it.kind = Intent::SetTripPage; it.i = std::min(m.trip_pages - 1, m.trip_page + 1); break;
+    case ID_TRIP_BACK: it.kind = Intent::TripBack; break;
+    case ID_ETAB0: case ID_ETAB0 + 1: case ID_ETAB0 + 2: case ID_ETAB0 + 3: case ID_ETAB0 + 4: it.kind = Intent::SetEnergyTab; it.i = id - ID_ETAB0; break;
+    case ID_AUDIO_ON: case ID_AUDIO_OFF: it.kind = Intent::SetAudioRelay; it.i = id == ID_AUDIO_ON ? 1 : 0; break;
+    case ID_AUDIO_RESTART: it.kind = Intent::SysRestart; break;
     case ID_OBD_OPEN: screen_ = Screen::ObdPair; it.kind = Intent::OpenObdPair; break;
     case ID_OBD_SCAN: it.kind = Intent::ObdScan; it.i = m.obd_scanning ? 0 : 1; break;
     case ID_OBD_FORGET: it.kind = Intent::ObdForget; break;

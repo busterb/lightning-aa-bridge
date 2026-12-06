@@ -1,0 +1,9 @@
+[Unit]
+Description=Try the aa-bridge telemetry upload every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

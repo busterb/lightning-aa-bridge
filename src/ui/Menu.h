@@ -37,6 +37,9 @@ enum Id : int {
     ID_DBG_SPLITDRAG_OFF = 135, ID_DBG_SPLITDRAG_ON,                   // Debug: experiment toggle for the draggable Split divider                                // restart the bridge service / reboot the Pi (two taps within 3 s)
     ID_THEME_AUTO = 140, ID_THEME_DARK, ID_THEME_LIGHT,                 // Settings: Appearance
     ID_OBD_OPEN = 160, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
+    ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
+    ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+4
+    ID_AUDIO_ON = 220, ID_AUDIO_OFF, ID_AUDIO_RESTART,                  // Settings: phone audio in the truck (relay_audio + bt_call_aa), applied after a restart
     ID_OBD_DEV0 = 170,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
 };
@@ -63,8 +66,30 @@ struct Model {
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
+    bool truck_on = false;                // Energy page > Truck tab: the overhead drawing; states are -1 unknown, else as noted
+    int truck_gear = -1;                  // 100 drive, 101 park, 102 reverse, 0 neutral
+    int truck_brake = -1, truck_night = -1;   // 0 off, 1 on
+    int truck_port = -1;                  // charge port: 0 empty, 1 plugged, 2 charging
+    std::vector<float> wh_bars;           // Energy tab graph: Wh per mile, one bar per half mile, oldest first (empty = no graph)
+    double wh_avg = 0;                    // the graph's average line (Wh/mi), 0 = none
+    // Energy page > Trips tab. List mode: trip_rows (this page of the list, newest first, the live trip/charge on top) + paging. Detail mode: trip_detail with the stats
+    // in energy_rows and, if the record has a GPS track, trip_track (lat, lon pairs, at most ~300) for the mini-map.
+    struct TripRow { std::string title, summary; int kind = 0; int level = 0; };   // kind 0 trip, 1 charge; level 0 normal, 1 live (accent), 2 flagged (warm)
+    std::vector<TripRow> trip_rows;
+    int trip_page = 0, trip_pages = 1;
+    bool trip_detail = false;
+    std::vector<std::pair<double, double>> trip_track;
+    bool toast_on = false;                // an event toast is showing (charging started, battery hot ...): drawn in every layout, never opens the pill
+    std::string toast_text; int toast_level = 0;   // level: 0 info, 1 warning, 2 fault
+    int toast_icon = 0;                   // 0 none, 1 bolt, 2 preconditioning, 3 warning
+    std::vector<std::string> energy_tabs; // tab names of the full Energy page (empty = no tab strip); the selected one is energy_tab
+    int energy_tab = 0;
+    int energy_dot_tab = -1;              // a small dot on this tab (the Charging tab while plugged in and not shown); -1 none
     // Settings > OBD adapter (Bluetooth pairing); only meaningful with config obd_enable
     struct ObdDev { std::string name, addr; int rssi = 0; bool obd_like = false; };
+    bool audio_active = false;            // the running bridge relays phone audio to the vehicle (config relay_audio)
+    int  audio_pref = -1;                 // saved Settings choice: -1 none (config file decides), 0 off, 1 on
+    bool audio_pending = false;           // the saved choice differs from what is running: a restart applies it
     std::string obd_current;              // paired adapter address from the prefs ("" = none)
     bool obd_fixed = false;               // config obd_port is set: the page cannot change it
     bool obd_scanning = false, obd_pairing = false;
@@ -84,7 +109,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetSplit, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
+                SetAudioRelay, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool
     double d = 0;                         // split ratio
     Roi roi;                              // SaveRoi
@@ -126,7 +151,8 @@ public:
     bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
-    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);   // compact Energy panel in a window / split pane
+    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane
 
 private:
     struct Widget { int id; Rect r; std::string label; int px; bool selected; bool enabled; int icon; int style; };   // style: 0 button, 1 segment, 2 pane (translucent), 3 pill, 4 bar chip

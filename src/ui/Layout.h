@@ -55,6 +55,7 @@ struct Prefs {
     bool cam_mirror = false, cam_flip = false;   // horizontal / vertical flip (how the camera is mounted)
     double cam_zoom = 1.0;               // 1..4, pinch in the full-screen camera
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
+    int audio_relay = -1;                // Settings > Phone audio in the truck: -1 follow the config file, 0 off, 1 on (relay_audio + bt_call_aa); applied at start-up (AudioPref.h)
     std::string obd_addr;                // paired Bluetooth OBD-II adapter chosen on the Settings page ("AA:BB:CC:DD:EE:FF"); empty = none. Config obd_port wins when set.
 };
 

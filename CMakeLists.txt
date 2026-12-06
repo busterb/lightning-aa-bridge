@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(SQLite3 REQUIRED)
 find_package(Protobuf REQUIRED)
 
 pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0)
@@ -59,6 +60,21 @@ include_directories(
     ${Boost_INCLUDE_DIRS}
 )
 
+# Sources shared by aa-bridge and every test that drives UiController (the UI, the compositor it needs, the OBD poller types it reads).
+# New files used by UiController (trip/event/vehicle logic) are added HERE so no target is forgotten.
+set(AA_UI_SOURCES
+    src/compositor/Compositor.cpp
+    src/ui/UiController.cpp
+    src/obd/Obd.cpp
+    src/ui/Menu.cpp
+    src/ui/Gfx.cpp
+    src/ui/FontData.cpp
+    src/ui/IconData.cpp
+    src/ui/Placeholder.cpp
+    src/ui/PlaceholderData.cpp
+    src/trip/TripLog.cpp
+)
+
 add_executable(aa-bridge
     src/main.cpp
     src/headunit/HeadUnit.cpp
@@ -69,20 +85,17 @@ add_executable(aa-bridge
     src/NavDecode.cpp
     src/device/Device.cpp
     src/device/MdSession.cpp
+    src/vehicle/Decode.cpp
     src/device/VideoSource.cpp
-    src/compositor/Compositor.cpp
+    src/trip/EventDetector.cpp
+    src/trip/TripStore.cpp
     src/compositor/CameraSource.cpp
-    src/ui/UiController.cpp
-    src/ui/Menu.cpp
-    src/ui/Gfx.cpp
-    src/ui/FontData.cpp src/ui/IconData.cpp
-    src/ui/Placeholder.cpp
-    src/ui/PlaceholderData.cpp
-    src/obd/Obd.cpp
+    ${AA_UI_SOURCES}
 )
 
 target_link_libraries(aa-bridge
     AASDK::aasdk
+    SQLite::SQLite3
     OpenSSL::SSL
     OpenSSL::Crypto
     ${Protobuf_LIBRARIES}
@@ -101,15 +114,15 @@ install(FILES systemd/aa-bridge.service DESTINATION /etc/systemd/system)
 install(FILES config/aa-bridge.conf DESTINATION /etc/aa-bridge)
 
 # Layout/compositor harness (runs with test patterns; no USB/AA needed)
-add_executable(aa-compositor-test tests/compositor_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(aa-compositor-test tests/compositor_test.cpp ${AA_UI_SOURCES})
 target_include_directories(aa-compositor-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(aa-compositor-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(prefs-test tests/prefs_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(prefs-test tests/prefs_test.cpp ${AA_UI_SOURCES})
 target_include_directories(prefs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(prefs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(camera-enable-test tests/camera_enable_test.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(camera-enable-test tests/camera_enable_test.cpp ${AA_UI_SOURCES})
 target_include_directories(camera-enable-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(camera-enable-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
@@ -120,12 +133,12 @@ target_link_libraries(bt-dbus-test ${GIOUNIX_LIBRARIES} bluetooth pthread)
 add_executable(uiblend-test tests/uiblend_test.cpp)
 
 # Protocol loopback: HuSession <-> MdSession over a socketpair (no hardware)
-add_executable(hu-loopback-test tests/hu_loopback_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(hu-loopback-test tests/hu_loopback_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(hu-loopback-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(hu-loopback-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
 # Truck-silence watchdog (MdSession alone on a socketpair)
-add_executable(silence-test tests/silence_test.cpp src/device/MdSession.cpp)
+add_executable(silence-test tests/silence_test.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(silence-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(silence-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
@@ -139,19 +152,19 @@ target_link_libraries(hfp-test pthread)
 
 add_executable(annexb-test tests/annexb_test.cpp)
 
-add_executable(nav-e2e-test tests/nav_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(nav-e2e-test tests/nav_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(nav-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(nav-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
-add_executable(av-e2e-test tests/av_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(av-e2e-test tests/av_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(av-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(av-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
-add_executable(tls-order-test tests/tls_order_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(tls-order-test tests/tls_order_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(tls-order-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(tls-order-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
-add_executable(sensor-e2e-test tests/sensor_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(sensor-e2e-test tests/sensor_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(sensor-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(sensor-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
@@ -160,30 +173,52 @@ target_link_libraries(callbridge-test bluetooth pthread)
 add_executable(callsim-test tests/callsim_test.cpp src/btcall/CallBridge.cpp)
 target_link_libraries(callsim-test bluetooth pthread)
 
-add_executable(key-e2e-test tests/key_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(key-e2e-test tests/key_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(key-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(key-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
-add_executable(focus-e2e-test tests/focus_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(focus-e2e-test tests/focus_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(focus-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(focus-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
-add_executable(media-e2e-test tests/media_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(media-e2e-test tests/media_e2e_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(media-e2e-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(media-e2e-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
-add_executable(btproxy-test tests/btproxy_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(btproxy-test tests/btproxy_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(btproxy-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(btproxy-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
 add_executable(aacall-test tests/aacall_test.cpp)
 target_link_libraries(aacall-test pthread)
 
-add_executable(sdreq-test tests/sdreq_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp)
+add_executable(sdreq-test tests/sdreq_test.cpp src/headunit/HuSession.cpp src/device/MdSession.cpp src/vehicle/Decode.cpp)
 target_include_directories(sdreq-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(sdreq-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
 # OBD-II poller: ELM327 driver + decode() unit tests against a fake adapter on a pty (no real hardware)
-add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp src/compositor/Compositor.cpp src/ui/UiController.cpp src/obd/Obd.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/IconData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp)
+add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp ${AA_UI_SOURCES})
 target_include_directories(obd-pair-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(obd-pair-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
+add_executable(audio-toggle-test tests/audio_toggle_test.cpp ${AA_UI_SOURCES})
+target_include_directories(audio-toggle-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(audio-toggle-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+add_executable(vehicle-test tests/vehicle_test.cpp src/vehicle/Decode.cpp)
+target_include_directories(vehicle-test PRIVATE ${Protobuf_INCLUDE_DIRS})
+target_link_libraries(vehicle-test AAPProto::aap_protobuf ${Protobuf_LIBRARIES} pthread)
+add_executable(energy-tabs-test tests/energy_tabs_test.cpp ${AA_UI_SOURCES})
+target_include_directories(energy-tabs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(energy-tabs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+add_executable(event-test tests/event_test.cpp src/trip/EventDetector.cpp src/obd/Obd.cpp)
+target_link_libraries(event-test pthread util)
+add_executable(toast-test tests/toast_test.cpp ${AA_UI_SOURCES})
+target_include_directories(toast-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(toast-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+add_executable(trip-test tests/trip_test.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
+target_link_libraries(trip-test pthread util)
+add_executable(tripstore-test tests/tripstore_test.cpp src/trip/TripStore.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
+target_link_libraries(tripstore-test SQLite::SQLite3 pthread util)
+add_executable(trips-ui-test tests/trips_ui_test.cpp ${AA_UI_SOURCES})
+target_include_directories(trips-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(trips-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)

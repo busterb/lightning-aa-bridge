@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -11,6 +12,16 @@
 #include "headunit/HeadUnit.h"
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
+#include "AudioPref.h"
+#include "trip/Consumption.h"
+#include "trip/EventDetector.h"
+#include "vehicle/Merge.h"
+#include "trip/TripLog.h"
+#include "trip/TripStore.h"
+#include "trip/TripView.h"
+#include "trip/AsyncWriter.h"
+#include <ctime>
+#include "ui/UiController.h"
 #include "btcall/AaCall.h"
 #include "headunit/WifiWatch.h"
 #include "Watchdog.h"
@@ -67,6 +78,8 @@ int main(int argc, char* argv[]) {
     std::cout << "[aa-bridge] Starting up" << std::endl;
 
     Config config = Config::load("/etc/aa-bridge/aa-bridge.conf");
+    { ui::Prefs p0; if (ui::UiController::loadPrefs(config.prefs_path, p0) && applyAudioPref(config, p0.audio_relay))
+          std::cout << "[aa-bridge] phone audio through the truck: " << (p0.audio_relay ? "ON" : "OFF") << " (the Settings choice overrides the config file)" << std::endl; }
     trace::enabled = config.log_trace != 0;
     if (config.log_max_mb > 0) std::thread([mb = config.log_max_mb] {
         for (;;) { sleep(30); if (logrotate::rotateIfLarge(1, (long long)mb * 1024 * 1024)) std::cout << "[aa-bridge] log rotated (previous part kept as aa-bridge.log.1)" << std::endl; }
@@ -155,6 +168,8 @@ int main(int argc, char* argv[]) {
         uictl->setObdAdapterHandler([obdp](const std::string& port) { obdp->setPort(port); });      // the saved choice now, and whenever it changes
         std::cout << "[aa-bridge] OBD-II poller started (port " << (config.obd_port.empty() ? "auto" : config.obd_port) << ", raw log " << (config.obd_log_raw ? "on" : "off") << ")" << std::endl;
     }
+    auto veh_latest = std::make_shared<vehicle::Latest>();           // newest sensor-channel snapshot, also read by the 1 Hz tick (trip log)
+    device->setVehicleSnapshotCallback([&uictl, veh_latest](const vehicle::Snapshot& s) { veh_latest->set(s); uictl->setVehicleSnapshot(s); });
     device->setVehicleCallback([&uictl, obdp](int what, int v) { uictl->setTruckSensor(what, v); if (obdp && what == 5 && v >= 0) obdp->setSpeedMps(v / 1000.0); });
     uictl->setPhoneSensorSink([&headunit](int driving_status, bool night) { headunit->setPhoneSensors(driving_status, night); });
     if (config.relay_keys) device->setKeyCallback([&headunit](int kc, bool down, bool lp, int) { headunit->injectKey(kc, down, lp); });
@@ -188,10 +203,62 @@ int main(int argc, char* argv[]) {
     ThreadCpuReporter cpu_report; cpu_report.start(5);
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 
-    int tick = 0;
+    int tick = 0, ckpt_tick = 0; trip::Consumption cons;
+    trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
+    // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
+    auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
+    std::unique_ptr<trip::TripStore> tstore; std::unique_ptr<trip::TripLog> tlog; std::string boot_id;
+    trip::AsyncWriter writer;                                           // file writes happen here, never on the main loop. Declared AFTER the store: locals are destroyed in reverse order, so the writer finishes its queue while the store still exists
+    if (config.obd_enable) {
+        tstore = std::make_unique<trip::TripStore>(config.trip_log_dir, config.telemetry_conf);   // queues records for upload only when the user created telemetry.conf
+        if (!tstore->init()) std::cout << "[Trip] log directory " << config.trip_log_dir << " is not usable: trips are shown but not saved" << std::endl;
+        trip::TripLog::Cfg tc; tc.park_s = config.trip_park_s; tc.pack_sign = config.ev_pack_sign;
+        { std::ifstream bf("/proc/sys/kernel/random/boot_id"); std::string b; std::getline(bf, b); b.erase(std::remove(b.begin(), b.end(), '-'), b.end()); tc.boot_id = b.empty() ? "unknownboot" : b; }
+        tlog = std::make_unique<trip::TripLog>(tc); boot_id = tc.boot_id;
+        if (tlog->restore(tstore->readCheckpoint())) {                  // a trip or charge was open when the power went: keep what we know of it
+            for (const trip::Record& r : tlog->drain()) { std::cout << "[Trip] recovered after a power loss: " << (r.kind == trip::Record::TRIP ? "trip " : "charge ") << r.id << std::endl; tstore->append(r); }
+        }
+        tstore->writeCheckpoint("");
+        uictl->setTrackLookup([&tstore](const std::string& id, std::vector<trip::Point>& out) { return tstore && tstore->track(id, out); });
+        std::cout << "[Trip] trip and charge log in " << config.trip_log_dir << std::endl;
+    }
     while (g_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (obdp && ++tick % 10 == 0) uictl->setEnergy(obdp->snapshot());        // 1 Hz: the Energy page redraws from this while shown
+        if (obdp && ++tick % 10 == 0) {                                          // 1 Hz: ONE snapshot feeds the Energy page and the event detector
+            const obd::Snapshot snap = obdp->snapshot();
+            uictl->setEnergy(snap);
+            for (const trip::Event& e : events.tick(snap)) {
+                std::cout << "[Event] " << trip::eventName(e.type) << ": " << e.text << std::endl;
+                if (config.toast_enable) uictl->pushToast(e.text, e.severity, e.icon);
+            }
+            {
+                const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
+                const obd::Snapshot ms = vehicle::withVehicle(snap, have_v ? &vs : nullptr); const int64_t n = ms.now_ms; const double nan = std::nan("");
+                const double spd = ms.speed_mps.fresh(n, 5000) ? ms.speed_mps.v : (have_v && vs.speed_mps.fresh(n, 5000)) ? vs.speed_mps.v : 0;
+                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan, ms.energy_kwh.fresh(n, 20000) ? ms.energy_kwh.v : nan);
+                uictl->setConsumption(cons.view());
+            }
+            if (tlog) {
+                const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
+                tlog->tick(snap, have_v ? &vs : nullptr, wallNow());
+                const std::vector<trip::Record> fin = tlog->drain();
+                for (const trip::Record& r : fin) {
+                    std::cout << "[Trip] finished " << (r.kind == trip::Record::TRIP ? "trip " : "charge ") << r.id << " (" << r.end_reason << ") " << (r.kind == trip::Record::TRIP ? std::to_string(r.dist_km) + " km " : std::to_string(r.kwh_pack) + " kWh ") << "flags " << r.flags << std::endl;
+                    trip::TripStore* st = tstore.get(); writer.post([st, r] { st->append(r); });
+                }
+                if (!fin.empty() || ++ckpt_tick >= 30) { ckpt_tick = 0; trip::TripStore* st = tstore.get(); const std::string ck = tlog->checkpoint(); writer.post([st, ck] { st->writeCheckpoint(ck); }); }   // every 30 s and after each record
+                trip::TripView tv; tv.have = true; tv.trip_open = tlog->tripOpen(); tv.charge_open = tlog->chargeOpen();
+                if (tv.trip_open) tv.cur_trip = tlog->currentTrip();
+                if (tv.charge_open) tv.cur_charge = tlog->currentCharge();
+                tv.recent = tstore->recent(40);
+                uictl->setTripView(tv);
+            }
+        }
+    }
+    if (tlog) {                                                          // clean shutdown: finish what is open and write it before the writer drains
+        tlog->flush(wallNow());
+        for (const trip::Record& r : tlog->drain()) { trip::TripStore* st = tstore.get(); writer.post([st, r] { st->append(r); }); }
+        trip::TripStore* st = tstore.get(); writer.post([st] { st->writeCheckpoint(""); });
     }
 
     std::cout << "[aa-bridge] Shutting down..." << std::endl;

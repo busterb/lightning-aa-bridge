@@ -315,7 +315,6 @@ void HuSession::sendServiceDiscoveryResponse() {
         auto* ss = s->mutable_sensor_source_service();
         ss->add_sensors()->set_sensor_type(sns::SENSOR_DRIVING_STATUS_DATA);
         ss->add_sensors()->set_sensor_type(sns::SENSOR_NIGHT_MODE);
-        ss->add_sensors()->set_sensor_type(sns::SENSOR_LOCATION);
         { std::lock_guard<std::mutex> l(sensor_m_);
           for (int t : effectiveTypes(relay_types_known_, cfg_.relay_sensors, relay_types_)) {
               auto* sn = ss->add_sensors();
@@ -506,14 +505,15 @@ void HuSession::onSensor(uint16_t id, const uint8_t* p, size_t n) {
     enqueue(CH_SENSOR, true, 0x8003, b.SerializeAsString());
 }
 
-static bool isRelayable(int t) { return t == 2 || t == 3 || t == 4 || t == 5 || t == 6 || t == 7 || t == 8 || t == 23 || t == 24; }   // compass speed rpm odometer fuel parking-brake gear
+static bool isRelayable(int t) { return t == 1 || t == 21 || t == 2 || t == 3 || t == 4 || t == 5 || t == 6 || t == 7 || t == 8 || t == 23 || t == 24; }   // compass speed rpm odometer fuel parking-brake gear
 void HuSession::setVehicleSensorTypes(const std::vector<int>& offered) {
     std::lock_guard<std::mutex> l(sensor_m_); relay_types_.clear(); relay_types_known_ = !offered.empty() || relay_types_known_;
     if (!cfg_.relay_sensors) return;
     for (int t : offered) if (isRelayable(t) && std::find(relay_types_.begin(), relay_types_.end(), t) == relay_types_.end()) relay_types_.push_back(t);
 }
 // One raw SensorBatch from the vehicle: split by sensor type, remember the last reading of each (sent when the phone subscribes) and forward what the phone subscribed to.
-// Driving status and night mode are NOT forwarded: those are ours (UI overrides). Location/GPS stay the phone's own. Rate limits keep the phone link quiet.
+// Driving status and night mode are NOT forwarded: those are ours (UI overrides). Location and satellites are forwarded only when the truck offers them: a head unit that
+// advertises a location source and never sends a fix leaves the phone (Waze) without a position. Rate limits keep the phone link quiet.
 void HuSession::relayVehicleSensors(const std::string& raw) {
     if (!cfg_.relay_sensors) return;
     sns::SensorBatch in; if (!in.ParsePartialFromString(raw)) return;
@@ -528,6 +528,8 @@ void HuSession::relayVehicleSensors(const std::string& raw) {
         auto& last = relay_last_ms_[type]; if (min_ms > 0 && now - last < min_ms) return;
         last = now; out.push_back({type, s}); };
     const int last = 1;
+    take(1, in.location_data_size(), [&](sns::SensorBatch& b) { b.add_location_data()->CopyFrom(in.location_data(in.location_data_size() - last)); }, 1000);
+    take(21, in.gps_satellite_data_size(), [&](sns::SensorBatch& b) { b.add_gps_satellite_data()->CopyFrom(in.gps_satellite_data(in.gps_satellite_data_size() - last)); }, 1000);
     take(3, in.speed_data_size(), [&](sns::SensorBatch& b) { b.add_speed_data()->CopyFrom(in.speed_data(in.speed_data_size() - last)); }, 200);
     take(8, in.gear_data_size(), [&](sns::SensorBatch& b) { b.add_gear_data()->CopyFrom(in.gear_data(in.gear_data_size() - last)); }, 0);
     take(7, in.parking_brake_data_size(), [&](sns::SensorBatch& b) { b.add_parking_brake_data()->CopyFrom(in.parking_brake_data(in.parking_brake_data_size() - last)); }, 0);

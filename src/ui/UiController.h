@@ -20,6 +20,7 @@
 //   save                       persist prefs now
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -29,6 +30,9 @@
 #include <thread>
 #include <vector>
 #include "ObdPairer.h"
+#include "../vehicle/VehicleSnapshot.h"
+#include "../trip/TripView.h"
+#include "../trip/Consumption.h"
 #include <utility>
 #include "../TouchFrame.h"
 #include "../Config.h"
@@ -68,6 +72,11 @@ public:
     void setPreconditionState(bool on);
     // Vehicle data (OBD-II poller) for the Energy page: a fresh snapshot ~1/s. Only re-renders while the page is shown.
     void setEnergy(const obd::Snapshot& s);
+    void setConsumption(const trip::Consumption::View& v) { std::lock_guard<std::mutex> l(m_); cons_ = v; }   // 1 Hz from main: the Wh/mi history (Energy tab)
+    void setTripView(const trip::TripView& v) { std::lock_guard<std::mutex> l(m_); trip_view_ = v; }   // 1 Hz from main: the live trip/charge and the newest finished records (Trips tab)
+    void setTrackLookup(std::function<bool(const std::string&, std::vector<trip::Point>&)> f) { std::lock_guard<std::mutex> l(m_); track_lookup_ = std::move(f); }   // GPS track of a record finished since boot (detail map)
+    void pushToast(const std::string& text, int level = 0, int icon = 0);   // an event toast on the Android Auto screen: queued (max 4), de-duplicated, shown toast_ms (faults toast_fault_ms) with toast_gap_ms between them; never opens the pill
+    void setVehicleSnapshot(const vehicle::Snapshot& s) { std::lock_guard<std::mutex> l(m_); veh_ = s; veh_have_ = true; }   // everything the truck sends on the sensor channel (Vehicle tab)
     bool energyShown() const { return cfg_.obd_enable; }
     bool preconditionOn() const { std::lock_guard<std::mutex> l(m_); return precond_ != 0; }
     void setVisibleWindow(int x, int y, int w, int h);              // from the SDR video margins (AAP UI resolution); w==0: none advertised
@@ -115,6 +124,8 @@ public:
     Rect phoneRect() const { std::lock_guard<std::mutex> l(m_); return layout_.phone.rect; }
     Rect cameraRect() const { std::lock_guard<std::mutex> l(m_); return layout_.camera.rect; }
     Prefs prefs() const { std::lock_guard<std::mutex> l(m_); return prefs_; }
+    int energyTab() const { std::lock_guard<std::mutex> l(m_); return energy_tab_; }       // selected tab of the full Energy page (tests, diagnostics)
+    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }   // what the overlay is drawn from (tests, screenshots)
 
     // On-screen pairing of a Bluetooth OBD-II adapter (Settings > OBD adapter). The pairer does the BlueZ work; the handler receives the poller's port
     // ("bt:AA:BB:..." or "" for auto) now and whenever the choice changes. Both are optional (without a pairer the Settings row opens an empty page).
@@ -171,8 +182,22 @@ private:
     std::function<void(int, bool)> sensor_sink_;
     std::function<void(bool)> precond_sink_;
     int precond_ = 0;                                   // transient
+    vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
     obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
+    void fillVehicleLocked(Model& m) const;
+    void fillTruckLocked(Model& m, const obd::Snapshot& s) const;
+    void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
+    std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
+    trip::Consumption::View cons_;
+    trip::TripView trip_view_; int trip_page_ = 0; bool trip_sel_ = false; std::string trip_sel_id_;
+    std::function<bool(const std::string&, std::vector<trip::Point>&)> track_lookup_;                    // the Vehicle tab: everything on the sensor channel
+    bool energyTabTickLocked(int64_t now);
+    bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
+    struct ToastItem { std::string text; int level, icon, ms; };
+    std::deque<ToastItem> toast_q_; std::string toast_text_; int toast_level_ = 0, toast_icon_ = 0; int64_t toast_until_ms_ = 0, toast_end_ms_ = 0;                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw
+    int energy_tab_ = 0;                                       // selected tab of the full Energy page (0 Energy, 1 Charging, 2 Vehicle)
+    bool plugged_state_ = false, plug_candidate_ = false, auto_switched_ = false; int64_t plug_change_ms_ = 0;
     void evalSensorsLocked();                              // effective reverse (Debug override) + the values sent to the phone
     bool phone_session_ = false;                           // a phone session is up (video may not have started yet)
     bool phone_ = false, camera_ = false, reverse_ = false, moving_ = false, zone_edit_ = false;

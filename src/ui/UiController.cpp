@@ -12,6 +12,7 @@
 #include <array>
 #include "../compositor/UiBlend.h"
 #include "Placeholder.h"
+#include "../vehicle/Merge.h"
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -172,7 +173,7 @@ void UiController::evalSensorsLocked() {
 void UiController::setEnergy(const obd::Snapshot& s) { std::lock_guard<std::mutex> l(m_); obd_ = s; obd_have_ = true; }
 // Rows in priority order: what a smaller window would keep is at the top.
 void UiController::fillEnergyLocked(Model& m) const {
-    const obd::Snapshot& s = obd_; const int64_t now = s.now_ms;
+    const obd::Snapshot s = vehicle::withVehicle(obd_, veh_have_ ? &veh_ : nullptr); const int64_t now = s.now_ms;     // OBD values, gaps filled from the truck's own sensor data
     auto f1 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.1f", v); return std::string(b); };
     auto f0 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.0f", v); return std::string(b); };
     auto f2 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
@@ -180,7 +181,27 @@ void UiController::fillEnergyLocked(Model& m) const {
     const bool pre = s.preconditioning();
     auto row = [&](const char* label, const obd::Field& f, int max_age_ms, std::string val, const char* unit, int level = 0) {
         Model::EnergyRow r; r.label = label; r.unit = unit; r.level = f.fresh(now, max_age_ms) ? level : -1; r.value = val; m.energy_rows.push_back(r); };
-    if (s.plugged()) {                                                     // plugged in: the page becomes a charging screen (mi/kWh is meaningless parked)
+    // Which content: the full page shows the selected tab; the compact window/split pane has no tabs and follows the plug (charging when plugged, else energy).
+    static const std::vector<std::string> kTabs = {"Energy", "Charging", "Trips", "Vehicle", "Truck"};
+    const bool pane = mode_ == Mode::Pip || mode_ == Mode::Split;
+    const int tab = pane ? (s.plugged() ? 1 : 0) : std::clamp(energy_tab_, 0, (int)kTabs.size() - 1);
+    if (!pane) { m.energy_tabs = kTabs; m.energy_tab = tab; }
+    m.energy_dot_tab = s.plugged() ? 1 : -1;
+    if (tab == 3) { fillVehicleLocked(m); return; }
+    if (tab == 4) { fillTruckLocked(m, s); return; }
+    if (tab == 2) { fillTripsLocked(m); return; }
+    if (tab == 1 && !s.plugged()) {                                        // Charging tab, nothing plugged in
+        const bool plug_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);   // without OBD data nobody knows: do not claim "not plugged in"
+        m.energy_big_a_label = "Charging"; m.energy_big_a = plug_known ? "Not plugged in" : "No charge data";
+        m.energy_big_b_label = "Battery"; m.energy_big_b = s.soc.fresh(now, 5000) ? f0(s.soc.v) + "%" : "\xe2\x80\x94";
+        row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
+        row("Pack temperature", s.t_pack, 40000, f0(degF(s.t_pack.v)), "\xc2\xb0" "F");
+        row("12 V battery", s.lv_v, 5000, f2(s.lv_v.v), "V", s.lv_v.fresh(now, 5000) && s.lv_v.v < 12.0 ? 2 : 0);
+        row("Battery health", s.soh, 7200000, f1(s.soh.v), "%", s.soh.fresh(now, 7200000) && s.soh.v < 90 ? 2 : 0);
+        m.energy_link = plug_known ? "OBD: not plugged in" : "OBD: no charge data";
+        return;
+    }
+    if (tab == 1) {                                                        // plugged in: the charging screen (mi/kWh is meaningless parked)
         const bool chg = s.charging();
         m.energy_big_a_label = chg ? "Charging" : "Charger";
         m.energy_big_a = s.pack_kw.fresh(now, 3000) ? f1(std::max(0.0, -s.pack_kw.v)) + " kW" : "\xe2\x80\x94";
@@ -211,8 +232,13 @@ void UiController::fillEnergyLocked(Model& m) const {
     // big tiles
     m.energy_big_a_label = "Power";
     m.energy_big_a = s.pack_kw.fresh(now, 3000) ? (s.pack_kw.v <= -0.5 ? "+" + f1(-s.pack_kw.v) + " kW" : f1(s.pack_kw.v) + " kW") : "\xe2\x80\x94";   // "+" = regen into the pack
-    m.energy_big_b_label = "mi/kWh (30 s)";
-    m.energy_big_b = !s.mi_per_kwh_30s.fresh(now, 3000) ? "\xe2\x80\x94" : s.mi_per_kwh_30s.v < 0 ? "regen" : s.mi_per_kwh_30s.v == 0 ? "0" : f1(std::min(s.mi_per_kwh_30s.v, 99.9));
+    m.energy_big_b_label = "Wh/mi (30 s)";
+    m.energy_big_b = !cons_.have || std::isnan(cons_.inst) ? "0" : cons_.inst < 0 ? "regen" : f0(cons_.inst);                   // 0 while stopped
+    if (!pane) { m.wh_bars = cons_.bars; m.wh_avg = std::isnan(cons_.avg15) ? 0 : cons_.avg15; }
+    auto avgRow = [&](const char* label, double a) { Model::EnergyRow r; r.label = label; r.unit = "Wh/mi"; r.value = std::isnan(a) ? "" : f0(a); r.level = std::isnan(a) ? -1 : 0; m.energy_rows.push_back(r); };
+    avgRow("Average, last 5 mi", cons_.avg5); avgRow("Average, last 15 mi", cons_.avg15); avgRow("Average, last 30 mi", cons_.avg30);
+    if (!std::isnan(cons_.avg15) && cons_.avg15 > 50 && s.energy_kwh.fresh(now, 20000)) {                                       // range left at the recent rate
+        Model::EnergyRow r; r.label = "Range at 15 mi average"; r.unit = "mi"; r.value = f0(s.energy_kwh.v * 1000.0 / cons_.avg15); m.energy_rows.push_back(r); }
     // rows
     row("Battery", s.soc, 5000, f1(s.soc.v), "%");
     row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
@@ -240,6 +266,203 @@ void UiController::fillEnergyLocked(Model& m) const {
     m.energy_link = !obd_have_ ? "OBD: starting" : !s.port_present ? "OBD adapter: not found" : !s.adapter_ok ? "OBD adapter: " + s.port + " (no answer)"
         : !s.vehicle_awake ? "OBD: vehicle not answering" : "OBD: " + std::to_string(s.replies) + " replies, " + std::to_string(s.errors) + " errors";
 }
+void UiController::pushToast(const std::string& text, int level, int icon) {
+    std::lock_guard<std::mutex> l(m_);
+    if (text.empty()) return;
+    if (!toast_text_.empty() && toast_text_ == text) return;                          // the same message is already on screen
+    if (!toast_q_.empty() && toast_q_.back().text == text) return;                    // ... or about to be
+    if (toast_q_.size() >= 4) {                                                       // full: drop the oldest information toast (faults and warnings are kept)
+        auto it = std::find_if(toast_q_.begin(), toast_q_.end(), [](const ToastItem& t) { return t.level == 0; });
+        if (it == toast_q_.end()) { if (level == 0) return; it = toast_q_.begin(); }
+        toast_q_.erase(it);
+    }
+    toast_q_.push_back({text, level, icon, level >= 2 ? cfg_.toast_fault_ms : cfg_.toast_ms});
+}
+
+bool UiController::toastTickLocked(int64_t now) {
+    bool changed = false;
+    if (!toast_text_.empty() && now >= toast_until_ms_) { toast_text_.clear(); toast_end_ms_ = now; changed = true; }
+    if (toast_text_.empty() && !toast_q_.empty() && now - toast_end_ms_ >= cfg_.toast_gap_ms) {
+        const ToastItem t = toast_q_.front(); toast_q_.pop_front();
+        toast_text_ = t.text; toast_level_ = t.level; toast_icon_ = t.icon; toast_until_ms_ = now + std::max(500, t.ms); changed = true;
+        std::cout << "[Ui] toast: " << t.text << std::endl;
+    }
+    return changed;
+}
+
+// ---- Trips tab ------------------------------------------------------------------------------------------------------------------------------
+static std::string tripWhen(const trip::Record& r) {
+    if (r.end_reason == "in progress") return "Now";
+    if (r.start_wall_s > 1735689600) {                                       // the clock is only believable after 2025-01-01 (the Pi has no RTC)
+        time_t t = (time_t)r.start_wall_s; struct tm tmv; localtime_r(&t, &tmv); char b[40]; strftime(b, sizeof b, "%b %-d  %H:%M", &tmv); return std::string(b) + (r.wall_est ? " ~" : "");
+    }
+    return r.seq > 0 ? "#" + std::to_string((long long)r.seq) : std::string("this drive");
+}
+static std::string fmtd(const char* f, double x) { char b[48]; snprintf(b, sizeof b, f, x); return b; }
+static std::string effText(const trip::Record& r) { const double e = r.mi_per_kwh(); return e > 0 ? fmtd("%.1f", e) + " mi/kWh" : std::string("\xe2\x80\x94 mi/kWh"); }
+static std::string flagsText(unsigned f) {
+    std::string o; auto add = [&](const char* s) { o += (o.empty() ? "" : ", ") + std::string(s); };
+    if (f & trip::F_SIGN_SUSPECT) add("energy sign unverified"); if (f & trip::F_DIST_MISMATCH) add("distance differs from the odometer");
+    if (f & trip::F_TRACK_CUT) add("GPS track cut"); if (f & trip::F_LOW_COVERAGE) add("gaps in the data"); if (f & trip::F_POWER_LOSS) add("power was lost");
+    return o;
+}
+static std::string durText(double s) { const int m = (int)(s / 60 + 0.5); return m >= 60 ? std::to_string(m / 60) + " h " + std::to_string(m % 60) + " min" : std::to_string(m) + " min"; }
+
+std::vector<trip::Record> UiController::tripItemsLocked() const {
+    std::vector<trip::Record> v;
+    if (trip_view_.trip_open) { trip::Record r = trip_view_.cur_trip; r.end_reason = "in progress"; v.push_back(r); }
+    if (trip_view_.charge_open) { trip::Record r = trip_view_.cur_charge; r.end_reason = "in progress"; v.push_back(r); }
+    for (const auto& r : trip_view_.recent) v.push_back(r);
+    return v;
+}
+
+void UiController::fillTripsLocked(Model& m) const {
+    const auto items = tripItemsLocked();
+    const char* dash = "\xe2\x80\x94";
+    // tiles: the live (or latest) trip's distance and efficiency
+    const trip::Record* t = nullptr; for (const auto& r : items) if (r.kind == trip::Record::TRIP) { t = &r; break; }
+    m.energy_big_a_label = t ? (t->end_reason == "in progress" ? "This trip" : "Last trip") : "Trips"; m.energy_big_a = t ? fmtd("%.1f", t->dist_km * 0.621371) + " mi" : dash;
+    m.energy_big_b_label = "mi/kWh"; m.energy_big_b = (t && t->mi_per_kwh() > 0) ? fmtd("%.1f", t->mi_per_kwh()) : dash;
+    m.energy_link = !trip_view_.have ? "Trip log: starting" : std::to_string(items.size()) + " records";
+    auto row = [&](const char* label, const std::string& val, const char* unit = "", int level = 0) {
+        Model::EnergyRow r; r.label = label; r.unit = unit; r.value = val; r.level = level; m.energy_rows.push_back(r); };
+    if (trip_sel_) {                                                             // ---- detail
+        const trip::Record* sel = nullptr; for (const auto& r : items) if (r.id == trip_sel_id_) { sel = &r; break; }
+        if (sel) {
+            const trip::Record& r = *sel; m.trip_detail = true;
+            const bool live = r.end_reason == "in progress";
+            m.energy_big_a_label = (r.kind == trip::Record::TRIP ? "Trip  " : "Charge  ") + tripWhen(r);
+            if (r.kind == trip::Record::TRIP) {
+                m.energy_big_a = fmtd("%.1f", r.dist_km * 0.621371) + " mi"; m.energy_big_b_label = "Efficiency"; m.energy_big_b = r.mi_per_kwh() > 0 ? fmtd("%.1f", r.mi_per_kwh()) + " mi/kWh" : std::string(dash);
+                row("Duration", durText(r.duration_s()));
+                row("Average / top speed", (r.duration_s() > 0 ? fmtd("%.0f", r.dist_km * 0.621371 / (r.duration_s() / 3600.0)) : std::string("-")) + " / " + fmtd("%.0f", r.max_kph * 0.621371), "mph");
+                row("Energy used / regen", fmtd("%.2f", r.kwh_out) + " / " + fmtd("%.2f", r.kwh_regen), "kWh");
+                row("Battery", fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end), "%");
+                if (r.kwh_rem_start >= 0) row("Energy remaining", fmtd("%.1f", r.kwh_rem_start) + " \xe2\x86\x92 " + fmtd("%.1f", r.kwh_rem_end), "kWh");
+                if (r.t_ext_start_c > -900) row("Outside", fmtd("%.0f", r.t_ext_start_c * 9 / 5 + 32) + " \xe2\x86\x92 " + fmtd("%.0f", r.t_ext_end_c * 9 / 5 + 32), "\xc2\xb0" "F");
+                if (r.t_pack_max_c > -900) row("Pack max", fmtd("%.0f", r.t_pack_max_c * 9 / 5 + 32), "\xc2\xb0" "F");
+            } else {
+                m.energy_big_a = "+" + fmtd("%.1f", r.kwh_pack) + " kWh"; m.energy_big_b_label = "Battery"; m.energy_big_b = fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end) + "%";
+                row("Duration", durText(r.charge_s));
+                row("Average / peak power", fmtd("%.1f", r.avg_kw) + " / " + fmtd("%.1f", r.peak_kw), "kW");
+                if (r.soc_target > 0) row("Target", fmtd("%.0f", r.soc_target), "%");
+                row("Energy by pack counter", fmtd("%.1f", r.kwh_by_soc), "kWh");
+                if (r.evse_v_avg > 0) row("Charger", fmtd("%.0f", r.evse_v_avg) + " V, up to " + fmtd("%.0f", r.evse_a_max) + " A");
+                if (r.t_pack_start_c > -900) row("Pack temp", fmtd("%.0f", r.t_pack_start_c * 9 / 5 + 32) + " \xe2\x86\x92 " + fmtd("%.0f", r.t_pack_end_c * 9 / 5 + 32), "\xc2\xb0" "F");
+                if (r.precond_s > 30) row("Preconditioning", durText(r.precond_s));
+            }
+            row("Ended", (live ? std::string("in progress") : r.end_reason.empty() ? std::string(dash) : r.end_reason) + "  \xc2\xb7  data " + fmtd("%.0f", r.coverage * 100) + "%", "", r.coverage < 0.5 ? 2 : 0);
+            { const std::string f = flagsText(r.flags); if (!f.empty()) row("Notes", f, "", 2); }
+            if (r.kind == trip::Record::TRIP) {
+                std::vector<trip::Point> pts; if (track_lookup_ && track_lookup_(r.id, pts) && pts.size() >= 2) {
+                    const size_t step = std::max<size_t>(1, (pts.size() + 299) / 300);          // at most ~300 points for the mini-map
+                    for (size_t i = 0; i < pts.size(); i += step) m.trip_track.push_back({pts[i].lat, pts[i].lon});
+                    if ((pts.size() - 1) % step) m.trip_track.push_back({pts.back().lat, pts.back().lon});
+                }
+            }
+            return;
+        }
+    }
+    // ---- list
+    const int per = 6, pages = std::max(1, ((int)items.size() + per - 1) / per), page = std::clamp(trip_page_, 0, pages - 1);
+    m.trip_pages = pages; m.trip_page = page;
+    for (size_t i = (size_t)page * per; i < items.size() && i < (size_t)(page + 1) * per; ++i) {
+        const trip::Record& r = items[i]; Model::TripRow tr; tr.kind = r.kind == trip::Record::CHARGE ? 1 : 0; const bool live = r.end_reason == "in progress";
+        tr.title = std::string(r.kind == trip::Record::TRIP ? "Trip  " : "Charge  ") + tripWhen(r);
+        if (r.kind == trip::Record::TRIP) tr.summary = fmtd("%.1f", r.dist_km * 0.621371) + " mi     " + effText(r) + "     " + fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end) + "%";
+        else tr.summary = "+" + fmtd("%.1f", r.kwh_pack) + " kWh     peak " + fmtd("%.0f", r.peak_kw) + " kW     " + fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end) + "%";
+        tr.level = live ? 1 : (r.flags & (trip::F_SIGN_SUSPECT | trip::F_DIST_MISMATCH)) ? 2 : 0;
+        m.trip_rows.push_back(std::move(tr));
+    }
+}
+
+static std::string gearText(int g) { return g == 101 ? "Park" : g == 102 ? "Reverse" : g == 100 ? "Drive" : g == 0 ? "Neutral" : std::to_string(g); }
+static std::string drivingText(int mask) {                                  // DrivingStatus bits: 1 no video, 2 no keyboard, 4 no voice, 8 no config, 16 short messages
+    if (mask == 0) return "unrestricted";
+    std::string o; const char* names[] = {"no video", "no keyboard", "no voice", "no config", "short msgs"};
+    for (int b = 0; b < 5; ++b) if (mask & (1 << b)) o += (o.empty() ? "" : ", ") + std::string(names[b]);
+    return o.empty() ? "mask " + std::to_string(mask) : o;
+}
+// The first bytes of an undecoded sensor payload as hex ("0a 1b 12 ..."): enough to see it change; the full bytes are in the log (sensor_raw_log).
+static std::string hexText(const std::string& b) { std::string o; char t[4]; for (size_t i = 0; i < b.size() && i < 10; ++i) { std::snprintf(t, sizeof t, "%02x", (unsigned char)b[i]); o += (i ? " " : "") + std::string(t); } return b.size() > 10 ? o + " ..." : o; }
+static std::string compassText(double deg) {
+    static const char* pts[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    return pts[((int)std::floor(std::fmod(std::fmod(deg, 360.0) + 360.0, 360.0) / 45.0 + 0.5)) % 8];
+}
+
+// The Vehicle tab: everything the truck reports on the Android Auto sensor channel (units like the rest of the Energy page: mph, miles, feet).
+void UiController::fillVehicleLocked(Model& m) const {
+    const vehicle::Snapshot& v = veh_; const int64_t now = nowMs();
+    auto fx = [](const char* fmt, double x) { char b[48]; snprintf(b, sizeof b, fmt, x); return std::string(b); };
+    const int fast = 10000;                                                // continuous readings count as stale after 10 s
+    auto row = [&](const char* label, bool fresh, std::string val, const char* unit = "", int level = 0) {
+        Model::EnergyRow r; r.label = label; r.unit = unit; r.level = fresh ? level : -1; r.value = std::move(val); m.energy_rows.push_back(r); };
+    const char* dash = "\xe2\x80\x94";
+    m.energy_big_a_label = "Speed"; m.energy_big_a = v.speed_mps.fresh(now, fast) ? fx("%.0f", v.speed_mps.v * 2.236936) + " mph" : dash;
+    m.energy_big_b_label = "Truck battery"; m.energy_big_b = v.fuel_level.fresh(now, 60000) ? fx("%.0f", v.fuel_level.v) + "%" : dash;
+    row("Gear", v.gear.fresh(now, 60000), gearText(v.gear.v));
+    row("Parking brake", v.parking_brake.fresh(now, 60000), v.parking_brake.v ? "on" : "off", "", v.parking_brake.v ? 1 : 0);
+    row("Cruise control", v.cruise_engaged.fresh(now, fast), v.cruise_engaged.v ? (v.cruise_set_mps.ok ? "set " + fx("%.0f", v.cruise_set_mps.v * 2.236936) + " mph" : std::string("engaged")) : "off", "", v.cruise_engaged.v ? 1 : 0);
+    row("Driving status", v.driving_status.fresh(now, 60000), drivingText(v.driving_status.v));
+    row("Night mode", v.night.fresh(now, 60000), v.night.v ? "night" : "day");
+    row("Battery energy", v.batt_wh.fresh(now, 60000), fx("%.1f", v.batt_wh.v / 1000.0), "kWh");
+    row("Battery capacity", v.batt_cap_wh.fresh(now, 60000), fx("%.1f", v.batt_cap_wh.v / 1000.0), "kWh");
+    row("Battery level", v.batt_pct.fresh(now, 60000), fx("%.1f", v.batt_pct.v), "%");
+    row("Outside temperature", v.ext_temp_c.fresh(now, 60000), fx("%.0f", v.ext_temp_c.v * 9.0 / 5.0 + 32.0), "\xc2\xb0" "F");
+    row("Range (truck)", v.range_m.fresh(now, 60000), fx("%.0f", v.range_m.v * 0.000621371), "mi");
+    row("Low battery warning", v.low_fuel.fresh(now, 60000), v.low_fuel.v ? "YES" : "no", "", v.low_fuel.v ? 2 : 0);
+    row("Position", v.lat.fresh(now, fast) && v.lon.fresh(now, fast), fx("%.5f", v.lat.v) + ", " + fx("%.5f", v.lon.v));
+    row("Altitude", v.alt_m.fresh(now, fast), fx("%.0f", v.alt_m.v * 3.28084), "ft");
+    row("GPS accuracy", v.accuracy_m.fresh(now, fast), fx("%.0f", v.accuracy_m.v * 3.28084), "ft");
+    row("Heading", v.bearing_deg.fresh(now, fast), fx("%.0f", v.bearing_deg.v) + "\xc2\xb0 " + compassText(v.bearing_deg.v));
+    row("GPS speed", v.loc_speed_mps.fresh(now, fast), fx("%.0f", v.loc_speed_mps.v * 2.236936), "mph");
+    row("Satellites", v.sats_in_use.fresh(now, fast), std::to_string(v.sats_in_use.v) + " used / " + std::to_string(v.sats_in_view.v) + " in view");
+    if (v.gps_time.ok) row("GPS time (raw)", v.gps_time.fresh(now, fast), std::to_string(v.gps_time.v), "", 3);
+    if (v.raw23.ok) row("Type 23 (raw)", v.raw23.fresh(now, 60000), hexText(v.raw23.v), "", 3);
+    if (v.raw24.ok) row("Type 24 (raw)", v.raw24.fresh(now, 60000), hexText(v.raw24.v), "", 3);
+    m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
+}
+
+// Truck tab: an overhead drawing of what the truck reports. Only gear, parking brake, night mode and the charge port are known; the Sync 4 sends no
+// door or lamp data, so those are not drawn (the lamps follow night mode, which is a day/night flag and not the real lamp state).
+void UiController::fillTruckLocked(Model& m, const obd::Snapshot& s) const {
+    const vehicle::Snapshot& v = veh_; const int64_t now = s.now_ms; const int fast = 10000; const char* dash = "\xe2\x80\x94";
+    m.truck_on = true;
+    if (veh_have_ && v.gear.fresh(now, 60000)) m.truck_gear = v.gear.v;
+    if (veh_have_ && v.parking_brake.fresh(now, 60000)) m.truck_brake = v.parking_brake.v ? 1 : 0;
+    if (veh_have_ && v.night.fresh(now, 60000)) m.truck_night = v.night.v ? 1 : 0;
+    const bool port_known = s.chg_state.fresh(now, 130000) || s.prox_status.fresh(now, 130000);
+    if (port_known) m.truck_port = s.charging() ? 2 : s.plugged() ? 1 : 0;
+    m.energy_big_a_label = "Gear"; m.energy_big_a = m.truck_gear < 0 ? dash : gearText(m.truck_gear);
+    m.energy_big_b_label = "Speed"; m.energy_big_b = veh_have_ && v.speed_mps.fresh(now, fast) ? std::to_string((int)(v.speed_mps.v * 2.236936 + 0.5)) + " mph" : dash;
+    auto row = [&](const char* label, bool known, std::string val, int level = 0) { Model::EnergyRow r; r.label = label; r.level = known ? level : -1; r.value = std::move(val); m.energy_rows.push_back(r); };
+    row("Parking brake", m.truck_brake >= 0, m.truck_brake ? "on" : "off", m.truck_brake == 1 ? 2 : 0);
+    row("Night mode", m.truck_night >= 0, m.truck_night ? "on (lamps shown lit)" : "off");
+    row("Charge port", m.truck_port >= 0, m.truck_port == 2 ? "charging" : m.truck_port == 1 ? "plugged in" : "empty", m.truck_port == 2 ? 1 : 0);
+    row("Reverse lamps", m.truck_gear >= 0, m.truck_gear == 102 ? "on" : "off", m.truck_gear == 102 ? 1 : 0);
+    { Model::EnergyRow r; r.label = "Doors and lamps"; r.value = "not reported by the truck"; r.level = 3; m.energy_rows.push_back(r); }
+    m.energy_link = !veh_have_ ? "Vehicle: no sensor data yet" : "Vehicle: Android Auto sensor channel";
+}
+
+// Plug-in debounce and the Charging auto-switch. When the truck has been plugged in for charge_switch_s and the full Energy page is open, switch to the Charging tab
+// once per plug-in; if the page is not open do nothing (the Charging tab shows a dot). A manual tab tap counts as the one switch, so we never fight the user.
+// Unplugged for unplug_clear_s re-arms it (the charge-port sensor is only polled every 60 s while unplugged).
+bool UiController::energyTabTickLocked(int64_t now) {
+    if (!cfg_.obd_enable || !obd_have_) return false;
+    const bool plugged = obd_.plugged();
+    if (plugged != plug_candidate_) { plug_candidate_ = plugged; plug_change_ms_ = now; }
+    const int64_t held = now - plug_change_ms_;
+    bool changed = false;
+    if (plug_candidate_ && !plugged_state_ && held >= (int64_t)cfg_.charge_switch_s * 1000) {
+        plugged_state_ = true;
+        if (mode_ == Mode::Energy && !auto_switched_ && energy_tab_ != 1) { energy_tab_ = 1; std::cout << "[Ui] plugged in: the Energy page switched to the Charging tab" << std::endl; }
+        auto_switched_ = true; changed = true;
+    } else if (!plug_candidate_ && (plugged_state_ || auto_switched_) && held >= (int64_t)cfg_.unplug_clear_s * 1000) {
+        changed = plugged_state_; plugged_state_ = false; auto_switched_ = false;                     // unplugged long enough: the next plug-in may switch again
+    }
+    return changed && (mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split)));
+}
+
 void UiController::setMode(Mode m) { std::lock_guard<std::mutex> l(m_); mode_ = prev_mode_ = allowedMode(m); applyLocked(); }
 void UiController::setVisibleWindow(int x, int y, int w, int h) {
     std::lock_guard<std::mutex> l(m_);
@@ -302,6 +525,9 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
+    m.audio_active = cfg_.relay_audio; m.audio_pref = prefs_.audio_relay;
+    m.audio_pending = prefs_.audio_relay >= 0 && ((prefs_.audio_relay == 1) != cfg_.relay_audio);
     if (menu_.screen() == Screen::ObdPair) {
         if (pairer_) obd_shown_ = pairer_->state(); else obd_shown_ = ObdPairState();
         m.obd_scanning = obd_shown_.phase == ObdPairState::Scanning; m.obd_pairing = obd_shown_.phase == ObdPairState::Pairing; m.obd_msg = obd_shown_.message;
@@ -775,6 +1001,11 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SaveRoi: prefs_.roi = it.roi; zone_edit_ = false; save = true; break;
     case Intent::BeginZoneEdit: zone_edit_ = true; break;
     case Intent::EndZoneEdit: zone_edit_ = false; break;
+    case Intent::SetTripPage: trip_page_ = std::max(0, it.i); break;
+    case Intent::OpenTrip: { const auto items = tripItemsLocked(); const size_t k = (size_t)trip_page_ * 6 + (size_t)std::max(0, it.i); if (k < items.size()) { trip_sel_ = true; trip_sel_id_ = items[k].id; } break; }
+    case Intent::TripBack: trip_sel_ = false; break;
+    case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 4); trip_sel_ = false; trip_page_ = 0; if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
+    case Intent::SetAudioRelay: prefs_.audio_relay = it.i ? 1 : 0; save = true; std::cout << "[Ui] USER SET: phone audio through the truck " << (it.i ? "ON" : "OFF") << " (applies after a restart)" << std::endl; break;
     case Intent::OpenObdPair: if (pairer_ && cfg_.obd_port.empty()) pairer_->startScan(); break;
     case Intent::CloseObdPair: if (pairer_) pairer_->stopScan(); break;
     case Intent::ObdScan: if (pairer_ && cfg_.obd_port.empty()) { if (it.i) pairer_->startScan(); else pairer_->stopScan(); } break;
@@ -956,11 +1187,13 @@ void UiController::loop() {
         if (zoom_dirty_ && now - zoom_apply_ms_ >= 60) { zoom_apply_ms_ = now; zoom_dirty_ = false; applyLayoutOnlyLocked(); if (split_drag_) { split_render_ms_ = now; renderOverlayLocked(); } }   // a coalesced divider step must also move the divider
         bool changed = menu_.tick(now);
         if (obdPairTickLocked()) changed = true;
+        if (energyTabTickLocked(now)) changed = true;
+        if (toastTickLocked(now)) changed = true;
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;
         } else if (pipd_ != PipDrag::Dragging) pipd_dirty_ = false;
-        if ((mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split) && pipd_ != PipDrag::Dragging && !split_drag_)) && obd_have_ && now - energy_render_ms_ >= 1000) { energy_render_ms_ = now; changed = true; }   // live page: 1 Hz refresh
+        if ((mode_ == Mode::Energy || (paneEnergy() && (mode_ == Mode::Pip || mode_ == Mode::Split) && pipd_ != PipDrag::Dragging && !split_drag_)) && (obd_have_ || trip_view_.have) && now - energy_render_ms_ >= 1000) { energy_render_ms_ = now; changed = true; }   // live page: 1 Hz refresh
         if (changed && menu_.screen() == Screen::Hidden && !Menu::fullPage(mode_)) std::cout << "[Ui] pill sleep" << std::endl;
         if (changed) { renderOverlayLocked(); writeStatusLocked(); }
         else if (!comp_->uiBlender() && now - last_overlay_push_ > 1000) { repushOverlayLocked(); last_overlay_push_ = now; }                  // 1 Hz keepalive keeps the live compositor pad fed (no re-render)
@@ -1025,6 +1258,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_zoom") p.cam_zoom = finiteOr(std::stod(v), 1.0, 4.0, p.cam_zoom);
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
+            else if (k == "audio_relay") p.audio_relay = std::clamp(std::stoi(v), -1, 1);
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
         } catch (...) {}
     }
@@ -1040,7 +1274,8 @@ bool UiController::savePrefs(const std::string& path, const Prefs& p) {
         << "\nroi=" << p.roi.x << " " << p.roi.y << " " << p.roi.w << " " << p.roi.h
         << "\ndbg_gear=" << p.dbg_gear << "\ndbg_driving=" << p.dbg_driving << "\ndbg_night=" << p.dbg_night << "\nstart_settings=" << (p.start_settings ? 1 : 0) << "\nstart_last=" << (p.start_last ? 1 : 0) << "\nlast_mode=" << modeName(p.last_mode) << "\ncam_fill=" << (p.cam_fill ? 1 : 0) << "\ncam_mirror=" << (p.cam_mirror ? 1 : 0) << "\ncam_flip=" << (p.cam_flip ? 1 : 0)
         << "\ncam_zoom=" << p.cam_zoom << "\ncam_center=" << p.cam_cx << " " << p.cam_cy << "\ntheme=" << p.theme << "\nsplit_drag=" << (p.split_drag ? 1 : 0) << "\n";
-      if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n"; }
+      if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n";
+      if (p.audio_relay >= 0) f << "audio_relay=" << p.audio_relay << "\n"; }
     // Durable replace: the data must be on the card BEFORE the rename, otherwise a power cut right after a settings change can leave a
     // renamed-but-empty prefs file (all settings lost). Then the directory entry is synced too.
     { int fd = ::open(tmp.c_str(), O_RDONLY); if (fd >= 0) { ::fsync(fd); ::close(fd); } }
