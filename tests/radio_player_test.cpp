@@ -2,14 +2,17 @@
 // http(s) URLs are accepted. No network: a GStreamer test source stands in for the stream (RadioPlayer::test_head).
 // Built by CMake as radio-player-test (needs only GStreamer). Prints ALL PASSED.
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 #include <gst/gst.h>
 #include "../src/radio/RadioPlayer.h"
+#include "../src/radio/StreamUrl.h"
 using radio::RadioPlayer;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -118,6 +121,46 @@ int main(int argc, char** argv) {
     {
         RadioPlayer p; p.stop(); p.stop();
         RadioPlayer q; q.test_head = kLive; q.play("test"); sleepMs(50);
+    }
+
+    // The Uniqlock station: the fixed token is a valid station URL (a path is not); tracks are listed, night/day/special are told apart; the player plays one local
+    // track after another from music_dir (the files here are short WAV data named .mp3: the decoder goes by content), keeping the truck's stream open between them.
+    {
+        CHECK(RadioPlayer::validUrl(radio::kUniqlockUrl) && !RadioPlayer::validUrl("uniqlock://other") && !RadioPlayer::validUrl("uniqlock:///etc/passwd"));
+        char tmpl[] = "/tmp/uniqlock-test-XXXXXX"; const std::string dir = mkdtemp(tmpl);
+        for (const char* n : {"00 - Season 1", "01 - Season 1", "Night - 01 - Season 2", "Special - Hour - Season 2"}) {
+            FILE* f = std::fopen((dir + "/" + n + ".mp3").c_str(), "wb"); CHECK(f);
+            const uint32_t data = 48000 * 4, riff = 36 + data, fmt = 16, rate = 48000, brate = 48000 * 4; const uint16_t pcm = 1, ch = 2, align = 4, bits = 16;   // 1 s of 48 kHz stereo
+            std::fwrite("RIFF", 1, 4, f); std::fwrite(&riff, 4, 1, f); std::fwrite("WAVEfmt ", 1, 8, f); std::fwrite(&fmt, 4, 1, f); std::fwrite(&pcm, 2, 1, f); std::fwrite(&ch, 2, 1, f);
+            std::fwrite(&rate, 4, 1, f); std::fwrite(&brate, 4, 1, f); std::fwrite(&align, 2, 1, f); std::fwrite(&bits, 2, 1, f); std::fwrite("data", 1, 4, f); std::fwrite(&data, 4, 1, f);
+            std::vector<int16_t> z(48000 * 2, 1000); std::fwrite(z.data(), 2, z.size(), f); std::fclose(f);
+        }
+        const auto t = RadioPlayer::listTracks(dir); CHECK(t.size() == 4);
+        std::string last; bool day_ok = true, night_ok = true, alt = true;
+        for (int i = 0; i < 40; ++i) {
+            const std::string d = RadioPlayer::pickTrack(t, false, last), n = RadioPlayer::pickTrack(t, true, "");
+            day_ok = day_ok && d.find("Season 1") != std::string::npos; night_ok = night_ok && n.find("Night - 01") != std::string::npos; alt = alt && d != last; last = d;
+        }
+        CHECK(day_ok && night_ok && alt);                                                  // day = plain tracks only, never "Special"; no immediate repeat
+        CHECK(RadioPlayer::pickTrack({}, false, "").empty());
+        // plan(): a minute track from the clock's second to its end; in the first 30 s of an hour the jingle; night and day pools
+        {
+            auto g = RadioPlayer::plan(t, 14, 7, 23.5, ""); CHECK(g.path.find("Season 1") != std::string::npos && g.start == 23.5 && g.stop == 60.0);
+            g = RadioPlayer::plan(t, 14, 0, 4.25, ""); CHECK(g.path.find("Special") != std::string::npos && g.start == 4.25 && g.stop == RadioPlayer::kJingleEnd);
+            g = RadioPlayer::plan(t, 14, 0, 31.0, ""); CHECK(g.path.find("Special") == std::string::npos && g.start == 31.0);     // the jingle is over: back to the minute music
+            g = RadioPlayer::plan(t, 14, 30, 2.0, ""); CHECK(g.path.find("Special") == std::string::npos);                       // only at minute 0
+            g = RadioPlayer::plan(t, 23, 5, 10.0, ""); CHECK(g.path.find("Night") != std::string::npos);
+            g = RadioPlayer::plan(t, 5, 59, 59.9, ""); CHECK(g.path.find("Night") != std::string::npos && g.start < 60.0);
+            g = RadioPlayer::plan({}, 14, 7, 1.0, ""); CHECK(g.path.empty());
+            std::vector<std::string> day{"/x/00 - Season 1.mp3"}; g = RadioPlayer::plan(day, 0, 0, 3.0, ""); CHECK(g.path == day[0]);   // no jingle installed: plain music
+        }
+        Probe pr; RadioPlayer p; pr.wire(p); p.music_dir = dir; p.clock_sync = false; p.play(radio::kUniqlockUrl);
+        for (int i = 0; i < 400 && pr.chunks < 160; ++i) sleepMs(20);                      // real time: 160 chunks = 3.2 s = three 1 s tracks
+        CHECK(pr.chunks >= 160);
+        CHECK(pr.starts >= 3 && pr.stops == 0);                                            // a new start per track (as for a station switch), but the stream is never closed between them
+        CHECK(pr.bad == 0 && pr.ti().rfind("Uniqlock: ", 0) == 0);
+        p.stop(); CHECK(pr.stops == 1);
+        std::system(("rm -rf '" + dir + "'").c_str());
     }
 
     std::printf(fails ? "FAILED: %d\n" : "ALL PASSED\n", fails);
