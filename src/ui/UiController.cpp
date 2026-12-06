@@ -2,7 +2,9 @@
 #include "UiController.h"
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <algorithm>
@@ -326,28 +328,12 @@ void UiController::parkSyncTickLocked(int64_t now) {
 }
 
 bool UiController::doorNearTickLocked(int64_t now) {
-    if (!doorWidgetShown()) { door_near_read_ms_ = 0; return false; }
-    if (now - door_near_read_ms_ < 1000) return false;
-    door_near_read_ms_ = now;
-    bool have = false; std::string name, label, state, autov; int ft = 0;
-    struct stat st;
-    if (::stat(cfg_.doors_status_path.c_str(), &st) == 0 && ::time(nullptr) - st.st_mtime <= 30) {
-        std::ifstream f(cfg_.doors_status_path); std::string line;
-        while (std::getline(f, line)) {
-            const size_t e = line.find('=');
-            if (e == std::string::npos) continue;
-            const std::string k = line.substr(0, e), v = line.substr(e + 1);
-            if (k == "name" && v.size() <= 24) name = v;
-            else if (k == "label" && v.size() <= 40) label = v;
-            else if (k == "state" && v.size() <= 12) state = v;
-            else if (k == "auto" && v.size() <= 8) autov = v;
-            else if (k == "dist_m") { try { ft = (int)std::lround(std::stod(v) * 3.28084); } catch (...) {} }
-        }
-        have = !name.empty();
-    }
+    if (!doorWidgetShown()) return false;
+    const bool have = door_fd_ >= 0 && door_in_have_ && now - door_in_ms_ <= 20000;      // a service that stopped talking (the script sends its state every 5 s) is as gone as one that disconnected
+    const std::string name = have ? door_in_name_ : "", label = have ? door_in_label_ : "", state = have ? door_in_state_ : "";
+    std::string autov = have ? door_in_auto_ : ""; const int ft = have ? door_in_ft_ : 0;
     if (have && state != door_near_state_ && door_busy_until_ms_ > now && state != "") door_busy_until_ms_ = 0;      // the watcher reported a new state: no longer "working"
     if (now < door_auto_hold_until_ms_) autov = door_near_auto_;                          // just pressed: the watcher needs a moment to act on it
-    if (!have) autov.clear();
     const bool busy = now < door_busy_until_ms_;
     const bool changed = have != door_have_ || autov != door_near_auto_ || label != door_near_label_ || name != door_near_name_ || state != door_near_state_ || std::abs(ft - door_near_ft_) >= 5 || busy != door_busy_shown_;
     door_busy_shown_ = busy;
@@ -356,6 +342,74 @@ bool UiController::doorNearTickLocked(int64_t now) {
     door_near_name_ = name; door_near_label_ = label; door_near_state_ = state; door_near_ft_ = ft; door_near_auto_ = autov;
     if (had != have && stripWanted()) applyLayoutOnlyLocked();                          // the window grows by the strip when a door comes near, and shrinks when it goes
     return changed;
+}
+
+// ---- the door service's socket ----
+// aa-bridge-door pushes "near\t<name>\t<label>\t<state>\t<auto>\t<dist_m>" (or just "near": no door is near) whenever it changes and at least every 5 s; the bridge sends
+// "skip|unskip|open|close <door>" for the pane's buttons, "cancel <door>" for the prompt's Cancel, and "fix<TAB>lat<TAB>lon" (the truck's position, every 0.5 s while fresh). A dropped connection means the service is gone (nothing is shown).
+void UiController::doorSocketOpen() {
+    if (cfg_.door_socket_path.empty()) return;
+    sockaddr_un a{}; a.sun_family = AF_UNIX;
+    if (cfg_.door_socket_path.size() >= sizeof a.sun_path) { std::cerr << "[Ui] door socket path too long: " << cfg_.door_socket_path << std::endl; return; }
+    std::memcpy(a.sun_path, cfg_.door_socket_path.c_str(), cfg_.door_socket_path.size() + 1);
+    ::unlink(cfg_.door_socket_path.c_str());                                    // one left by a crash (the file is on a tmpfs, but the bridge can restart without a reboot) must not block the bind
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0 || ::bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 2) != 0) { std::cerr << "[Ui] cannot listen on " << cfg_.door_socket_path << ": " << std::strerror(errno) << std::endl; if (fd >= 0) ::close(fd); return; }
+    ::chmod(cfg_.door_socket_path.c_str(), 0660);                               // root's door service only (the control fifo is for everyone, this one can open a gate)
+    door_listen_fd_ = fd;
+}
+void UiController::doorSocketClose() {
+    std::lock_guard<std::mutex> l(m_);
+    if (door_fd_ >= 0) { ::close(door_fd_); door_fd_ = -1; }
+    if (door_listen_fd_ >= 0) { ::close(door_listen_fd_); door_listen_fd_ = -1; ::unlink(cfg_.door_socket_path.c_str()); }
+    door_in_have_ = false;
+}
+void UiController::doorDropLocked(const char* why) {
+    std::cout << "[Ui] door service disconnected (" << why << ")" << std::endl;
+    if (door_fd_ >= 0) ::close(door_fd_);
+    door_fd_ = -1; door_in_have_ = false; door_rx_.clear();
+}
+void UiController::doorAcceptLocked() {
+    const int c = ::accept4(door_listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (c < 0) return;
+    if (door_fd_ >= 0) ::close(door_fd_);                                       // a newer connection replaces the old one (a restarted service)
+    door_fd_ = c; door_rx_.clear(); door_in_have_ = false; door_fix_ms_ = 0;      // (the position goes again at once)
+    std::cout << "[Ui] door service connected" << std::endl;
+}
+void UiController::doorReadLocked() {
+    if (door_fd_ < 0) return;
+    char tmp[512];
+    for (;;) {
+        const ssize_t n = ::read(door_fd_, tmp, sizeof tmp);
+        if (n > 0) { door_rx_.append(tmp, (size_t)n); if (door_rx_.size() > 4096) { doorDropLocked("too much unread data"); return; } continue; }
+        if (n == 0) { doorDropLocked("closed"); return; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) { doorDropLocked(std::strerror(errno)); return; }
+        break;
+    }
+    size_t nl;
+    while ((nl = door_rx_.find('\n')) != std::string::npos) { const std::string line = door_rx_.substr(0, nl); door_rx_.erase(0, nl + 1); doorLineLocked(line); }
+}
+void UiController::doorLineLocked(const std::string& line) {
+    std::vector<std::string> f; size_t p = 0;
+    for (;;) { const size_t t = line.find('\t', p); f.push_back(line.substr(p, t == std::string::npos ? std::string::npos : t - p)); if (t == std::string::npos) break; p = t + 1; }
+    if (f[0] != "near") return;                                                 // (unknown lines are ignored: a newer script may say more)
+    door_in_ms_ = nowMs();
+    if (f.size() < 6 || f[1].empty() || f[1].size() > 24 || f[2].size() > 40 || f[3].size() > 12 || f[4].size() > 8) { door_in_have_ = false; return; }
+    door_in_name_ = f[1]; door_in_label_ = f[2]; door_in_state_ = f[3]; door_in_auto_ = f[4]; door_in_ft_ = 0;
+    try { door_in_ft_ = (int)std::lround(std::stod(f[5]) * 3.28084); } catch (...) {}
+    door_in_have_ = true;
+}
+// The truck's position, pushed to the door service every 5 s while it is fresh: its geofence needs only this (no database, and no dependence on the telemetry settings that fill one).
+void UiController::doorFixTickLocked(int64_t now) {
+    if (door_fd_ < 0 || !veh_have_ || now - door_fix_ms_ < 500 || !veh_.lat.fresh(now, 10000) || !veh_.lon.fresh(now, 10000)) return;
+    door_fix_ms_ = now;
+    char b[96]; std::snprintf(b, sizeof b, "fix\t%.7f\t%.7f\n", veh_.lat.v, veh_.lon.v);
+    doorSendLocked(b);
+}
+bool UiController::doorSendLocked(const std::string& line) {
+    if (door_fd_ < 0) return false;                                             // no service: the button does nothing (it never had anyone to act on it either)
+    return ::send(door_fd_, line.data(), line.size(), MSG_NOSIGNAL) == (ssize_t)line.size();
 }
 
 bool UiController::doorTickLocked(int64_t now) {
@@ -1182,21 +1236,21 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::DoorSkip:
         if (door_have_ && !door_near_auto_.empty()) {
             const bool undo = door_near_auto_ == "skipped";
-            std::ofstream(cfg_.door_request_path, std::ios::trunc) << door_near_name_ << (undo ? " unskip" : " skip") << "\n";
+            doorSendLocked(std::string(undo ? "unskip " : "skip ") + door_near_name_ + "\n");
             std::cout << "[Ui] door button: " << (undo ? "re-enable the automatic action of " : "skip the next automatic action of ") << door_near_name_ << std::endl;
-            door_near_auto_ = undo ? "armed" : "skipped"; door_auto_hold_until_ms_ = nowMs() + 3000;
+            door_near_auto_ = undo ? "armed" : "skipped"; door_auto_hold_until_ms_ = nowMs() + 1500;
         }
         break;
     case Intent::DoorToggle:
         if (door_have_ && (door_near_state_ == "open" || door_near_state_ == "closed")) {
-            std::ofstream(cfg_.door_request_path, std::ios::trunc) << door_near_name_ << " " << (door_near_state_ == "open" ? "close" : "open") << "\n";
+            doorSendLocked(std::string(door_near_state_ == "open" ? "close " : "open ") + door_near_name_ + "\n");
             std::cout << "[Ui] door button: " << (door_near_state_ == "open" ? "close " : "open ") << door_near_name_ << std::endl;
             door_busy_until_ms_ = nowMs() + 15000;                                  // "working" until the watcher reports a new state (or 15 s)
         }
         break;
     case Intent::DoorCancel:
         if (!door_name_.empty()) {
-            std::ofstream(cfg_.door_cancel_path, std::ios::trunc) << door_name_ << "\n";
+            doorSendLocked("cancel " + door_name_ + "\n");
             std::cout << "[Ui] door prompt: " << door_name_ << " CANCELLED by the user" << std::endl;
             door_name_.clear(); door_shown_s_ = -1;
         }
@@ -1467,24 +1521,30 @@ void UiController::loop() {
     int fd = -1;
     if (::mkfifo(cfg_.control_fifo.c_str(), 0666) == 0) fd = ::open(cfg_.control_fifo.c_str(), O_RDWR | O_NONBLOCK);   // O_RDWR: no EOF when writers close
     else std::cerr << "[Ui] cannot create control fifo " << cfg_.control_fifo << std::endl;
+    doorSocketOpen();
     std::string buf;
     while (run_) {
-        if (fd >= 0) {
-            pollfd pfd{fd, POLLIN, 0};
-            if (::poll(&pfd, 1, viz_fast_ ? 20 : 50) > 0) {
-                char tmp[256]; ssize_t n = ::read(fd, tmp, sizeof tmp);
-                if (n > 0) {
-                    buf.append(tmp, (size_t)n);
-                    size_t nl;
-                    while ((nl = buf.find('\n')) != std::string::npos) {
-                        std::string line = buf.substr(0, nl); buf.erase(0, nl + 1);
-                        if (!line.empty()) { std::cout << "[Ui] command: " << line << std::endl; command(line); }
-                    }
+        pollfd pf[3]; int np = 0, ifd = -1, il = -1, ic = -1;
+        if (fd >= 0) { pf[ifd = np++] = {fd, POLLIN, 0}; }
+        if (door_listen_fd_ >= 0) { pf[il = np++] = {door_listen_fd_, POLLIN, 0}; }
+        if (door_fd_ >= 0) { pf[ic = np++] = {door_fd_, POLLIN, 0}; }                 // (only this thread changes the descriptors)
+        if (np == 0) usleep(viz_fast_ ? 20000 : 50000);                               // (a moving visualiser: wake often enough for ~15 redraws a second)
+        else if (::poll(pf, (nfds_t)np, viz_fast_ ? 20 : 50) <= 0) { for (int i = 0; i < np; ++i) pf[i].revents = 0; }
+        if (ifd >= 0 && (pf[ifd].revents & POLLIN)) {
+            char tmp[256]; ssize_t n = ::read(fd, tmp, sizeof tmp);
+            if (n > 0) {
+                buf.append(tmp, (size_t)n);
+                size_t nl;
+                while ((nl = buf.find('\n')) != std::string::npos) {
+                    std::string line = buf.substr(0, nl); buf.erase(0, nl + 1);
+                    if (!line.empty()) { std::cout << "[Ui] command: " << line << std::endl; command(line); }
                 }
             }
-        } else usleep(viz_fast_ ? 20000 : 50000);                                // (a moving visualiser: wake often enough for ~15 redraws a second)
+        }
         flushPrefs(false);
         std::lock_guard<std::mutex> l(m_);
+        if (il >= 0 && (pf[il].revents & POLLIN)) doorAcceptLocked();
+        if (ic >= 0 && door_fd_ >= 0 && (pf[ic].revents & (POLLIN | POLLHUP | POLLERR))) doorReadLocked();
         int64_t now = nowMs();
         reshapeTickLocked(now);
         zoomLagTickLocked(now);
@@ -1513,6 +1573,7 @@ void UiController::loop() {
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
         if (doorTickLocked(now)) changed = true;
+        doorFixTickLocked(now);
         if (doorNearTickLocked(now)) changed = true;
         parkSyncTickLocked(now);
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
@@ -1528,6 +1589,7 @@ void UiController::loop() {
         else if (!comp_->uiBlender() && now - last_overlay_push_ > 1000) { repushOverlayLocked(); last_overlay_push_ = now; }                  // 1 Hz keepalive keeps the live compositor pad fed (no re-render)
     }
     if (fd >= 0) ::close(fd);
+    doorSocketClose();
 }
 
 void UiController::writeStatusLocked() {

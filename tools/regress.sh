@@ -44,6 +44,7 @@ run radiostations timeout 60 $Q ./radio-stations-test
 run radiocontroller timeout 120 $Q ./radio-controller-test
 run panecontent timeout 60 $Q ./pane-content-test
 run radioui timeout 180 $Q ./radio-ui-test
+echo "door: $(cd .. && python3 -I tests/door_test.py 2>&1 | tail -1)"
 echo "stations-helper: $(cd .. && python3 -I tests/stations_helper_test.py 2>&1 | tail -1)"
 run callbridge timeout 120 $Q ./callbridge-test
 run bpm     timeout 60 $Q ./bpm-test
