@@ -48,6 +48,7 @@ enum Id : int {
     ID_WIFI_NET0 = 230, ID_WIFI_FORGET0 = 240,                          // ... +4: Connect / Forget for the networks found by the scan
     ID_KEY_BKSP = 250, ID_KEY_SHIFT, ID_KEY_SYM, ID_KEY_SHOW, ID_KEY_GO,   // the password keyboard
     ID_KEY0 = 300,                                                      // ID_KEY0 + c: the key that types the ASCII character c (32..126)
+    ID_MODE_VIZ = 700,                                                  // the full-screen visualiser
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
     ID_RADIO_OPEN = 450, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458,  /* no visible button: a hit area over the station tile opens the Radio page */ ID_PHONES_FORGET = 460,
@@ -128,6 +129,8 @@ struct Model {
     bool wifi_show = false;
     // Internet radio (config radio_enable): the pane controls, and the Radio page (Settings > Radio, or Max on the Radio pane)
     struct RadioRow { std::string name; bool playing = false; };
+    bool viz_main = false;                // the visualiser is the main picture (instead of Android Auto)
+    bool viz_available = false;           // dance clips are installed (viz_dir): the visualiser button shows
     bool radio_available = false;         // a radio is present (radio_enable and its player is running)
     int radio_phase = 0;                  // 0 idle, 1 connecting, 2 playing, 3 error
     std::string radio_name, radio_title, radio_msg;   // the station selected (or last played), what the stream says is playing, one line of status
@@ -142,6 +145,7 @@ struct Model {
     int radio_page = 0, radio_pages = 1;
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
+    std::string stream_line;              // Debug readout, fourth line (audio streaming to the truck)
     std::string info_line;                // Debug readout, third line (camera format, CPU temperature, phone link)
     std::string build;                    // build tag shown in the footers (from /etc/aa-bridge-build, written by the deploy script)
     bool light = false;                   // effective appearance (Prefs::theme resolved with the night state)
@@ -152,7 +156,7 @@ struct Model {
 };
 
 struct Intent {
-    enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
+    enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetMain, SetCorner, SetSize, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
                 ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, OpenRadio, MediaKey, RadioStep, PhoneSwitch, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
@@ -172,6 +176,7 @@ public:
     // Draw everything for the current state into `c` (cleared first) and rebuild the hit areas.
     void render(Canvas& c, const Model& m, int64_t now_ms);
     const std::vector<UiButton>& buttons() const { return buttons_; }
+    bool selected(int id) const { for (const auto& w : widgets_) if (w.id == id) return w.selected; return false; }   // a widget on screen is drawn as selected (tests, diagnostics)
     Rect contentBounds(const Canvas& c) const { return c.contentBounds(); }
 
     // True when the big full-window overlay layer is needed. False = only the small right-edge strip (handleRect) has content, so the cheap

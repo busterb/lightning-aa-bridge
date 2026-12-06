@@ -46,6 +46,9 @@ run panecontent timeout 60 $Q ./pane-content-test
 run radioui timeout 180 $Q ./radio-ui-test
 echo "stations-helper: $(cd .. && python3 -I tests/stations_helper_test.py 2>&1 | tail -1)"
 run callbridge timeout 120 $Q ./callbridge-test
+run bpm     timeout 60 $Q ./bpm-test
+run viz     timeout 120 $Q ./viz-test
+run vizui   timeout 120 $Q ./viz-ui-test
 run callsim timeout 90 $Q ./callsim-test
 run silence  timeout 120 $Q ./silence-test $C/md_cert.pem $C/md_key.pem
 echo "wifiwatch: $(cd .. && g++ -std=c++17 -pthread -Isrc tests/wifiwatch_test.cpp -o /tmp/wifiwatch_test && /tmp/wifiwatch_test 2>&1 | tail -1)"

@@ -34,7 +34,7 @@ static const Menu::Pal kLight{
 #define kChip (P_->chip)
 #define kWarm (P_->warm)
 
-enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO, ICON_PLAY, ICON_STOP, ICON_MIN, ICON_PREV, ICON_NEXT, ICON_PAUSE, ICON_PHONE };
+enum Icon { ICON_NONE, ICON_AA, ICON_CAM, ICON_SPLIT, ICON_PIP, ICON_GEAR, ICON_MAX, ICON_CLOSE, ICON_FIT, ICON_FILL, ICON_MIRROR, ICON_FLIP, ICON_ZOOM, ICON_ZONE, ICON_PRECOND, ICON_RESET, ICON_ENERGY, ICON_RADIO, ICON_PLAY, ICON_STOP, ICON_MIN, ICON_PREV, ICON_NEXT, ICON_PAUSE, ICON_PHONE, ICON_VIZ };
 enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 4 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -196,6 +196,7 @@ void Menu::build(const Model& m, int64_t now) {
             struct B { int id; int ic; Mode md; bool isMode; bool divBefore; };
             std::vector<B> bs = {{ID_MODE_AA, ICON_AA, Mode::FullAA, true, false}};
             if (m.camera_enabled) bs.push_back({ID_MODE_CAM, ICON_CAM, Mode::FullCam, true, false});      // camera_enable=0: no full-screen camera
+            if (m.viz_available) bs.push_back({ID_MODE_VIZ, ICON_VIZ, Mode::FullAA, false, false});          // dance clips installed: the visualiser takes the place of Android Auto
             if (m.camera_enabled || m.pane_energy || m.pane_radio) {       // window and split need a second pane: the camera, the Energy panel or the Radio panel
                 bs.push_back({ID_MODE_PIP, ICON_PIP, Mode::Pip, true, true});
                 bs.push_back({ID_MODE_SPLIT, ICON_SPLIT, Mode::Split, true, false});
@@ -208,6 +209,8 @@ void Menu::build(const Model& m, int64_t now) {
             auto paneSel = [&](int id) {                                    // Window / Split: the icon of what the pane shows is lit
                 if (!swapsPane(m)) return false;
                 return id == ID_MODE_ENERGY ? m.pane_energy : id == ID_RADIO_OPEN ? m.pane_radio : id == ID_MODE_CAM ? !m.pane_energy && !m.pane_radio : false; };
+            const bool mainShown = m.mode == Mode::FullAA || m.mode == Mode::Pip || m.mode == Mode::Split;                // the main picture (Android Auto or the visualiser) is on screen
+            const bool vizLit = m.viz_main && mainShown, aaLit = !m.viz_main && mainShown;
             const int n = (int)bs.size(), bw = S(60), divh = S(12), gp = (pc || en || rd) ? S(5) : S(6);
             int ndiv = 0; for (const auto& b : bs) if (b.divBefore) ++ndiv;
             int bh = (R.h - S(12) - (n - 1) * gp - ndiv * divh) / n; bh = std::min(bh, S(56));
@@ -215,7 +218,7 @@ void Menu::build(const Model& m, int64_t now) {
             pill_divs_.clear();
             for (int i = 0; i < n; ++i) {
                 if (bs[i].divBefore) { pill_divs_.push_back({x + S(10), y + divh / 2 - S(1), bw - S(20), std::max(1, S(2))}); y += divh; }
-                add(bs[i].id, {x, y, bw, bh}, "", 0, bs[i].id == ID_PRECOND ? m.precond != 0 : paneSel(bs[i].id) || (bs[i].isMode && m.mode == bs[i].md), true, bs[i].ic, ST_PILL);
+                add(bs[i].id, {x, y, bw, bh}, "", 0, bs[i].id == ID_PRECOND ? m.precond != 0 : bs[i].id == ID_MODE_VIZ ? vizLit : bs[i].id == ID_MODE_AA ? aaLit : paneSel(bs[i].id) || (bs[i].isMode && m.mode == bs[i].md), true, bs[i].ic, ST_PILL);
                 y += bh + gp;
             }
         }   // no pill: nothing at all on the edge (a touch anywhere brings it back)
@@ -395,7 +398,7 @@ void Menu::buildRows(const Model& m, bool settings) {
         section("EXPERIMENTS");
         row("Split divider drag", "Drag the line between the panes", {{ID_DBG_SPLITDRAG_OFF, "Off", !p.split_drag, true}, {ID_DBG_SPLITDRAG_ON, "On", p.split_drag, true}});
         section("VEHICLE REPORTS");
-        readout_ = {ix, y, iw, S(24) * 3 + S(20)}; y += readout_.h + S(8);
+        readout_ = {ix, y, iw, S(24) * 4 + S(12)}; y += readout_.h + S(8);
         section("RECOVERY");
         {   // Reboot Pi | Restart bridge, right-aligned; first tap arms ("Tap again" for 3 s), second fires
             int right = ix + iw;
@@ -514,6 +517,15 @@ void Menu::drawIcon(Canvas& c, int icon, const Rect& area, Color fg, double alph
         c.fillTriangle(X(0.42), Y(0.90), X(0.74), Y(0.44), X(0.50), Y(0.44), col);
         c.fillTriangle(X(0.26), Y(0.56), X(0.50), Y(0.56), X(0.50), Y(0.44), col);
         c.fillTriangle(X(0.50), Y(0.44), X(0.74), Y(0.44), X(0.50), Y(0.56), col);
+        break; }
+    case ICON_VIZ: {       // a dancer: head, torso, one arm up and one out, a bent knee
+        const double th = t * 1.5;
+        c.fillRoundRect(R(0.41, 0.06, 0.18, 0.18), u * 0.09, col);
+        c.line(X(0.50), Y(0.30), X(0.48), Y(0.58), th, col);
+        c.line(X(0.50), Y(0.35), X(0.78), Y(0.13), th, col);
+        c.line(X(0.50), Y(0.38), X(0.20), Y(0.52), th, col);
+        c.line(X(0.48), Y(0.58), X(0.30), Y(0.92), th, col);
+        c.line(X(0.48), Y(0.58), X(0.72), Y(0.74), th, col); c.line(X(0.72), Y(0.74), X(0.80), Y(0.93), th, col);
         break; }
     case ICON_PLAY: c.fillTriangle(X(0.30), Y(0.18), X(0.30), Y(0.82), X(0.82), Y(0.50), col); break;
     case ICON_STOP: c.fillRoundRect(R(0.22, 0.22, 0.56, 0.56), u * 0.08, col); break;
@@ -1153,6 +1165,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
             c.text(readout_.x + S(18), readout_.y + S(12) + S(12), m.truck_line1.empty() ? "no sensor data yet" : m.truck_line1, S(19), kText, Font::Regular);
             c.text(readout_.x + S(18), readout_.y + S(12) + S(36), m.truck_line2, S(19), kText, Font::Regular);
             c.text(readout_.x + S(18), readout_.y + S(12) + S(60), m.info_line, S(19), kText, Font::Regular);
+            c.text(readout_.x + S(18), readout_.y + S(12) + S(84), m.stream_line, S(19), kText, Font::Regular);
         }
         {   // footer: status dots (Settings) or the recovery hint (Debug), build tag on the right
             const int fy = card_.y + card_.h - S(36);
@@ -1230,7 +1243,8 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_KEY_SHOW: it.kind = Intent::WifiShow; break;
     case ID_KEY_GO: it.kind = Intent::WifiGo; break;
     case ID_DEBUG: screen_ = Screen::Debug; it.kind = Intent::OpenDebug; break;
-    case ID_MODE_AA: setMode(Mode::FullAA); break;
+    case ID_MODE_AA: if (m.viz_main) { it.kind = Intent::SetMain; it.i = 0; } else setMode(Mode::FullAA); break;     // with the visualiser as the main picture this switches back to Android Auto
+    case ID_MODE_VIZ: it.kind = Intent::SetMain; it.i = 1; break;
     case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon shows the camera in the pane (and hides the panels)
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
     case ID_MODE_PIP: setMode(Mode::Pip); break;

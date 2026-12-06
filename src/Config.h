@@ -66,6 +66,9 @@ struct Config {
     // STAGED (default 0 = not shown): a "precondition battery for fast charging" toggle on the pill. Nothing is sent to the vehicle yet - the real trigger message has to be
     // captured from Google Maps first. With 1 the button appears and its on/off state is tracked and logged.
     bool precondition_button   = false;
+    std::string viz_dir        = "/opt/aa-bridge/viz";   // H.264 .mp4 dance clips for the visualiser, which can replace Android Auto as the main picture; the button shows only when the folder holds clips
+    std::string uniqlock_dir   = "/opt/aa-bridge/music";   // Uniqlock's music as .mp3 files (tools/uniqlock-music-convert.sh); when it holds some, "Uniqlock" is a radio station
+    bool viz_hud               = true;   // a small badge in the visualiser's top-left corner: mood, tempo, frame rate
     bool obd_enable            = false;   // OBD-II poller (vLinker FS on USB serial) + the Energy page in the strip (beta)
     std::string obd_port;                 // serial device, or "bt:AA:BB:CC:DD:EE:FF[/channel]" for a paired Bluetooth Classic ELM327; empty = first /dev/serial/by-id/*
     int  obd_baud              = 115200;
@@ -269,6 +272,9 @@ struct Config {
             else if (key == "camera_fps") c.camera_fps = std::stoi(val);
             else if (key == "split_probe_s") c.split_probe_s = std::stoi(val);
             else if (key == "precondition_button") c.precondition_button = (val == "1" || val == "true");
+            else if (key == "viz_dir") c.viz_dir = val;
+            else if (key == "uniqlock_dir") c.uniqlock_dir = val;
+            else if (key == "viz_hud") c.viz_hud = (val == "1" || val == "true");
             else if (key == "obd_enable") c.obd_enable = (val == "1" || val == "true");
             else if (key == "obd_port") c.obd_port = val;
             else if (key == "obd_baud") c.obd_baud = std::stoi(val);

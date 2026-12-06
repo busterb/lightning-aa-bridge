@@ -152,6 +152,16 @@ int main() {
         AvRelay r2; Truck t2; r2.setRadioDuckPct(15); t2.attach(r2); r2.controlFromTruck(17, std::string("\x08\x01", 2)); r2.radioData(1, pcmL, nL); CHECK(t2.data[0] == 0);   // no radio playing: nothing sent
     }
 
+    // 8. The Debug page line: source, format, rate (the rate needs two samples)
+    {
+        std::vector<int16_t> pcm(1920, 100); const uint8_t* p = (const uint8_t*)pcm.data(); const size_t n = pcm.size() * 2;
+        AvRelay r; Truck t; t.attach(r);
+        CHECK(r.streamLine().find("Audio none") == 0 && r.streamLine().find("Mic off") != std::string::npos);
+        CHECK(r.radioStart()); r.streamLine(); for (int k = 0; k < 50; ++k) r.radioData(k, p, n); std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const std::string l = r.streamLine(); CHECK(l.find("Audio radio 48 kHz stereo") == 0 && l.find(" 0 kB/s") == std::string::npos);
+        r.phoneMicRequest(true); CHECK(r.streamLine().find("Mic open") != std::string::npos);
+    }
+
     std::printf(fails ? "FAILED: %d\n" : "ALL PASSED\n", fails);
     return fails ? 1 : 0;
 }

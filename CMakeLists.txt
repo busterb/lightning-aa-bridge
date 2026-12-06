@@ -64,6 +64,8 @@ include_directories(
 # New files used by UiController (trip/event/vehicle logic) are added HERE so no target is forgotten.
 set(AA_UI_SOURCES
     src/compositor/Compositor.cpp
+    src/viz/VizPlayer.cpp
+    src/viz/Hud.cpp
     src/ui/UiController.cpp
     src/obd/Obd.cpp
     src/ui/Menu.cpp
@@ -215,6 +217,24 @@ target_link_libraries(radio-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} 
 # Audio spectrum for the pane visualiser: header-only
 add_executable(spectrum-test tests/spectrum_test.cpp)
 target_link_libraries(spectrum-test pthread)
+
+# Visualiser clip player: decodes a folder of H.264 clips and paces them by a rate
+add_executable(viz-test tests/viz_test.cpp src/viz/VizPlayer.cpp)
+target_include_directories(viz-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(viz-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
+# The visualiser's corner badge: renders text once, blends it into I420 frames
+add_executable(viz-hud-test tests/viz_hud_test.cpp src/viz/Hud.cpp src/ui/Gfx.cpp src/ui/FontData.cpp)
+target_link_libraries(viz-hud-test pthread)
+
+# The visualiser mode through UiController: offered only with clips installed, starts / stops with the mode
+add_executable(viz-ui-test tests/viz_ui_test.cpp ${AA_UI_SOURCES})
+target_include_directories(viz-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(viz-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
+# Tempo of the playing audio (turn-signal sync): header-only
+add_executable(bpm-test tests/bpm_test.cpp)
+target_link_libraries(bpm-test pthread)
 
 # Second-pane content resolver (camera / Energy / Radio): header-only
 add_executable(pane-content-test tests/pane_content_test.cpp)

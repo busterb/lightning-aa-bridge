@@ -34,6 +34,8 @@
 #include "RadioControl.h"
 #include "MediaControl.h"
 #include "AudioLevels.h"
+#include "viz/Hud.h"
+#include "viz/VizPlayer.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -116,6 +118,7 @@ public:
 
     Mode mode() const { std::lock_guard<std::mutex> l(m_); return mode_; }
     Screen screen() const { std::lock_guard<std::mutex> l(m_); return menu_.screen(); }
+    bool buttonSelected(int id) const { std::lock_guard<std::mutex> l(m_); return menu_.selected(id); }
     Rect buttonRect(int id) const {                     // window-space rect of a widget currently on screen (tests, diagnostics); empty if none
         std::lock_guard<std::mutex> l(m_);
         for (const auto& b : menu_.buttons()) if (b.id == id) return b.rect;
@@ -154,6 +157,10 @@ public:
     // Steering-wheel Next / Previous while the radio is on: the next / previous station in list order, wrapping. False (nothing done) when the radio is off: the key is the phone's then.
     bool radioStep(int dir);
     bool radioStepLocked(int dir);
+    void setTempo(std::function<float()> f) { std::lock_guard<std::mutex> l(m_); tempo_ = std::move(f); }   // tempo of what the truck plays (AvRelay), shown on the Debug page; 0 = no steady beat
+    void setVizMain(bool on) { std::lock_guard<std::mutex> l(m_); viz_main_ = on && viz_ok_; applyLocked(); }   // the visualiser takes the place of Android Auto in the full / window / split views
+    bool vizRunning() const { std::lock_guard<std::mutex> l(m_); return (bool)viz_; }   // the clip player is up (the visualiser is the main picture and shown)
+    void setStreamInfo(std::function<std::string()> f) { std::lock_guard<std::mutex> l(m_); stream_ = std::move(f); }   // one-line description of the audio streaming to the truck, shown on the Debug page
     void setAudioLevels(std::shared_ptr<AudioLevels> a) { std::lock_guard<std::mutex> l(m_); audio_ = std::move(a); }   // the spectrum of what the truck plays (AvRelay), for the pane visualiser
     void setMedia(std::shared_ptr<MediaControl> r) { std::lock_guard<std::mutex> l(m_); media_ = std::move(r); }   // the phone player's now-playing and keys (RawRelay); without it the panes keep showing the station
     void setRadio(std::shared_ptr<RadioControl> r) { std::lock_guard<std::mutex> l(m_); radio_ = std::move(r); }   // internet radio (config radio_enable); without it the pane and page stay out of the way
@@ -185,6 +192,9 @@ private:
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     struct RadioRow { std::string name, url; };
     std::shared_ptr<MediaControl> media_; unsigned media_serial_ = 0;
+    bool viz_ok_ = false, viz_main_ = false; Rect viz_rect_; std::vector<uint8_t> viz_frame_; std::array<int, 4> viz_win_{}; int64_t viz_rate_ms_ = 0;   // the visualiser: clips installed; the full output frame the clip is placed into; the window it fills
+    void vizSyncLocked();                                  // start / stop / resize the clip player to match the mode and the window
+    std::function<float()> tempo_; int tempo_shown_ = -1; int64_t tempo_ms_ = 0; std::function<std::string()> stream_; std::string stream_text_;      // Debug page tempo readout and when it was last sampled
     std::shared_ptr<AudioLevels> audio_; bool viz_active_ = false; std::atomic<bool> viz_fast_{false}; int64_t viz_ms_ = 0; float viz_lvl_[kBands] = {}, viz_peak_[kBands] = {};      // the pane visualiser: the truck audio's spectrum, redrawn at 30 Hz while it moves
     bool vizPaneLocked() const { return audio_ && paneRadio() && (mode_ == Mode::Pip || mode_ == Mode::Split) && menu_.screen() != Screen::Radio; }
     bool vizTickLocked(int64_t now);
@@ -301,6 +311,8 @@ private:
     void flushPrefs(bool force);
     std::atomic<bool> run_{false};
     std::thread thread_;
+    viz::Hud hud_; viz::VizPlayer::Mood viz_mood_ = viz::VizPlayer::Mood::Sleep; float viz_bpm_ = 0; long hud_frames_ = 0; int64_t hud_ms_ = 0;   // the visualiser's corner badge and what it shows
+    std::unique_ptr<viz::VizPlayer> viz_;                  // declared last: destroyed (thread joined) before the frame buffer and compositor it writes to
 };
 
 }  // namespace ui

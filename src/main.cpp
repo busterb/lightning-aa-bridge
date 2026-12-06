@@ -137,6 +137,8 @@ int main(int argc, char* argv[]) {
     // Touch: Sync 4 -> UiController -> menu | camera window | phone (coordinates remapped)
     if (av) av->spectrum().setEnabled(config.audio_visualizer);
     if (av && config.audio_visualizer) uictl->setAudioLevels(std::shared_ptr<ui::AudioLevels>(av, &av->spectrum()));   // the pane visualiser shows what the truck plays
+    if (av) uictl->setStreamInfo([av] { return av->streamLine(); });                     // Debug page: source, format, rate
+    if (av) uictl->setTempo([av] { return av->tempo().bpm(); });                       // Debug page shows the tempo of what the truck plays
     uictl->setPhoneTouchForwarder([&headunit](const TouchFrame& f) { headunit->injectTouchFrame(f); });
     BtBootstrap bt(config);
     if (config.bt_call_aa && av) {                                   // phone call audio over Android Auto: call bridge <-> the vehicle's GUIDANCE sink + microphone

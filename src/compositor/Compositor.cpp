@@ -245,7 +245,7 @@ public:
                 GST_BUFFER_DURATION(buf) = 5 * GST_SECOND;
                 gst_app_src_push_buffer(GST_APP_SRC(base_src_), buf);
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));      // fine enough for 15 fps dance clips (the visualiser pushes a frame per tick)
         }
     }
 
