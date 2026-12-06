@@ -7,7 +7,7 @@ Runs from a systemd timer and from the NetworkManager dispatcher (when the USB W
   * the adapter (iface=, default wlan1) is connected to an SSID listed in ssids= (an allowlist: empty/missing means "never")
   * no Android Auto session is running (the phone is connected), unless upload_during_session=1
 Per record (trips.db rows with up=0, oldest first): POST <url>/v1/ingest with Authorization: Bearer <token> and Idempotency-Key: <the record id>.
-  2xx or 409 (already stored) -> up=1 and the GPS track rows are deleted.  400 or 422 (the server says THIS document is bad) -> up=2 (kept, never retried) and carry on.
+  2xx or 409 (already stored) -> up=1 (the GPS track stays: the truck screen's trip map needs it).  400 or 422 (the server says THIS document is bad) -> up=2 (kept, never retried) and carry on.
   Anything else (401, 404, 5xx, redirects, no network, TLS failure ...) -> keep every file and stop; the next timer run retries.
   A wrong URL or token therefore never strands data. TLS verification is never disabled, redirects are never followed (the token would go along).
 The URL must be https:// (plain http only for 127.0.0.1/localhost/::1, for testing). The token is never logged.
@@ -325,9 +325,8 @@ def main():
         else:
             stopped = "HTTP %d on %s" % (code, r["id"]) if code else "no answer"
             break
-        with db:                                                    # one transaction: the status and the end of the GPS track together
+        with db:                                                    # the status only: the GPS track stays for the trip's map on the truck screen (the bridge keeps it within a size cap)
             db.execute("UPDATE records SET up = ? WHERE seq = ?", (up, r["seq"]))
-            db.execute("DELETE FROM track WHERE seq = ?", (r["seq"],))
         sent, bad = sent + (up == 1), bad + (up == 2)
     log("sent %d, rejected %d%s" % (sent, bad, ", stopped: " + stopped if stopped else ""))
 

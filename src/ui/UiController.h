@@ -57,6 +57,8 @@ public:
 
     // state inputs
     void setPhonePresent(bool v);
+    void setSyncFn(std::function<void()> f) { std::lock_guard<std::mutex> l(m_); sync_fn_ = std::move(f); }
+    void setDoorSound(std::function<void(bool opening)> f) { std::lock_guard<std::mutex> l(m_); door_sound_ = std::move(f); }   // the door prompt appeared: play the chime (must not block: it runs under the UI lock)
     void setUiConfigSender(std::function<void(int l, int r, int t, int b)> f) { std::lock_guard<std::mutex> l(m_); ui_config_cb_ = std::move(f); }   // asks the phone for a new UI region
     void reshapeReply();                                                                                                                      // the phone answered UpdateUiConfig
     void onPhoneVideo();
@@ -230,6 +232,23 @@ private:
     trip::TripView trip_view_; int trip_page_ = 0; bool trip_sel_ = false; std::string trip_sel_id_;
     std::function<bool(const std::string&, std::vector<trip::Point>&)> track_lookup_;                    // the Vehicle tab: everything on the sensor channel
     bool energyTabTickLocked(int64_t now);
+    // The gate / garage countdown prompt: `door <name> <seconds>` on the control FIFO (from aa-bridge-door watch) shows "Opening <name> in N s" with a Cancel button; Cancel writes
+    // cfg_.door_cancel_path (the watcher reads it before it opens anything). `door clear` removes the prompt. The bridge never opens a door itself.
+    std::function<void(bool opening)> door_sound_;
+    std::string door_name_, door_label_, door_verb_ = "Opening"; int64_t door_until_ms_ = 0; int door_shown_s_ = -1;   // `door <name> <seconds> [opening|closing]`
+    bool doorTickLocked(int64_t now);
+    // The nearest gate / garage opener, as aa-bridge-door writes it to cfg_.doors_status_path (key=value lines: name, state, dist_m, ts; ignored when older than 30 s). Read once a second
+    // while the combined Split pane (Energy + Radio) is up. The pane's button writes cfg_.door_request_path; the watcher does the rest.
+    bool doorNearTickLocked(int64_t now);
+    bool comboShown() const { return mode_ == Mode::Split && paneEnergy() && paneRadio(); }
+    bool stripWanted() const { return cfg_.door_widget && mode_ == Mode::Pip && paneEnergy() && paneRadio(); }      // the Energy + Radio window could show the door strip
+    bool stripShown() const { return stripWanted() && door_have_; }                                              // ... and does: a door is near (the window is taller by the strip then)
+    bool doorWidgetShown() const { return comboShown() || stripWanted(); }                                       // the status file is read for either
+    // In Park (gear 101) the filesystem is synced at once and every 30 s: the truck cuts the Pi's power some time after the ignition goes off. sync_fn_ is ::sync (tests replace it).
+    std::function<void()> sync_fn_; int64_t park_sync_ms_ = 0;
+    bool inParkLocked() const { return truck_gear_ == 101 || (truck_gear_ < 0 && !moving_); }   // before the truck has reported a gear: parked if it is not moving
+    void parkSyncTickLocked(int64_t now);
+    bool door_have_ = false; std::string door_near_name_, door_near_state_; int door_near_ft_ = 0; std::string door_near_auto_, door_near_label_; int64_t door_auto_hold_until_ms_ = 0; int64_t door_near_read_ms_ = 0, door_busy_until_ms_ = 0; bool door_busy_shown_ = false;
     bool toastTickLocked(int64_t now);                         // start the next toast / expire the current one; true when the picture needs a redraw
     struct ToastItem { std::string text; int level, icon, ms; };
     std::deque<ToastItem> toast_q_; std::string toast_text_; int toast_level_ = 0, toast_icon_ = 0; int64_t toast_until_ms_ = 0, toast_end_ms_ = 0;                     // plug-in debounce and the Charging auto-switch; true when the page needs a redraw

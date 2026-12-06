@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <algorithm>
 #include <cmath>
@@ -248,10 +249,10 @@ void UiController::fillEnergyLocked(Model& m) const {
     m.energy_big_b_label = "Wh/mi (30 s)";
     m.energy_big_b = !cons_.have ? "No data" : std::isnan(cons_.inst) ? "0" : cons_.inst < 0 ? "regen" : f0(cons_.inst);                   // 0 while stopped
     if (!pane) { m.wh_bars = cons_.bars; m.wh_avg = std::isnan(cons_.avg15) ? 0 : cons_.avg15; }
-    auto avgRow = [&](const char* label, double a) { Model::EnergyRow r; r.label = label; r.unit = "Wh/mi"; r.value = std::isnan(a) ? "" : f0(a); r.level = std::isnan(a) ? -1 : 0; m.energy_rows.push_back(r); };
-    avgRow("Average, last 5 mi", cons_.avg5); avgRow("Average, last 15 mi", cons_.avg15); avgRow("Average, last 30 mi", cons_.avg30);
+    auto avgRow = [&](const char* label, double a, int slot) { Model::EnergyRow r; r.label = label; r.slot = slot; r.unit = "Wh/mi"; r.value = std::isnan(a) ? "" : f0(a); r.level = std::isnan(a) ? -1 : 0; m.energy_rows.push_back(r); };
+    avgRow("Average, last 5 mi", cons_.avg5, 1); avgRow("Average, last 15 mi", cons_.avg15, 2); avgRow("Average, last 30 mi", cons_.avg30, 3);
     if (!std::isnan(cons_.avg15) && cons_.avg15 > 50 && s.energy_kwh.fresh(now, 20000)) {                                       // range left at the recent rate
-        Model::EnergyRow r; r.label = "Range at 15 mi average"; r.unit = "mi"; r.value = f0(s.energy_kwh.v * 1000.0 / cons_.avg15); m.energy_rows.push_back(r); }
+        Model::EnergyRow r; r.label = "Range at 15 mi average"; r.slot = 4; r.unit = "mi"; r.value = f0(s.energy_kwh.v * 1000.0 / cons_.avg15); m.energy_rows.push_back(r); }
     // rows
     row("Battery", s.soc, 5000, f1(s.soc.v), "%");
     row("Energy remaining", s.energy_kwh, 20000, f1(s.energy_kwh.v), "kWh");
@@ -289,6 +290,55 @@ void UiController::pushToast(const std::string& text, int level, int icon) {
         toast_q_.erase(it);
     }
     toast_q_.push_back({text, level, icon, level >= 2 ? cfg_.toast_fault_ms : cfg_.toast_ms});
+}
+
+void UiController::parkSyncTickLocked(int64_t now) {
+    if (truck_gear_ != 101) { park_sync_ms_ = 0; return; }                       // only a reported Park counts (an unknown gear does not)
+    if (park_sync_ms_ && now - park_sync_ms_ < 30000) return;
+    park_sync_ms_ = now;
+    std::cout << "[Ui] in Park: syncing the filesystem" << std::endl;
+    std::thread(sync_fn_ ? sync_fn_ : std::function<void()>([] { ::sync(); })).detach();        // sync() can take a while: never on the UI loop
+}
+
+bool UiController::doorNearTickLocked(int64_t now) {
+    if (!doorWidgetShown()) { door_near_read_ms_ = 0; return false; }
+    if (now - door_near_read_ms_ < 1000) return false;
+    door_near_read_ms_ = now;
+    bool have = false; std::string name, label, state, autov; int ft = 0;
+    struct stat st;
+    if (::stat(cfg_.doors_status_path.c_str(), &st) == 0 && ::time(nullptr) - st.st_mtime <= 30) {
+        std::ifstream f(cfg_.doors_status_path); std::string line;
+        while (std::getline(f, line)) {
+            const size_t e = line.find('=');
+            if (e == std::string::npos) continue;
+            const std::string k = line.substr(0, e), v = line.substr(e + 1);
+            if (k == "name" && v.size() <= 24) name = v;
+            else if (k == "label" && v.size() <= 40) label = v;
+            else if (k == "state" && v.size() <= 12) state = v;
+            else if (k == "auto" && v.size() <= 8) autov = v;
+            else if (k == "dist_m") { try { ft = (int)std::lround(std::stod(v) * 3.28084); } catch (...) {} }
+        }
+        have = !name.empty();
+    }
+    if (have && state != door_near_state_ && door_busy_until_ms_ > now && state != "") door_busy_until_ms_ = 0;      // the watcher reported a new state: no longer "working"
+    if (now < door_auto_hold_until_ms_) autov = door_near_auto_;                          // just pressed: the watcher needs a moment to act on it
+    if (!have) autov.clear();
+    const bool busy = now < door_busy_until_ms_;
+    const bool changed = have != door_have_ || autov != door_near_auto_ || label != door_near_label_ || name != door_near_name_ || state != door_near_state_ || std::abs(ft - door_near_ft_) >= 5 || busy != door_busy_shown_;
+    door_busy_shown_ = busy;
+    const bool had = door_have_;
+    door_have_ = have;
+    door_near_name_ = name; door_near_label_ = label; door_near_state_ = state; door_near_ft_ = ft; door_near_auto_ = autov;
+    if (had != have && stripWanted()) applyLayoutOnlyLocked();                          // the window grows by the strip when a door comes near, and shrinks when it goes
+    return changed;
+}
+
+bool UiController::doorTickLocked(int64_t now) {
+    if (door_name_.empty()) return false;
+    if (now >= door_until_ms_) { door_name_.clear(); door_shown_s_ = -1; return true; }
+    const int s = (int)((door_until_ms_ - now + 999) / 1000);
+    if (s == door_shown_s_) return false;
+    door_shown_s_ = s; return true;                                         // the countdown changed: redraw
 }
 
 bool UiController::toastTickLocked(int64_t now) {
@@ -333,8 +383,9 @@ void UiController::fillTripsLocked(Model& m) const {
     const char* dash = "\xe2\x80\x94";
     // tiles: the live (or latest) trip's distance and efficiency
     const trip::Record* t = nullptr; for (const auto& r : items) if (r.kind == trip::Record::TRIP) { t = &r; break; }
-    m.energy_big_a_label = t ? (t->end_reason == "in progress" ? "This trip" : "Last trip") : "Trips"; m.energy_big_a = t ? fmtd("%.1f", t->dist_km * 0.621371) + " mi" : dash;
-    m.energy_big_b_label = "mi/kWh"; m.energy_big_b = (t && t->mi_per_kwh() > 0) ? fmtd("%.1f", t->mi_per_kwh()) : dash;
+    // the two tiles say the same in the list and in a trip's detail: Distance (mi) and Efficiency (mi/kWh); only what trip they are about differs
+    m.energy_big_a_label = std::string("Distance") + (t ? (t->end_reason == "in progress" ? "  (this trip)" : "  (last trip)") : ""); m.energy_big_a = t ? fmtd("%.1f", t->dist_km * 0.621371) + " mi" : dash;
+    m.energy_big_b_label = "Efficiency"; m.energy_big_b = (t && t->mi_per_kwh() > 0) ? fmtd("%.1f", t->mi_per_kwh()) + " mi/kWh" : std::string(dash);
     m.energy_link = !trip_view_.have ? "Trip log: starting" : std::to_string(items.size()) + " records";
     auto row = [&](const char* label, const std::string& val, const char* unit = "", int level = 0) {
         Model::EnergyRow r; r.label = label; r.unit = unit; r.value = val; r.level = level; m.energy_rows.push_back(r); };
@@ -343,10 +394,12 @@ void UiController::fillTripsLocked(Model& m) const {
         if (sel) {
             const trip::Record& r = *sel; m.trip_detail = true;
             const bool live = r.end_reason == "in progress";
-            m.energy_big_a_label = (r.kind == trip::Record::TRIP ? "Trip  " : "Charge  ") + tripWhen(r);
+            m.energy_big_a_label = r.kind == trip::Record::TRIP ? "Distance" : "Energy added";      // the date is a row below, not squeezed into the tile
+            row("Started", tripWhen(r));
+            { const std::string f = flagsText(r.flags); if (!f.empty()) row("Notes", f, "", 2); }      // right under the date: the last rows are the ones that go when the screen is short
             if (r.kind == trip::Record::TRIP) {
                 m.energy_big_a = fmtd("%.1f", r.dist_km * 0.621371) + " mi"; m.energy_big_b_label = "Efficiency"; m.energy_big_b = r.mi_per_kwh() > 0 ? fmtd("%.1f", r.mi_per_kwh()) + " mi/kWh" : std::string(dash);
-                row("Duration", durText(r.duration_s()));
+                row("Driving time", durText(r.duration_s()));                               // the sum of the drives: a merged trip does not count the time parked in between
                 row("Avg / top speed", (r.duration_s() > 0 ? fmtd("%.0f", r.dist_km * 0.621371 / (r.duration_s() / 3600.0)) : std::string("-")) + " / " + fmtd("%.0f", r.max_kph * 0.621371), "mph");
                 row("Used / regen", fmtd("%.2f", r.kwh_out) + " / " + fmtd("%.2f", r.kwh_regen), "kWh");
                 row("Battery", fmtd("%.0f", r.soc_start) + " \xe2\x86\x92 " + fmtd("%.0f", r.soc_end), "%");
@@ -364,13 +417,13 @@ void UiController::fillTripsLocked(Model& m) const {
                 if (r.precond_s > 30) row("Preconditioning", durText(r.precond_s));
             }
             row("Ended", (live ? std::string("in progress") : r.end_reason.empty() ? std::string(dash) : r.end_reason) + "  \xc2\xb7  data " + fmtd("%.0f", r.coverage * 100) + "%", "", r.coverage < 0.5 ? 2 : 0);
-            { const std::string f = flagsText(r.flags); if (!f.empty()) row("Notes", f, "", 2); }
             if (r.kind == trip::Record::TRIP) {
                 std::vector<trip::Point> pts; if (track_lookup_ && track_lookup_(r.id, pts) && pts.size() >= 2) {
                     const size_t step = std::max<size_t>(1, (pts.size() + 299) / 300);          // at most ~300 points for the mini-map
                     for (size_t i = 0; i < pts.size(); i += step) m.trip_track.push_back({pts[i].lat, pts[i].lon});
                     if ((pts.size() - 1) % step) m.trip_track.push_back({pts.back().lat, pts.back().lon});
                 }
+                if (m.trip_track.empty()) m.trip_map_note = live ? "Map appears when the trip ends" : "No GPS track for this trip";   // the map's place stays: the layout does not depend on it
             }
             return;
         }
@@ -520,6 +573,10 @@ Model UiController::modelLocked() const {
     m.light = prefs_.theme == 2 || (prefs_.theme == 0 && sent_night_ != 1);        // Auto: the appearance follows the night mode the phone is told (vehicle, or the Debug override)
     m.split_drag_enabled = splitDragOn(); m.split_dragging = split_drag_; m.split_edge = split_edge_; m.mode_changed_ms = mode_changed_ms_;
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
+    m.in_park = inParkLocked();
+    m.door_strip = stripShown();
+    if (doorWidgetShown() && door_have_) { m.door_have = true; m.door_name = door_near_name_; m.door_label = door_near_label_; m.door_ft = door_near_ft_; m.door_state = nowMs() < door_busy_until_ms_ ? "working" : door_near_state_; m.door_auto = door_near_auto_; }
+    if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; std::string nm = door_label_; if (nm.empty()) { nm = door_name_; std::replace(nm.begin(), nm.end(), '_', ' '); } m.door_text = door_verb_ + " " + nm + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
     m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
     m.phones_available = (bool)phone_reset_; m.phones_msg = phones_msg_;
     if (menu_.screen() == Screen::ObdPair) {
@@ -619,7 +676,7 @@ void UiController::applyLayoutOnlyLocked() {
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
     const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
     const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
-    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each)
+    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : (m == Mode::Pip && paneContent() == PaneContent::Both && cfg_.door_widget && door_have_) ? 450 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each)
     p.split_panels = panel ? (paneContent() == PaneContent::Both ? 2 : 1) : 0;                // Split sizes itself: slim bar for one panel, two bars for both
     const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_;      // phone_: its first picture is up (the session is ready for control messages)
     layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
@@ -912,7 +969,9 @@ void UiController::paneTapLocked(int ox, int oy, int action) {
     if (action == 2) { if (std::abs(ox - ptap_x_) >= 14 || std::abs(oy - ptap_y_) >= 14) ptap_ = false; return; }
     ptap_ = false;
     if (pinch_ != Pinch::None) return;
-    const PaneRects pr = stackPanes(layout_.camera.rect, paneEnergy(), paneRadio());
+    PaneRects pr = stackPanes(layout_.camera.rect, paneEnergy(), paneRadio());
+    if (stripShown()) pr = stackPanes(windowBody(layout_.camera.rect, true), paneEnergy(), paneRadio());                                  // the strip below is not a panel: a tap there does nothing
+    if (comboShown()) { const ComboRects cb = comboRects(layout_.camera.rect); pr.energy = cb.energy; pr.radio = cb.radio; }      // the door widget's area is neither: a tap there does nothing
     const int id = paneRadio() && pr.radio.contains(ox, oy) ? ID_PANE_MAX_R : paneEnergy() && pr.energy.contains(ox, oy) ? ID_PANE_MAX_E : ID_NONE;
     if (id == ID_NONE) return;
     std::cout << "[Ui] pane tap: " << (id == ID_PANE_MAX_R ? "Radio" : "Energy") << " full screen" << std::endl;
@@ -1068,6 +1127,28 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SetMode:
         if ((mode_ == Mode::Pip || mode_ == Mode::Split) && (Mode)it.i == Mode::Energy) pane_return_ = mode_;   // the Energy page's minimize button goes back here
         mode_ = prev_mode_ = allowedMode((Mode)it.i); break;
+    case Intent::DoorSkip:
+        if (door_have_ && !door_near_auto_.empty()) {
+            const bool undo = door_near_auto_ == "skipped";
+            std::ofstream(cfg_.door_request_path, std::ios::trunc) << door_near_name_ << (undo ? " unskip" : " skip") << "\n";
+            std::cout << "[Ui] door button: " << (undo ? "re-enable the automatic action of " : "skip the next automatic action of ") << door_near_name_ << std::endl;
+            door_near_auto_ = undo ? "armed" : "skipped"; door_auto_hold_until_ms_ = nowMs() + 3000;
+        }
+        break;
+    case Intent::DoorToggle:
+        if (door_have_ && (door_near_state_ == "open" || door_near_state_ == "closed")) {
+            std::ofstream(cfg_.door_request_path, std::ios::trunc) << door_near_name_ << " " << (door_near_state_ == "open" ? "close" : "open") << "\n";
+            std::cout << "[Ui] door button: " << (door_near_state_ == "open" ? "close " : "open ") << door_near_name_ << std::endl;
+            door_busy_until_ms_ = nowMs() + 15000;                                  // "working" until the watcher reports a new state (or 15 s)
+        }
+        break;
+    case Intent::DoorCancel:
+        if (!door_name_.empty()) {
+            std::ofstream(cfg_.door_cancel_path, std::ios::trunc) << door_name_ << "\n";
+            std::cout << "[Ui] door prompt: " << door_name_ << " CANCELLED by the user" << std::endl;
+            door_name_.clear(); door_shown_s_ = -1;
+        }
+        break;
     case Intent::PaneMin: {   // leave the full Energy page: back to the window / split, with the Energy panel on
         const PaneContent pc = paneContent(); const bool rd = pc == PaneContent::Radio || pc == PaneContent::Both;
         if (cfg_.obd_enable) { const int v = rd && cfg_.radio_enable ? 3 : 1; prefs_.pane_content = v; pane_pref_ = v; save = true; }
@@ -1254,7 +1335,16 @@ void UiController::command(const std::string& line) {
 void UiController::commandLocked(const std::string& line, bool& save, bool& ok) {
     std::istringstream is(line);
     std::string c, a; is >> c >> a;
-    if (c == "mode") { Mode m; if ((ok = parseMode(a, m))) { mode_ = prev_mode_ = allowedMode(m); } }
+    if (c == "door") {
+        int sec = -1; std::string verb, label; if (!(is >> sec)) sec = -1; is >> verb; std::getline(is, label); while (!label.empty() && label.front() == ' ') label.erase(label.begin());   // `door <id> <seconds> [opening|closing] [label ...]`
+        if (label.size() > 40) label.resize(40);      // 0 is valid (chime, no countdown); anything unreadable is not
+        if (a == "clear") { door_name_.clear(); door_shown_s_ = -1; }
+        else if ((ok = !a.empty() && a.size() <= 24 && sec >= 0 && sec <= 60)) { door_verb_ = verb == "closing" ? "Closing" : "Opening";
+            if (cfg_.door_prompt && sec > 0) { door_name_ = a; door_label_ = label; door_until_ms_ = nowMs() + sec * 1000; door_shown_s_ = -1; }     // the card with Cancel is optional: the chime is the notice
+            std::cout << "[Ui] door " << (cfg_.door_prompt ? "prompt: " : "chime: ") << door_verb_ << " " << a << " in " << sec << " s" << std::endl;
+            if (door_sound_) door_sound_(verb != "closing"); }
+    }
+    else if (c == "mode") { Mode m; if ((ok = parseMode(a, m))) { mode_ = prev_mode_ = allowedMode(m); } }
     else if (c == "start") { if (a == "settings") { prefs_.start_settings = true; save = true; } else { Mode m; if ((ok = parseMode(a, m))) { prefs_.start_mode = m; prefs_.start_settings = false; save = true; } } }
     else if (c == "camfill") { prefs_.cam_fill = (a == "1"); save = true; }
     else if (c == "mirror") { prefs_.cam_mirror = (a == "1"); save = true; }
@@ -1349,6 +1439,9 @@ void UiController::loop() {
         if (phones_dirty_) { phones_dirty_ = false; if (menu_.screen() == Screen::Settings) changed = true; }
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
+        if (doorTickLocked(now)) changed = true;
+        if (doorNearTickLocked(now)) changed = true;
+        parkSyncTickLocked(now);
         if (pipd_dirty_ && pipd_ == PipDrag::Dragging && now - pipd_render_ms_ >= pipd_gap_ms_) {      // trailing refresh after a throttled drag step
             renderOverlayLocked();
             const int64_t end = nowMs(); pipd_gap_ms_ = std::clamp<int64_t>(3 * (end - now), 80, 600); pipd_render_ms_ = end; pipd_dirty_ = false;

@@ -6,16 +6,21 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include "../src/AvRelay.h"
+#include "../src/DoorChime.h"
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
 struct Truck {                                    // one vehicle session as the relay sees it
-    std::vector<std::string> ev; int data[2] = {0, 0};
+    std::vector<std::string> ev; int data[2] = {0, 0}; int peak = 0;        // peak: the loudest sample of the last MEDIA chunk
     void attach(AvRelay& r) {
         r.setTruck([this](int s, int sess) { char b[64]; std::snprintf(b, sizeof b, "start %d %x", s, sess); ev.push_back(b); },
                    [this](int s) { ev.push_back("stop " + std::to_string(s)); },
-                   [this](int s, uint64_t, const uint8_t*, size_t) { ++data[s]; },
+                   [this](int s, uint64_t, const uint8_t* p, size_t n) { ++data[s]; if (s == 0) { peak = 0; for (size_t i = 0; i + 1 < n; i += 2) peak = std::max(peak, std::abs((int)(int16_t)(p[i] | (p[i + 1] << 8)))); } },
                    [](bool) {},
                    [this](uint16_t id, const std::string& b) { ev.push_back("ctl " + std::to_string(id) + " " + AvRelay::focusName(b)); });
     }
@@ -99,6 +104,52 @@ int main() {
         r.controlFromPhone(18, GAIN); r.phoneAudioStart(AvRelay::MEDIA, 5); r.radioStart(); b.attach(r);
         CHECK(b.joined() == "start 0 5|ctl 18 GAIN");
         b.ev.clear(); r.radioStop(); CHECK(b.ev.empty());
+    }
+
+    // 6. The door chime: transient focus first, then GUIDANCE start, 20 ms chunks, stop, then the focus given back; never over the phone's own guidance audio
+    {
+        const std::string snd = doorChime(true, 50);                                                       // 0.36 s of 48 kHz mono s16
+        CHECK(snd.size() == 2 * 17280 && doorChime(false, 50) != snd && doorChime(true, 100) != snd);
+        { const int16_t* v = (const int16_t*)snd.data(); int peak = 0; for (size_t i = 0; i < snd.size() / 2; ++i) peak = std::max(peak, std::abs((int)v[i]));
+          CHECK(peak > 3000 && peak < 20000 && std::abs(v[0]) < 400 && std::abs(v[snd.size() / 2 - 1]) < 400); }   // audible, not loud, starts and ends near zero (no click)
+        AvRelay r; CHECK(!r.chime(snd));                                                                    // no vehicle session: nothing happens
+        Truck t; Phone ph; t.attach(r); ph.attach(r);
+        CHECK(r.chime(snd));
+        const std::string j = t.joined();
+        CHECK(j == "ctl 18 GAIN_TRANSIENT_MAY_DUCK|start 1 43484d01|stop 1|ctl 18 RELEASE" && t.data[1] == 18);   // 17280 samples = 18 chunks of 20 ms
+        r.controlFromTruck(19, DUCK); CHECK(ph.ctl.size() == 1);                                            // an answer that arrives after the end is the phone's business again
+        { AvRelay r6; Truck t6; Phone p6; t6.attach(r6); p6.attach(r6); std::thread th([&] { r6.chime(snd); });
+          std::this_thread::sleep_for(std::chrono::milliseconds(60)); r6.controlFromTruck(19, DUCK); th.join(); CHECK(p6.ctl.empty()); }   // the vehicle's answer while it plays never reaches the phone
+        // the phone's focus request is put back, and the radio's GAIN wins over it
+        AvRelay r2; Truck t2; Phone p2; t2.attach(r2); p2.attach(r2); r2.controlFromPhone(18, DUCK); t2.ev.clear();
+        CHECK(r2.chime(snd)); CHECK(t2.ev.back() == "ctl 18 GAIN_TRANSIENT_MAY_DUCK");
+        AvRelay r3; Truck t3; Phone p3; t3.attach(r3); p3.attach(r3); CHECK(r3.radioStart()); t3.ev.clear(); CHECK(r3.chime(snd)); CHECK(t3.ev.back() == "ctl 18 GAIN");
+        // the phone is using GUIDANCE (navigation voice, a call): the chime stays out of the way
+        AvRelay r4; Truck t4; Phone p4; t4.attach(r4); p4.attach(r4); r4.phoneAudioStart(AvRelay::GUIDANCE, 7); t4.ev.clear(); t4.data[1] = 0;
+        CHECK(!r4.chime(snd) && t4.ev.empty() && t4.data[1] == 0);
+        // ... and one that starts mid-chime cuts it short and keeps its stream
+        AvRelay r5; Truck t5; Phone p5; t5.attach(r5); p5.attach(r5);
+        std::thread th([&] { std::this_thread::sleep_for(std::chrono::milliseconds(70)); r5.phoneAudioStart(AvRelay::GUIDANCE, 7); });
+        CHECK(r5.chime(snd)); th.join(); CHECK(t5.data[1] < 18 && t5.joined().find("stop 1") == std::string::npos);
+    }
+
+    // 7. A voice command: the radio is turned down while the phone listens (voice session or open microphone) and comes back, with a ramp, never with a click
+    {
+        std::vector<int16_t> loud(1920, 10000); const uint8_t* pcmL = (const uint8_t*)loud.data(); const size_t nL = loud.size() * 2;      // 960 stereo frames = 20 ms
+        auto feed = [&](AvRelay& r, int chunks) { for (int k = 0; k < chunks; ++k) r.radioData(k, pcmL, nL); };
+        AvRelay r; Truck t; Phone ph; t.attach(r); ph.attach(r); r.setRadioDuckPct(15); CHECK(r.radioStart());
+        feed(r, 2); CHECK(t.peak == 10000 && !r.radioDucked());                                   // normal: untouched
+        r.controlFromTruck(17, std::string("\x08\x01", 2)); CHECK(r.radioDucked() && ph.ctl.size() == 1);   // VoiceSessionNotification START: still goes on to the phone
+        feed(r, 1); CHECK(t.peak > 1500 && t.peak < 10000);                                       // ramping down: not a step
+        feed(r, 6); CHECK(t.peak >= 1490 && t.peak <= 1510);                                      // ducked to 15 %
+        r.controlFromTruck(17, std::string("\x08\x02", 2)); CHECK(!r.radioDucked());            // END
+        feed(r, 8); CHECK(t.peak == 10000);                                                       // back to full
+        r.phoneMicRequest(true); feed(r, 8); CHECK(r.radioDucked() && t.peak >= 1490 && t.peak <= 1510);   // the phone holding the microphone open ducks it too
+        r.phoneMicRequest(false); feed(r, 8); CHECK(!r.radioDucked() && t.peak == 10000);
+        r.setRadioDuckPct(100); r.phoneMicRequest(true); feed(r, 4); CHECK(!r.radioDucked() && t.peak == 10000); r.phoneMicRequest(false);   // 100 = off
+        r.setRadioDuckPct(0); r.controlFromTruck(17, std::string("\x08\x01", 2)); feed(r, 10); CHECK(t.peak == 0);                          // 0 = muted
+        r.clearTruck(); CHECK(!r.radioDucked());                                                  // a lost vehicle session ends the voice session
+        AvRelay r2; Truck t2; r2.setRadioDuckPct(15); t2.attach(r2); r2.controlFromTruck(17, std::string("\x08\x01", 2)); r2.radioData(1, pcmL, nL); CHECK(t2.data[0] == 0);   // no radio playing: nothing sent
     }
 
     std::printf(fails ? "FAILED: %d\n" : "ALL PASSED\n", fails);

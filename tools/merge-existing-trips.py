@@ -41,7 +41,7 @@ def merge(a, b, g, shift):
     g = max(0.0, g)
     m = dict(a)
     da, db = (a["end_mono_ms"] - a["start_mono_ms"]) / 1000.0, (b["end_mono_ms"] - b["start_mono_ms"]) / 1000.0
-    m["end_mono_ms"] = int(a["start_mono_ms"] + (da + g + db) * 1000)
+    m["end_mono_ms"] = int(a["start_mono_ms"] + (da + db) * 1000)       # the drives added up: the time parked in between is not driving (the wall times still span it)
     m["wall_end"] = later(a["wall_end"], b["wall_end"]); m["end_reason"] = b["end_reason"]; m["flags"] = (a["flags"] or 0) | (b["flags"] or 0)
     for k in ("soc_end", "kwh_remaining_end", "odo_end_km", "t_ext_end_c", "t_pack_end_c"):
         m[k] = later(a[k], b[k])
@@ -104,7 +104,7 @@ def main(argv=None):
         m, trk = grp[0], list(tracks.get(grp[0]["seq"], []))
         for nxt in grp[1:]:
             g = gap_s(m, nxt, a.tolerance)
-            shift = int(round(((m["end_mono_ms"] - m["start_mono_ms"]) / 1000.0) + max(0.0, g))) if m["boot_id"] == nxt["boot_id"] else int(max((nxt["wall_start"] - m["wall_start"]), 0))
+            shift = int(max((nxt["wall_start"] - m["wall_start"]), 0)) if m["wall_start"] and nxt["wall_start"] else int(round(((m["end_mono_ms"] - m["start_mono_ms"]) / 1000.0) + max(0.0, g)))
             last = trk[-1][0] if trk else 0
             shift = max(shift, last + 1 if trk else 0)
             trk += [(p[0] + shift,) + p[1:] for p in tracks.get(nxt["seq"], [])]

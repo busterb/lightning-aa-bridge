@@ -49,6 +49,7 @@ enum Id : int {
     ID_SPLIT_HANDLE = 150,                                              // Split: the divider band (drag to resize)
     ID_RADIO_OPEN = 450, ID_RADIO_PLAY, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458, ID_PHONES_FORGET = 460,                        // the pane's "List" button (opens the Radio page), Settings: forget paired phones
+    ID_DOOR_CANCEL = 490, ID_DOOR_TOGGLE = 491, ID_DOOR_SKIP = 492,                                              // the gate / garage countdown prompt: Cancel
     ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
 };
 
@@ -72,7 +73,7 @@ struct Model {
     bool precond_shown = false;           // the pill carries the battery-preconditioning toggle (staged feature, config precondition_button)
     int precond = 0;                      // 0 off, 1 on (requested; never saved: always off after a restart)
     bool energy_shown = false;            // the strip carries the Energy (vehicle data) page button (config obd_enable)
-    struct EnergyRow { std::string label, value, unit; int level = 0; };   // level: 0 normal, 1 accent (regen / active), 2 warning, -1 stale (dash)
+    struct EnergyRow { std::string label, value, unit; int level = 0; int slot = 0; };   // slot: 1/2/3 = average of the last 5/15/30 mi, 4 = range at the 15 mi average (the slim bar lays these out in fixed places)   // level: 0 normal, 1 accent (regen / active), 2 warning, -1 stale (dash)
     std::string energy_big_a, energy_big_b, energy_big_a_label, energy_big_b_label;   // the two large readouts (kW, mi/kWh)
     std::vector<EnergyRow> energy_rows;   // the rest, in priority order (full page shows all)
     std::string energy_link;              // adapter / link status line
@@ -88,7 +89,13 @@ struct Model {
     std::vector<TripRow> trip_rows;
     int trip_page = 0, trip_pages = 1;
     bool trip_detail = false;
+    std::string trip_map_note;            // a trip's detail has no map: why ("No GPS track for this trip", "Map appears when the trip ends"); the map's place is kept so the layout never jumps
     std::vector<std::pair<double, double>> trip_track;
+    bool door_on = false; std::string door_text;   // the gate / garage countdown prompt ("Opening gate in 4 s") with its Cancel button: drawn in every layout
+    bool door_strip = false;              // the Energy + Radio window has the door strip along its bottom (config door_widget)
+    std::string door_auto;                // what the automatic part will do for the nearest door: "open" / "close" (pending), "skipped" (cancelled in advance), "armed" (re-enabled), or empty (nothing / not automatic)
+    bool in_park = true;                  // the truck is in Park (gear 101; before the truck reports a gear: not moving): only then can the door widget open / close by hand
+    bool door_have = false; std::string door_name, door_label, door_state; int door_ft = 0;   // the nearest gate / garage opener as aa-bridge-door reports it (state: open / closed / opening / closing / working / unknown); none without the watcher
     bool toast_on = false;                // an event toast is showing (charging started, battery hot ...): drawn in every layout, never opens the pill
     std::string toast_text; int toast_level = 0;   // level: 0 info, 1 warning, 2 fault
     int toast_icon = 0;                   // 0 none, 1 bolt, 2 preconditioning, 3 warning
@@ -138,7 +145,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetCorner, SetSize, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                ForgetPhones, SetPane, PaneMin, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
@@ -181,7 +188,10 @@ public:
     bool rowsPage() const { return screen_ == Screen::Settings || screen_ == Screen::Debug || screen_ == Screen::ObdPair || screen_ == Screen::Wifi || screen_ == Screen::WifiKey || screen_ == Screen::Radio; }   // the opaque card pages with rows
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
-    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)
+    void drawDoorWidget(Canvas& c, const Model& m, const Rect& r);
+    void drawDoorStrip(Canvas& c, const Model& m, const Rect& r, int radius);   // the window's thin version: name and state at the left, the button (see build()) at the right       // the nearest gate / garage opener (combined Split pane)
+    static bool combo(const Model& m) { return m.mode == Mode::Split && m.pane_energy && m.pane_radio; }
+    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0, bool four = false);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)
     void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);
     struct RadioWin { Rect tile, text, btns; };                         // the floating window with the radio: logo tile at the left, name / title / buttons in a column beside it
     RadioWin radioWinGeom(const Rect& r) const;
@@ -191,6 +201,8 @@ public:
     bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
     int radioBtnH(int paneH) const;               // control height in the split pane
     int radioBarBtnW(int paneW) const;                          // the slim bar: width of each of its two buttons, so the text keeps 45%
+    Rect doorCard() const; Rect doorCancelBtn() const;                  // the gate / garage countdown prompt: top centre, Cancel at its right end
+    void drawDoorPrompt(Canvas& c, const Model& m);
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane
 
 private:

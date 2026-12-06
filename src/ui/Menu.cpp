@@ -41,6 +41,9 @@ enum Style { ST_BUTTON = 0, ST_SEGMENT = 1, ST_PANE = 2, ST_PILL = 3, ST_CHIP = 
 // Which layers carry content
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // `s` cut at a character boundary and ended with "..." so that it is at most maxw pixels wide at px (a long station name must never run into the buttons beside it).
+static void fillPaneBg(Canvas& c, const Rect& r, int radius, int flat, Color bg);   // (defined with the panes below)
+// The Energy page's Trips tab: its two tiles are this tall and this far above what follows. The rows are DRAWN from these and their touch areas are BUILT from them: one place, so they cannot drift apart.
+constexpr int kTripTileH = 112, kTripTileGap = 14;
 static std::string clipText(Canvas& c, std::string s, int px, int maxw) {
     if (c.textWidth(s, px) <= maxw) return s;
     while (!s.empty() && c.textWidth(s + "...", px) > maxw) { while (!s.empty()) { const unsigned char b = (unsigned char)s.back(); s.pop_back(); if ((b & 0xC0) != 0x80) break; } }   // drops one whole UTF-8 character
@@ -64,7 +67,7 @@ static void paneToggle(const Model& m, bool energy, bool radio, Intent& it) {
 
 bool Menu::needsPanel(const Model& m) const {
     if (rowsPage() || screen_ == Screen::ZoneEdit) return true;
-    if (m.toast_on) return true;                                         // the toast is outside the edge strip: it needs the full-window layer while it is up
+    if (m.toast_on || m.door_on) return true;                            // the toast / door prompt is outside the edge strip: it needs the full-window layer while it is up
     const Layout& L = m.layout;
     if ((L.phone.visible && !L.phone.live && !m.base_art) || (L.camera.visible && !L.camera.live)) return true;   // placeholder art in the overlay somewhere
     return m.mode != Mode::FullAA;                                                                   // camera bar / window buttons
@@ -99,9 +102,26 @@ void Menu::build(const Model& m, int64_t now) {
             add(ID_PANE_MAX, {x, y, sz, sz}, "", 0, false, true, ICON_MAX, ST_PANE); x -= sz + gp;
             if (m.mode == Mode::Split) add(ID_PANE_PIP, {x, y, sz, sz}, "", 0, false, true, ICON_PIP, ST_PANE);
         }
+        if ((combo(m) || (m.door_strip && m.mode == Mode::Pip)) && m.door_have && !m.prefs.pip_drag && L.camera.visible && !L.camera.rect.empty()) {      // the nearest gate / garage: one button to open or close it
+            const bool strip = !combo(m); const Rect d = strip ? windowStrip(L.camera.rect) : comboRects(L.camera.rect).door;
+            const int pad = std::max(S(6), d.h / 16), bh = strip ? d.h - 2 * pad : std::clamp(d.h * 36 / 100, S(40), S(64));
+            const bool open = m.door_state == "open", can = open || m.door_state == "closed";
+            const Rect br = strip ? Rect{d.x + d.w - pad - std::min(d.w * 40 / 100, S(150)), d.y + pad, std::min(d.w * 40 / 100, S(150)), bh} : Rect{d.x + pad, d.y + d.h - pad - bh, d.w - 2 * pad, bh};
+            // One button, one place. In Park: Open / Close the door by hand. In any other gear: Skip - cancel the next automatic open / close of this door in advance (tap again to undo),
+            // and nothing at all when no automatic action is pending (no opening a door by hand while driving).
+            if (!m.in_park) {
+                if (!m.door_auto.empty()) {
+                    const bool skipped = m.door_auto == "skipped";
+                    add(ID_DOOR_SKIP, br, skipped ? "Skipped" : m.door_auto == "open" ? "Skip open" : m.door_auto == "close" ? "Skip close" : "Skip", S(24), skipped, true, ICON_NONE, ST_BUTTON);
+                }
+            } else
+                add(ID_DOOR_TOGGLE, br, m.door_state == "working" ? "..." : open ? "Close" : m.door_state == "closed" ? "Open" : "...", S(24), false, can, ICON_NONE, ST_BUTTON);
+        }
+        if (m.door_on) add(ID_DOOR_CANCEL, doorCancelBtn(), "Cancel", S(26), true, true, ICON_NONE, ST_BUTTON);   // the countdown prompt: the only way to stop the gate opening
         // ---- Split: one Maximize per panel (a tap on the panel itself does the same) ----
         if (awake && m.mode == Mode::Split && !m.split_dragging && L.camera.visible && !L.camera.rect.empty() && (m.pane_energy || m.pane_radio)) {
-            const PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio);
+            PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio);
+            if (combo(m)) { const ComboRects cb = comboRects(L.camera.rect); pr.energy = cb.energy; pr.radio = cb.radio; }
             const int sz = S(30), mg = S(2); Rect strip = handleRect(W_, H_); strip.x -= S(8);
             for (int k = 0; k < 2; ++k) {
                 const Rect& pr1 = k == 0 ? pr.energy : pr.radio; if (pr1.empty()) continue;
@@ -111,8 +131,8 @@ void Menu::build(const Model& m, int64_t now) {
         }
         // ---- Radio pane controls: List | Play / Stop (always there: they are the pane's content, not window chrome). In the slim bar they sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
-            const Rect cr = stackPanes(L.camera.rect, m.pane_energy, true).radio;      // Energy above Radio when both are on
-            const bool bar = radioIsBar(cr), win = m.mode == Mode::Pip;        // the window (Pip) has its own layout: the buttons sit under the text, right of the logo
+            const Rect cr = combo(m) ? comboRects(L.camera.rect).radio : stackPanes(windowBody(L.camera.rect, m.door_strip), m.pane_energy, true).radio;      // Energy above Radio (Window), or the combined Split layout
+            const bool bar = radioIsBar(cr), win = m.mode == Mode::Pip || combo(m);        // the window (Pip) has its own layout: the buttons sit under the text, right of the logo
             const int pad = std::max(S(8), cr.h / 22), gap = S(8);
             Rect rl, rp; int fpx;
             if (win) {
@@ -157,7 +177,7 @@ void Menu::build(const Model& m, int64_t now) {
         // ---- Trips tab: list rows (invisible hit areas over the drawn rows), paging, back ----
         if (m.mode == Mode::Energy && m.energy_shown && m.energy_tab == 2) {
             const int stripw = handleRect(W_, H_).w + S(16), mg = S(28), cw = W_ - stripw - 2 * mg;
-            const int ry0 = S(24) + S(56) + S(18) + S(150) + S(18), rh = S(56), by = H_ - S(120);
+            const int ry0 = S(24) + S(56) + S(18) + S(kTripTileH) + S(kTripTileGap), rh = S(56), by = H_ - S(120);
             if (!m.trip_detail) {
                 for (size_t i = 0; i < m.trip_rows.size() && i < 6; ++i) add(ID_TRIP_ROW0 + (int)i, {mg, ry0 + (int)i * rh, cw, rh - S(4)}, "", 0, false, true, ICON_NONE, ST_BUTTON);
                 if (m.trip_pages > 1) {
@@ -573,18 +593,18 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     const int mg = S(28), cw = W_ - stripw - 2 * mg;
     int y = S(24) + (m.energy_tabs.empty() ? 0 : S(56) + S(18));          // the tab strip sits above the tiles
     // two big tiles (a Trips detail uses shorter ones: its statistics need the room)
-    const bool det = m.trip_detail;
-    const int th = det ? S(112) : S(150), tw = (cw - S(16)) / 2;
+    const bool det = m.trip_detail, compact = det || m.energy_tab == 2;       // the Trips tab (list and detail alike) has the same shorter tiles: the same numbers look the same in both
+    const int th = compact ? S(kTripTileH) : S(150), tw = (cw - S(16)) / 2;
     auto tile = [&](int x, const std::string& big, const std::string& label, bool accent) {
         c.fillRoundRect({x, y, tw, th}, S(18), kPaneBg);
         c.strokeRoundRect({x, y, tw, th}, S(18), std::max(1, S(2)), kPillBorder);
         c.text(x + S(20), y + S(26), label, S(22), kDim);
-        int px = det ? S(60) : S(84); while (px > S(18) && c.textWidth(big, px) > tw - S(40)) px -= S(2);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
-        c.text(x + S(20), y + th - (det ? S(40) : S(58)), big, px, accent ? kAccent : kText);
+        int px = compact ? S(60) : S(84); while (px > S(18) && c.textWidth(big, px) > tw - S(40)) px -= S(2);   // "+12.3 kW" during regen ran off the tile at one fixed fallback size (ui62a)
+        c.text(x + S(20), y + th - (compact ? S(40) : S(58)), big, px, accent ? kAccent : kText);
     };
     tile(mg, m.energy_big_a, m.energy_big_a_label, false);
     tile(mg + tw + S(16), m.energy_big_b, m.energy_big_b_label, m.energy_big_b == "regen");
-    y += th + (det ? S(14) : S(18));
+    y += th + (compact ? S(kTripTileGap) : S(18));
     if (m.energy_tab == 2 && !m.trip_detail) {                           // Trips list: one full-width row per record, then the paging buttons
         const int trh = S(56);
         bool twoLine = false;                                                                      // one layout for the whole list: two lines for every row if any row will not fit on one
@@ -615,10 +635,14 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
     }
     // GPS track mini-map (trip detail): the polyline fitted into a box on the right, start and end marked
     int rows_cw = cw;
-    if (m.trip_detail && m.trip_track.size() >= 2) {
+    if (m.trip_detail && (m.trip_track.size() >= 2 || !m.trip_map_note.empty())) {      // a trip's detail always has the map's place (a note says why when there is none)
         rows_cw = cw * 55 / 100;
         const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
         c.fillRoundRect(box, S(18), kPaneBg); c.strokeRoundRect(box, S(18), std::max(1, S(2)), kPillBorder);
+        if (m.trip_track.size() < 2) c.textCentered(box, m.trip_map_note, S(22), kDim);
+    }
+    if (m.trip_detail && m.trip_track.size() >= 2) {
+        const Rect box{mg + rows_cw + S(24), y, cw - rows_cw - S(24), H_ - S(130) - y};
         double la0 = 1e9, la1 = -1e9, lo0 = 1e9, lo1 = -1e9;
         for (const auto& p : m.trip_track) { la0 = std::min(la0, p.first); la1 = std::max(la1, p.first); lo0 = std::min(lo0, p.second); lo1 = std::max(lo1, p.second); }
         const double kx = std::cos((la0 + la1) / 2.0 * 3.14159265358979 / 180.0);            // a degree of longitude is shorter away from the equator
@@ -695,8 +719,8 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
         if (m.truck_brake == 1) c.textCentered({box.x, box.y + S(6), box.w, S(36)}, "PARKING BRAKE", S(22), kWarm);
     }
     // rows: label left, value+unit right, in two columns when the width allows
-    const int rh = det ? S(38) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
-    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(4) : S(6);
+    const int rh = det ? S(34) : S(50), cols = rows_cw >= S(820) ? 2 : 1, colw = (rows_cw - (cols - 1) * S(24)) / cols;
+    const int lpx = det ? S(21) : S(24), vpx0 = det ? S(25) : S(28), rgap = det ? S(3) : S(6);
     int col = 0, rowy = y;
     for (const auto& r : m.energy_rows) {
         if (rowy + rh > H_ - (m.trip_detail ? S(130) : S(56))) break;    // what does not fit is simply not shown (a detail keeps room for its Back button)
@@ -723,6 +747,49 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
 // window shows just the two readouts); text is shrunk until it fits its cell, so nothing runs outside the rectangle.
 // Event toast: one line in a rounded chip, top centre (bottom centre on the Energy page, whose tabs are at the top). Warnings get a warm border and a "!",
 // faults the red scheme. It is not a widget: touches go through to whatever is underneath, and it never wakes the pill.
+// The nearest gate / garage opener: its name, state and distance; the button (see build()) opens or closes it.
+void Menu::drawDoorStrip(Canvas& c, const Model& m, const Rect& r, int radius) {
+    Color bg = kPaneBg; bg.a = 255; fillPaneBg(c, r, radius, 2, bg);
+    if (!m.door_have) return;                                                      // nothing reported: an empty strip (the window keeps its size)
+    const int pad = std::max(S(6), r.h / 16), tpx = std::clamp(r.h * 34 / 100, S(14), S(22));
+    std::string name = m.door_label; if (name.empty()) { name = m.door_name; std::replace(name.begin(), name.end(), '_', ' '); }
+    std::string st = m.door_state == "unknown" || m.door_state.empty() ? "unknown" : m.door_state == "working" ? "working" : m.door_state;
+    if (m.door_ft > 0) st += "  " + std::to_string(m.door_ft) + " ft";
+    const int room = r.w - 2 * pad - std::min(r.w * 40 / 100, S(150)) - S(10);
+    const bool moving = m.door_state == "opening" || m.door_state == "closing" || m.door_state == "working";
+    c.text(r.x + pad + S(4), r.y + r.h * 36 / 100, clipText(c, name, tpx, room), tpx, kText);
+    const int spx = std::max(S(12), tpx * 70 / 100);
+    c.text(r.x + pad + S(4), r.y + r.h * 74 / 100, clipText(c, st, spx, room), spx, moving ? kWarm : m.door_state == "open" ? kAccent : kDim);
+}
+
+void Menu::drawDoorWidget(Canvas& c, const Model& m, const Rect& r) {
+    const int pad = std::max(S(8), r.h / 16), tpx = std::clamp(r.h * 17 / 100, S(16), S(24)), spx = std::clamp(r.h * 13 / 100, S(13), S(18));
+    c.fillRoundRect({r.x + pad / 2, r.y + pad / 2, r.w - pad, r.h - pad}, S(10), Color{255, 255, 255, 22});
+    std::string name = m.door_label; if (name.empty()) { name = m.door_name; std::replace(name.begin(), name.end(), '_', ' '); }
+    c.text(r.x + pad + S(4), r.y + pad + tpx / 2 + S(2), clipText(c, name, tpx, r.w - 2 * pad - S(8)), tpx, kText);
+    const bool moving = m.door_state == "opening" || m.door_state == "closing" || m.door_state == "working";
+    std::string st = m.door_state == "unknown" || m.door_state.empty() ? "state unknown" : m.door_state == "working" ? "working" : m.door_state;
+    if (m.door_ft > 0) st += "  " + std::to_string(m.door_ft) + " ft";
+    c.text(r.x + pad + S(4), r.y + pad + tpx + S(10) + spx / 2, clipText(c, st, spx, r.w - 2 * pad - S(8)), spx, moving ? kWarm : m.door_state == "open" ? kAccent : kDim);
+}
+
+Rect Menu::doorCard() const {
+    const int free = W_ - handleRect(W_, H_).w, w = std::min(S(640), free - S(48)), h = S(88);
+    return {(free - w) / 2, S(100), w, h};
+}
+Rect Menu::doorCancelBtn() const {
+    const Rect k = doorCard(); const int bw = S(190);
+    return {k.x + k.w - bw - S(10), k.y + S(10), bw, k.h - S(20)};
+}
+void Menu::drawDoorPrompt(Canvas& c, const Model& m) {
+    if (!m.door_on || m.door_text.empty()) return;
+    const Rect k = doorCard(), b = doorCancelBtn();
+    c.fillRoundRect(k, S(24), kPillBg); c.strokeRoundRect(k, S(24), std::max(1, S(3)), kWarm);
+    const int px = S(26);
+    c.text(k.x + S(24), k.y + k.h / 2, clipText(c, m.door_text, px, b.x - k.x - S(40)), px, kText);
+    for (const auto& w : widgets_) if (w.id == ID_DOOR_CANCEL) drawWidget(c, w);   // after the card: it is drawn over everything else
+}
+
 void Menu::drawToast(Canvas& c, const Model& m) {
     if (!m.toast_on || m.toast_text.empty()) return;
     const int th = S(56), pad = S(22), isz = m.toast_icon ? S(28) : 0, gap = isz ? S(12) : 0;
@@ -752,10 +819,11 @@ void Menu::drawToast(Canvas& c, const Model& m) {
 // The pane's opaque background. `flat` squares the corners on the inner edge of a stacked pane (1 = bottom, 2 = top): only the outside of the pair is rounded.
 static void fillPaneBg(Canvas& c, const Rect& r, int radius, int flat, Color bg) {
     c.fillRoundRect(r, radius, bg);
-    if (flat && radius > 0) c.fillRoundRect({r.x, flat == 1 ? r.y + r.h - radius : r.y, r.w, radius}, 0, bg);
+    if ((flat & 1) && radius > 0) c.fillRoundRect({r.x, r.y + r.h - radius, r.w, radius}, 0, bg);      // square bottom corners
+    if ((flat & 2) && radius > 0) c.fillRoundRect({r.x, r.y, r.w, radius}, 0, bg);                         // square top corners
 }
 
-void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat) {
+void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat, bool four) {
     Color bg = kPaneBg; bg.a = 255;                              // opaque: live Android Auto must not show through the numbers
     fillPaneBg(c, r, radius, flat, bg);
     if (r.h < S(220)) {   // the slim bar: a grid of label-over-value cells (two rows when there is room), as many as fit; the numbers are small but the whole picture is there
@@ -765,8 +833,23 @@ void Menu::drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, 
             cs.push_back({row.label, row.level < 0 ? std::string("\xe2\x80\x94") : row.value, row.level < 0 ? std::string() : row.unit,
                           row.level < 0 ? kOff : row.level == 1 ? kAccent : row.level == 2 ? kWarm : row.level == 3 ? kDim : kText});
         const int pad = S(10), gy = S(6), nr = r.h >= S(120) ? 2 : 1, ch = (r.h - 2 * pad - (nr - 1) * gy) / nr;
-        const int cols = std::max(1, std::min((r.w - 2 * pad) / S(170), ((int)cs.size() + nr - 1) / nr)), cw = (r.w - 2 * pad) / cols;
-        const int lpx = std::clamp(ch * 30 / 100, S(12), S(18)), maxv = std::clamp(ch * 50 / 100, S(18), S(34));
+        auto bySlot = [&](int slot) { for (const auto& row : m.energy_rows) if (row.slot == slot) return std::find_if(cs.begin(), cs.end(), [&](const Cell& x) { return x.label == row.label; }); return cs.end(); };
+        const bool haveSlots = bySlot(1) != cs.end() && bySlot(2) != cs.end() && bySlot(3) != cs.end() && bySlot(4) != cs.end();
+        if (four && haveSlots) {                       // the combined pane's single line: power, the 30 s figure, the 15 mi average, the range at it
+            std::vector<Cell> o = {cs[0], cs[1], *bySlot(2), *bySlot(4)}; cs = o;
+            if ((r.w - 2 * pad) / 4 < S(200)) { cs[2].label = "Avg 15 mi"; cs[3].label = "Range @ 15 mi"; }      // narrow cells: short labels
+        }
+        const bool grid3 = !four && nr == 2 && haveSlots && (r.w - 2 * pad) / S(105) >= 3;
+        if (grid3) {                                    // two rows of three: power, 30 s, range on top; the averages of 5, 15 and 30 mi along the bottom (also in the small window)
+            std::vector<Cell> o = {cs[0], cs[1], *bySlot(4), *bySlot(1), *bySlot(2), *bySlot(3)}; cs = o;
+            if ((r.w - 2 * pad) / 3 < S(150)) {         // narrow cells: short labels
+                const char* sh[6] = {nullptr, nullptr, "Range @ 15 mi", "Avg 5 mi", "Avg 15 mi", "Avg 30 mi"};
+                for (int k = 2; k < 6; ++k) cs[k].label = sh[k];
+            }
+        }
+        const int minw = four ? S(150) : grid3 ? S(105) : S(170);
+        const int cols = std::max(1, std::min((r.w - 2 * pad) / minw, ((int)cs.size() + nr - 1) / nr)), cw = (r.w - 2 * pad) / cols;
+        const int lpx = std::min(std::clamp(ch * 30 / 100, S(12), S(18)), cw < S(150) ? S(13) : S(18)), maxv = std::clamp(ch * 50 / 100, S(18), S(34));
         for (int i = 0; i < (int)cs.size() && i < cols * nr; ++i) {
             const int x = r.x + pad + (i % cols) * cw, y = r.y + pad + (i / cols) * (ch + gy);
             c.text(x + S(4), y + ch * 28 / 100, clipText(c, cs[i].label, lpx, cw - S(10)), lpx, kDim);
@@ -844,8 +927,11 @@ Menu::RadioWin Menu::radioWinGeom(const Rect& r) const {
 void Menu::drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat) {
     Color bg = kPaneBg; bg.a = 255;
     fillPaneBg(c, r, radius, flat, bg);
-    if (m.mode == Mode::Pip) {   // the floating window: logo tile at the left; name and title above the buttons (see build()) in the column beside it
-        const RadioWin g = radioWinGeom(r);
+    if (m.mode == Mode::Pip || combo(m)) {   // the floating window (and the combined Split pane): logo tile at the left; name and title above the buttons (see build()) in the column beside it
+        RadioWin g = radioWinGeom(r);
+        if (combo(m) && !m.door_have) {                // no door shown: the logo and the buttons stay where they are, the text runs on to the right edge of the pane
+            const Rect full = m.layout.camera.rect; g.text.w = std::max(g.text.w, full.x + full.w - S(12) - g.text.x);
+        }
         drawRadioTile(c, m, g.tile);
         const std::string name = m.radio_name.empty() ? (m.radio_available && m.radio_rows.empty() ? "No stations" : "No station selected") : m.radio_name;
         const int npx = std::clamp(g.text.h * 50 / 100, S(18), S(26)), tpx = std::clamp(g.text.h * 32 / 100, S(13), S(18));
@@ -908,9 +994,19 @@ void Menu::drawPlaceholders(Canvas& c, const Model& m) {
             c.fillRoundCorners(L.camera.rect, L.camera_radius, art ? art->data() : nullptr, splash ? L.phone.rect : Rect{0, 0, 0, 0}, Color{12, 14, 18, 255});
     }
     if ((m.pane_energy || m.pane_radio) && L.camera.visible && !L.camera.rect.empty()) {
-        const PaneRects pr = stackPanes(L.camera.rect, m.pane_energy, m.pane_radio); const int rad = m.mode == Mode::Pip ? L.camera_radius : 0, both = m.pane_energy && m.pane_radio;
-        if (m.pane_energy) drawEnergyPane(c, m, pr.energy, rad, both ? 1 : 0);
-        if (m.pane_radio) drawRadioPane(c, m, pr.radio, rad, both ? 2 : 0);
+        const PaneRects pr = stackPanes(windowBody(L.camera.rect, m.door_strip && m.mode == Mode::Pip), m.pane_energy, m.pane_radio); const int rad = m.mode == Mode::Pip ? L.camera_radius : 0, both = m.pane_energy && m.pane_radio;
+        if (combo(m)) {                                                           // Split with both: energy on one line, radio lower left, the nearest door lower right
+            const ComboRects cb = comboRects(L.camera.rect);
+            drawEnergyPane(c, m, cb.energy, 0, 1, true);
+            Color bg = kPaneBg; bg.a = 255; c.fillRoundRect({L.camera.rect.x, cb.energy.y + cb.energy.h, L.camera.rect.w, L.camera.rect.h - cb.energy.h}, 0, bg);
+            drawRadioPane(c, m, cb.radio, 0, 2);
+            if (m.door_have) drawDoorWidget(c, m, cb.door);
+        } else {
+            const bool strip = m.door_strip && m.mode == Mode::Pip;                // the door strip below: the panels end square
+            if (m.pane_energy) drawEnergyPane(c, m, pr.energy, rad, (both ? 1 : 0) | (strip && !both ? 1 : 0));
+            if (m.pane_radio) drawRadioPane(c, m, pr.radio, rad, (both ? 2 : 0) | (strip ? 1 : 0));
+            if (strip) drawDoorStrip(c, m, windowStrip(L.camera.rect), rad);
+        }
     }
     else if (!(L.camera.live && L.camera.visible)) paint(L.camera, Art::Camera, m.mode == Mode::Pip ? L.camera_radius : 0);   // same corner radius as the live picture
 }
@@ -929,7 +1025,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
         const Layout& L = m.layout;
         for (const auto& w : widgets_) if (w.style == ST_PANE || w.style == ST_CHIP || w.id == ID_SPLIT_HANDLE) drawWidget(c, w);
         for (const auto& w : widgets_) if (w.id >= ID_TRIP_PREV && w.id <= ID_TRIP_BACK) drawWidget(c, w);                      // Trips tab paging / back
-        for (const auto& w : widgets_) if (w.id == ID_RADIO_PLAY || w.id == ID_RADIO_LIST) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
+        for (const auto& w : widgets_) if (w.id == ID_RADIO_PLAY || w.id == ID_RADIO_LIST || w.id == ID_DOOR_TOGGLE || w.id == ID_DOOR_SKIP) drawWidget(c, w);                    // Radio pane controls (Prev / Play / Next / Fav)
         for (const auto& w : widgets_) if (w.id >= ID_ETAB0 && w.id < ID_ETAB0 + 5) {            // Energy page tabs (+ a dot on the one that has news)
             drawWidget(c, w);
             if (w.id - ID_ETAB0 == m.energy_dot_tab && w.id - ID_ETAB0 != m.energy_tab) c.fillRoundRect({w.r.x + w.r.w - S(26), w.r.y + S(12), S(14), S(14)}, S(7), kAccent);
@@ -952,6 +1048,7 @@ void Menu::render(Canvas& c, const Model& m, int64_t now) {
             }
         }
         drawToast(c, m);                                                              // above the content, below the pill
+        drawDoorPrompt(c, m);
         if (pillOpen(m) && !m.split_dragging) {
             const Rect R = pill_;
             c.fillRoundRect({R.x, R.y, R.w + S(30), R.h}, S(28), kPillBg);
@@ -1083,6 +1180,9 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_PANE_MAX_E: it.kind = Intent::SetMode; it.i = (int)Mode::Energy; break;
     case ID_PANE_MAX_R: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_PANE_MIN: it.kind = Intent::PaneMin; break;
+    case ID_DOOR_CANCEL: it.kind = Intent::DoorCancel; break;
+    case ID_DOOR_SKIP: if (!m.door_auto.empty()) it.kind = Intent::DoorSkip; break;
+    case ID_DOOR_TOGGLE: if (m.door_state == "open" || m.door_state == "closed") it.kind = Intent::DoorToggle; break;
     case ID_RADIO_OPEN: if (swapsPane(m)) { paneToggle(m, false, true, it); break; }
         screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_RADIO_LIST: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;

@@ -1,5 +1,6 @@
 // Host test for Menu: state machine + rendering.
 // g++ -std=c++17 tests/menu_test.cpp src/ui/Menu.cpp src/ui/Gfx.cpp src/ui/FontData.cpp src/ui/Placeholder.cpp src/ui/PlaceholderData.cpp -o menu_test
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -29,6 +30,7 @@ static void save(const char* name, const Canvas& c, std::vector<uint8_t> bg) {
     std::fprintf(f, "P6\n%d %d\n255\n", W, H); std::fwrite(bg.data(), 1, bg.size(), f); std::fclose(f);
 }
 static const UiButton* findBtn(const Menu& m, int id) { for (auto& b : m.buttons()) if (b.id == id) return &b; return nullptr; }
+static int c_at(const Canvas& c, int x, int y, int k) { return c.data()[((size_t)y * c.w() + x) * 4 + k]; }
 static uint8_t alphaAt(const Canvas& c, int x, int y) { return c.data()[((size_t)y * c.w() + x) * 4 + 3]; }
 static Model mk(Mode mode, bool phone, bool cam, const Prefs& p = Prefs()) {
     Model m; m.mode = mode; m.prefs = p; m.phone = phone; m.camera = cam;
@@ -338,7 +340,8 @@ int main(int argc, char** argv) {
             Prefs sp; sp.split_panels = 2; b.prefs = sp;
             b.layout = compute(md, sp, W, H, 640, md == Mode::Pip ? 360 : 360, true, false, true, true);
             Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
-            const Rect pr = b.layout.camera.rect; const PaneRects sub = stackPanes(pr, true, true);
+            const Rect pr = b.layout.camera.rect; PaneRects sub = stackPanes(pr, true, true);
+            if (md == Mode::Split) { const ComboRects cb = comboRects(pr); sub.energy = cb.energy; sub.radio = cb.radio; }      // Split with both has its own arrangement
             const UiButton* pl = findBtn(bm, ID_RADIO_PLAY); const UiButton* ls = findBtn(bm, ID_RADIO_LIST);
             CHECK(pl && ls && sub.radio.contains(pl->rect.x + pl->rect.w / 2, pl->rect.y + pl->rect.h / 2) && sub.radio.contains(ls->rect.x + ls->rect.w / 2, ls->rect.y + ls->rect.h / 2));   // the controls sit in the lower (Radio) half
             CHECK(alphaAt(bc, sub.energy.x + sub.energy.w / 2, sub.energy.y + sub.energy.h / 2) == 255 && alphaAt(bc, sub.radio.x + sub.radio.w / 2, sub.radio.y + sub.radio.h / 2) == 255);
@@ -356,6 +359,107 @@ int main(int argc, char** argv) {
           const UiButton* t0 = findBtn(em, ID_ETAB0); const UiButton* t3 = findBtn(em, ID_ETAB0 + 3);
           CHECK(mn && t0 && t3 && t3->rect.x + t3->rect.w <= mn->rect.x && mn->rect.x + mn->rect.w <= W - handleRect(W, H).w);               // the tabs do not run under it
           save("energy-page-min", ec, bg); }
+    }
+    // ---- the gate countdown prompt ----
+    {
+        Model d = mk(Mode::FullAA, true, false); d.door_on = true; d.door_text = "Opening gate in 3 s";
+        Menu dm(W, H); Canvas dc(W, H); dm.render(dc, d, t);
+        const UiButton* cb = findBtn(dm, ID_DOOR_CANCEL); CHECK(cb != nullptr && dm.needsPanel(d));
+        if (cb) { const Rect free{0, 0, W - handleRect(W, H).w, H}; CHECK(cb->rect.x >= free.x && cb->rect.x + cb->rect.w <= free.w && cb->rect.y >= 0 && cb->rect.h >= 40);   // clear of the edge strip, big enough for a finger
+                  CHECK(alphaAt(dc, cb->rect.x - 6, cb->rect.y + cb->rect.h / 2) >= 200); }                                                               // the card behind it is opaque
+        CHECK(dm.activate(ID_DOOR_CANCEL, d).kind == Intent::DoorCancel);
+        save("door-prompt", dc, bg);
+        Model off = d; off.door_on = false; Menu om(W, H); Canvas oc(W, H); om.render(oc, off, t); CHECK(!findBtn(om, ID_DOOR_CANCEL));
+    }
+    // ---- Split with Energy + Radio: energy on one line, radio lower left, the nearest door lower right ----
+    {
+        Prefs sp; sp.split_panels = 2;
+        auto cm = [&](bool door, const char* st) {
+            Model b = mk(Mode::Split, true, false); b.camera_enabled = false; b.pane_energy = true; b.pane_radio = true; b.pane_can_energy = true; b.pane_can_radio = true; b.energy_shown = true; b.radio_available = true;
+            b.prefs = sp; b.layout = compute(Mode::Split, sp, W, H, 640, 360, true, false, true, true);
+            b.energy_big_a = "42.5 kW"; b.energy_big_a_label = "Power"; b.energy_big_b = "412"; b.energy_big_b_label = "Wh/mi (30 s)";
+            const char* lb[4] = {"Average, last 5 mi", "Average, last 15 mi", "Average, last 30 mi", "Range at 15 mi average"}; const char* un[4] = {"Wh/mi", "Wh/mi", "Wh/mi", "mi"}; const char* vl[4] = {"389", "458", "458", "176"};
+            for (int k = 0; k < 4; ++k) { Model::EnergyRow r; r.label = lb[k]; r.value = vl[k]; r.unit = un[k]; r.slot = k + 1; b.energy_rows.push_back(r); }
+            if (door) { b.door_have = true; b.door_name = "home_garage"; b.door_state = st; b.door_ft = 84; }
+            return b; };
+        { Model b = cm(true, "closed"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
+          const ComboRects cb = comboRects(b.layout.camera.rect);
+          CHECK(cb.energy.y == b.layout.camera.rect.y && cb.radio.y == cb.energy.y + cb.energy.h && cb.door.y == cb.radio.y && cb.radio.x == cb.energy.x && cb.door.x == cb.radio.x + cb.radio.w && cb.door.x + cb.door.w == cb.energy.x + cb.energy.w);
+          const UiButton* pl = findBtn(bm, ID_RADIO_PLAY); const UiButton* ls = findBtn(bm, ID_RADIO_LIST); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
+          CHECK(pl && ls && dt);
+          if (pl && ls && dt) {
+              CHECK(cb.radio.contains(pl->rect.x + pl->rect.w / 2, pl->rect.y + pl->rect.h / 2) && cb.radio.contains(ls->rect.x + ls->rect.w / 2, ls->rect.y + ls->rect.h / 2));   // the radio's buttons stay in its lower-left corner
+              CHECK(cb.door.contains(dt->rect.x, dt->rect.y) && cb.door.contains(dt->rect.x + dt->rect.w, dt->rect.y + dt->rect.h - 1) && dt->rect.h >= 40);                    // the door button is inside its widget and finger-sized
+              CHECK(!pl->rect.intersects(dt->rect) && !ls->rect.intersects(dt->rect));
+          }
+          Intent q = bm.activate(ID_DOOR_TOGGLE, b); CHECK(q.kind == Intent::DoorToggle);                                       // closed: the button opens it
+          save("combo-split", bc, bg); }
+        { Model b = cm(true, "closed"); b.door_auto = "open"; b.in_park = false; Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);   // driving, an automatic open pending: Skip - and only Skip
+          const ComboRects cb = comboRects(b.layout.camera.rect); const UiButton *sk = findBtn(bm, ID_DOOR_SKIP);
+          CHECK(sk && !findBtn(bm, ID_DOOR_TOGGLE) && cb.door.contains(sk->rect.x, sk->rect.y) && cb.door.contains(sk->rect.x + sk->rect.w - 1, sk->rect.y + sk->rect.h - 1) && sk->rect.h >= 40);
+          CHECK(bm.activate(ID_DOOR_SKIP, b).kind == Intent::DoorSkip); save("combo-split-skip", bc, bg);
+          Model st2 = b; st2.in_park = true; Menu bs(W, H); Canvas cs2(W, H); bs.noteActivity(t); bs.render(cs2, st2, t);                                   // stopped: Open / Close in the very same place
+          const UiButton* tg = findBtn(bs, ID_DOOR_TOGGLE); CHECK(tg && !findBtn(bs, ID_DOOR_SKIP) && sk && tg->rect.x == sk->rect.x && tg->rect.y == sk->rect.y && tg->rect.w == sk->rect.w && tg->rect.h == sk->rect.h);
+          b.door_auto = "skipped"; Menu bm2(W, H); Canvas bc2(W, H); bm2.noteActivity(t); bm2.render(bc2, b, t); CHECK(findBtn(bm2, ID_DOOR_SKIP) && bm2.activate(ID_DOOR_SKIP, b).kind == Intent::DoorSkip);   // tap again: undo
+          b.door_auto = ""; Menu bm3(W, H); Canvas bc3(W, H); bm3.noteActivity(t); bm3.render(bc3, b, t); CHECK(!findBtn(bm3, ID_DOOR_SKIP) && !findBtn(bm3, ID_DOOR_TOGGLE)); }   // not in Park and nothing automatic pending: no button at all (no opening a door by hand while driving)
+          { Model pk = cm(true, "closed"); pk.in_park = true; pk.door_auto = "open"; Menu bp(W, H); Canvas cp(W, H); bp.noteActivity(t); bp.render(cp, pk, t); CHECK(findBtn(bp, ID_DOOR_TOGGLE) && !findBtn(bp, ID_DOOR_SKIP)); }   // in Park, even with an automatic action pending: Open / Close
+        { Model b = cm(true, "opening"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t); const UiButton* dt = findBtn(bm, ID_DOOR_TOGGLE);
+          CHECK(dt && bm.activate(ID_DOOR_TOGGLE, b).kind == Intent::None); }                                     // moving: nothing to press
+        { Model with = cm(true, "closed"), without = cm(false, ""); Menu m1(W, H), m2(W, H); Canvas c1(W, H), c2(W, H); m1.noteActivity(t); m2.noteActivity(t); m1.render(c1, with, t); m2.render(c2, without, t);
+          const UiButton *p1 = findBtn(m1, ID_RADIO_PLAY), *p2 = findBtn(m2, ID_RADIO_PLAY), *l1 = findBtn(m1, ID_RADIO_LIST), *l2 = findBtn(m2, ID_RADIO_LIST);
+          CHECK(!findBtn(m2, ID_DOOR_TOGGLE) && p1 && p2 && l1 && l2);
+          if (p1 && p2 && l1 && l2) CHECK(p1->rect.x == p2->rect.x && p1->rect.y == p2->rect.y && p1->rect.w == p2->rect.w && l1->rect.x == l2->rect.x && l1->rect.w == l2->rect.w);   // the radio never moves or resizes
+          save("combo-split-nodoor", c2, bg); }                                                               // no door reported: the right-hand part is just empty
+        { Model b = cm(true, "open"); Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t); CHECK(bm.activate(ID_DOOR_TOGGLE, b).kind == Intent::DoorToggle); }
+        // the slim Energy bar on its own (Split, one panel): two rows of three - power, 30 s, range on top; 5 / 15 / 30 mi along the bottom
+        { Model b = cm(false, ""); b.pane_radio = false; Prefs one; one.split_panels = 1; b.prefs = one; b.layout = compute(Mode::Split, one, W, H, 640, 360, true, false, true, true);
+          Rect r = b.layout.camera.rect; r.h = std::max(r.h, 130); b.layout.camera.rect = r;                                      // room for two rows
+          Menu em(W, H); Canvas ec(W, H); em.render(ec, b, t); save("energy-bar-2rows", ec, bg); }
+    }
+    // ---- the Trips list: a row's touch area is exactly where the row is drawn (it was 42 px low once, after the tiles were made shorter) ----
+    {
+        Model tm = mk(Mode::Energy, true, false); tm.energy_shown = true; tm.energy_tabs = {"Energy", "Charging", "Trips", "Settings"}; tm.energy_tab = 2;
+        for (int k = 0; k < 4; ++k) { Model::TripRow r; r.title = "Trip  Dec 1  06:4" + std::to_string(k); r.summary = "12.0 mi   3.1 mi/kWh"; r.kind = 0; tm.trip_rows.push_back(r); }
+        Menu tmenu(W, H); Canvas tc(W, H); tmenu.noteActivity(t); tmenu.render(tc, tm, t);
+        const int mg = (int)std::lround(28.0 * H / 720);
+        for (int i = 0; i < 4; ++i) {
+            const UiButton* rb = findBtn(tmenu, ID_TRIP_ROW0 + i); CHECK(rb != nullptr);
+            if (!rb) continue;
+            const int top = rb->rect.y + (int)std::lround(10.0 * H / 720);                         // each row draws a small coloured bar at its left, 10 px below its top
+            auto px = [&](int x, int y, int k) { return c_at(tc, x, y, k); };
+            const bool barHere = std::abs(px(mg + 3, top + 4, 0) - px(mg - 8, top + 4, 0)) + std::abs(px(mg + 3, top + 4, 1) - px(mg - 8, top + 4, 1)) + std::abs(px(mg + 3, top + 4, 2) - px(mg - 8, top + 4, 2)) > 30;
+            const bool barNotAbove = std::abs(px(mg + 3, top - 8, 0) - px(mg - 8, top - 8, 0)) + std::abs(px(mg + 3, top - 8, 1) - px(mg - 8, top - 8, 1)) + std::abs(px(mg + 3, top - 8, 2) - px(mg - 8, top - 8, 2)) < 12;
+            CHECK(barHere && barNotAbove);
+        }
+    }
+    // ---- the window with Energy + Radio and the door strip; the Energy-only window with the slim bar's order ----
+    {
+        auto wm = [&](bool strip, bool door, const char* st) {
+            Model b = mk(Mode::Pip, true, false); b.camera_enabled = false; b.pane_energy = true; b.pane_radio = true; b.pane_can_energy = true; b.pane_can_radio = true; b.energy_shown = true; b.radio_available = true;
+            b.layout = compute(Mode::Pip, Prefs(), W, H, 640, strip ? 450 : 360, true, false, true, true); b.door_strip = strip;
+            b.energy_big_a = "42.5 kW"; b.energy_big_a_label = "Power"; b.energy_big_b = "412"; b.energy_big_b_label = "Wh/mi (30 s)";
+            const char* lb[4] = {"Average, last 5 mi", "Average, last 15 mi", "Average, last 30 mi", "Range at 15 mi average"}; const char* un[4] = {"Wh/mi", "Wh/mi", "Wh/mi", "mi"}; const char* vl[4] = {"389", "458", "458", "176"};
+            for (int k = 0; k < 4; ++k) { Model::EnergyRow r; r.label = lb[k]; r.value = vl[k]; r.unit = un[k]; r.slot = k + 1; b.energy_rows.push_back(r); }
+            if (door) { b.door_have = true; b.door_name = "cabin_garage"; b.door_state = st; b.door_ft = 212; }
+            return b; };
+        Model with = wm(true, true, "open"), without = wm(false, false, ""), off = wm(false, true, "open");   // a strip only while a door is shown; the window is shorter without it
+        Menu m1(W, H), m2(W, H), m3(W, H); Canvas c1(W, H), c2(W, H), c3(W, H); m1.noteActivity(t); m2.noteActivity(t); m3.noteActivity(t); m1.render(c1, with, t); m2.render(c2, without, t); m3.render(c3, off, t);
+        const Rect cam = with.layout.camera.rect, body = windowBody(cam, true), strip = windowStrip(cam); const PaneRects sub = stackPanes(body, true, true);
+        CHECK(body.h + strip.h == cam.h && strip.h >= 40 && strip.y == body.y + body.h);
+        CHECK(without.layout.camera.rect.h < with.layout.camera.rect.h && without.layout.camera.rect.w == with.layout.camera.rect.w);                    // no door: the window is shorter by the strip
+        const UiButton *dt = findBtn(m1, ID_DOOR_TOGGLE), *p1 = findBtn(m1, ID_RADIO_PLAY);
+        CHECK(dt && p1 && !findBtn(m2, ID_DOOR_TOGGLE) && !findBtn(m3, ID_DOOR_TOGGLE));                  // no door reported / no strip: no button
+        if (dt && p1) {
+            CHECK(strip.contains(dt->rect.x, dt->rect.y) && strip.contains(dt->rect.x + dt->rect.w - 1, dt->rect.y + dt->rect.h - 1) && dt->rect.h >= 36);    // the button sits in the strip and is finger-sized
+            CHECK(sub.radio.contains(p1->rect.x + p1->rect.w / 2, p1->rect.y + p1->rect.h / 2) && !p1->rect.intersects(dt->rect));                          // and the radio's buttons above it
+            CHECK(m1.activate(ID_DOOR_TOGGLE, with).kind == Intent::DoorToggle);                                                                           // open: the button closes it
+        }
+        { Model sk = with; sk.door_auto = "close"; sk.in_park = false; Menu ms(W, H); Canvas cs(W, H); ms.noteActivity(t); ms.render(cs, sk, t);
+          const UiButton *s1 = findBtn(ms, ID_DOOR_SKIP); CHECK(s1 && !findBtn(ms, ID_DOOR_TOGGLE) && dt && s1->rect.x == dt->rect.x && s1->rect.y == dt->rect.y && s1->rect.w == dt->rect.w && s1->rect.h >= 36); save("window-strip-skip", cs, bg); }   // the strip: Skip where Close was
+        save("window-strip", c1, bg); save("window-strip-nodoor", c2, bg);
+        // the Energy-only window: two rows of three, short labels
+        Model en = wm(false, false, ""); en.pane_radio = false; en.layout = compute(Mode::Pip, Prefs(), W, H, 640, 360, true, false, true, true);
+        Menu em(W, H); Canvas ec(W, H); em.render(ec, en, t); save("window-energy-grid", ec, bg);
     }
     // ---- Radio: controls along the bottom of the pane, and the Radio page (list, paging) ----
     {

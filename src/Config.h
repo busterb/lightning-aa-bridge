@@ -114,6 +114,7 @@ struct Config {
     bool bt_call_aa_duck       = true;    // lower the microphone while the caller is talking (echo)
     bool bt_call_aa_agc        = true;    // automatic microphone gain (the vehicle microphone is very quiet)
     // ---- Internet radio (src/radio): streams played into the truck's MEDIA channel, exclusive with the phone's audio. Needs relay_audio=1 and a network on the Pi (Settings > Wi-Fi). ----
+    int  radio_duck_voice_pct  = 15;      // while the phone listens (a voice command), the radio is turned down to this percentage; 100 = leave it alone
     bool radio_enable          = false;
     std::string radio_stations = "/etc/aa-bridge/stations.conf";          // the user's list: "Name | https://stream-url" per line
     std::string art_dir        = "/etc/aa-bridge/art";                       // truck.png, station-<name>.png (see src/ui/Image.h); missing files = the drawn defaults
@@ -187,6 +188,13 @@ struct Config {
     std::string prefs_path     = "/etc/aa-bridge/prefs.conf";
     std::string control_fifo   = "/run/aa-bridge/control";
     std::string status_path    = "/run/aa-bridge/status.json";
+    bool door_chime            = true;    // a two-note chime on the truck's speakers when the door prompt appears (the camera can hide the toast): rising = opening, falling = closing
+    int  door_chime_gain_pct   = 50;      // its volume, 5..100
+    bool door_prompt           = false;   // also show the "Opening <door> in N s" card with its Cancel button (the chime is enough for most; turn this on to be able to cancel)
+    bool door_widget           = false;   // the nearest gate / garage opener on the truck screen (combined Split pane; a strip along the bottom of the Energy + Radio window). Needs aa-bridge-door.
+    std::string doors_status_path = "/run/aa-bridge/doors.status";   // written by aa-bridge-door: the nearest gate / garage opener (name, state, distance) for the combined Split pane
+    std::string door_request_path = "/run/aa-bridge/door-request";   // the pane's Open / Close button writes "<door> open|close" here; aa-bridge-door acts on it
+    std::string door_cancel_path = "/run/aa-bridge/door-cancel";   // the Cancel button of the gate / garage prompt writes the door name here (aa-bridge-door watch reads it)
 
     // Video
     int video_width            = 1280;
@@ -297,6 +305,7 @@ struct Config {
             else if (key == "bt_call_aa_mic_gain") c.bt_call_aa_mic_gain = std::atoi(val.c_str());
             else if (key == "bt_call_aa_agc") c.bt_call_aa_agc = (val == "1" || val == "true");
             else if (key == "radio_enable") c.radio_enable = (val == "1" || val == "true");
+            else if (key == "radio_duck_voice_pct") c.radio_duck_voice_pct = std::stoi(val);
             else if (key == "radio_stations") c.radio_stations = val;
             else if (key == "radio_helper") c.radio_helper = val;
             else if (key == "radio_nearby") c.radio_nearby = val;
@@ -366,6 +375,13 @@ struct Config {
             else if (key == "camera_enable") c.camera_enable = (val == "1" || val == "true");
             else if (key == "phone_test")    c.phone_test = (val == "1" || val == "true");
             else if (key == "prefs_path")    c.prefs_path = val;
+            else if (key == "door_cancel_path") c.door_cancel_path = val;
+            else if (key == "doors_status_path") c.doors_status_path = val;
+            else if (key == "door_widget") c.door_widget = (val == "1" || val == "true");
+            else if (key == "door_prompt") c.door_prompt = (val == "1" || val == "true");
+            else if (key == "door_request_path") c.door_request_path = val;
+            else if (key == "door_chime") c.door_chime = (val == "1" || val == "true");
+            else if (key == "door_chime_gain_pct") c.door_chime_gain_pct = std::stoi(val);
             else if (key == "usb_two_stage") c.usb_two_stage = (val == "1" || val == "true");
             else if (key == "md_cert")      c.md_cert = val;
             else if (key == "hu_cert")      c.hu_cert = val;

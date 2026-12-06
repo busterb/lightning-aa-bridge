@@ -78,8 +78,8 @@ int main(int argc, char** argv) {
     {   // ---- telemetry gates and tracks
         const std::string d = base + "/b"; TripStore s(d, conf, 40); CHECK(s.init());
         s.append(mkTrip(1, 10));                                                                                               // no telemetry.conf
-        CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-1'") == "NULL" && q(d + "/trips.db", "SELECT count(*) FROM track") == "0");
-        std::vector<Point> tr; CHECK(s.track("abcd1234-1", tr) && tr.size() == 10);                                            // the Trips tab still has the track (memory only)
+        CHECK(q(d + "/trips.db", "SELECT up FROM records WHERE id='abcd1234-1'") == "NULL" && q(d + "/trips.db", "SELECT count(*) FROM track") == "10");   // not queued for upload, but the track is kept for the trip's map
+        std::vector<Point> tr; CHECK(s.track("abcd1234-1", tr) && tr.size() == 10);
         put(conf, "url=https://example.invalid/x\ntoken=SECRET\n");
         const TelemetryFlags f = readTelemetryFlags(conf); CHECK(f.enabled && !f.paused && f.include_track);
         s.append(mkTrip(2, 10));
