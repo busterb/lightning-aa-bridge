@@ -50,6 +50,8 @@ static std::string clipText(Canvas& c, std::string s, int px, int maxw, Font f =
     return s + "...";
 }
 
+// The rectangle the panels are drawn in: the window / pane minus the camera inset and the door strip.
+static Rect bodyOf(const Layout& L, bool strip) { return L.body.empty() ? windowBody(L.camera.rect, strip) : L.body; }
 int Menu::vizWidth(const Model& m, int areaW) const { return m.viz_pane && !m.door_have && !m.door_strip && areaW >= S(640) ? std::clamp(areaW * 14 / 100, S(90), S(200)) : 0; }
 
 void Menu::drawViz(Canvas& c, const Rect& r, const Model& m) const {      // mirrored bars from a centre line, each with a cap that falls slowly behind it
@@ -100,6 +102,15 @@ void Menu::build(const Model& m, int64_t now) {
     if (screen_ == Screen::Hidden || screen_ == Screen::Home) {
         // ---- camera window buttons (PiP: Max, Close.  Split: PiP, Max, Close) ----
         const bool awake = awakeAt(now) || screen_ == Screen::Home;      // window buttons only for a few seconds after a touch
+        if (!L.main_area.empty()) {      // the camera is on the main picture: a tap anywhere on it (not on the window or the strip, which are added after and win) puts it back in its place, and so does the X
+            const Rect a = L.main_area; Rect w = L.camera.visible ? L.camera.rect : Rect{};
+            if (!w.empty() && w.intersects(a)) {            // (Window: the floating window sits inside the area: the four strips round it)
+                const int x0 = std::max(a.x, w.x), y0 = std::max(a.y, w.y), x1 = std::min(a.x + a.w, w.x + w.w), y1 = std::min(a.y + a.h, w.y + w.h);
+                const Rect strips[4] = {{a.x, a.y, a.w, y0 - a.y}, {a.x, y1, a.w, a.y + a.h - y1}, {a.x, y0, x0 - a.x, y1 - y0}, {x1, y0, a.x + a.w - x1, y1 - y0}};
+                for (const Rect& r : strips) if (!r.empty()) add(ID_CAM_MIN, r, "", 0, false, true, ICON_NONE, ST_BUTTON);
+            } else add(ID_CAM_MIN, a, "", 0, false, true, ICON_NONE, ST_BUTTON);
+            add(ID_CAM_MIN, {a.x + S(28), a.y + S(26), S(56), S(56)}, "", 0, false, true, ICON_CLOSE, ST_PANE);
+        }
         if (awake && !m.prefs.pip_drag && m.mode == Mode::Pip && L.camera.visible && !L.camera.rect.empty()) {   // hidden while dragging: nothing to redraw per step
             const Rect cr = L.camera.rect;
             const int sz = std::clamp((int)(cr.h * 0.30), S(34), S(48)), mg = S(6), gp = S(5);
@@ -129,12 +140,16 @@ void Menu::build(const Model& m, int64_t now) {
             } else
                 add(ID_DOOR_TOGGLE, br, m.door_state == "working" ? "..." : open ? "Close" : m.door_state == "closed" ? "Open" : "...", S(24), false, can, ICON_NONE, ST_BUTTON);
         }
+        if (combo(m) && m.door_have && !m.prefs.pip_drag && L.camera.visible && !L.camera.rect.empty()) {      // the door card covers the camera: an X in its upper right corner shows the camera instead
+            const Rect d = comboRects(L.camera.rect).door; const int sz = std::clamp(d.h * 22 / 100, S(28), S(40));
+            add(ID_DOOR_DISMISS, {d.x + d.w - sz - S(4), d.y + S(4), sz, sz}, "", 0, false, true, ICON_CLOSE, ST_PANE);
+        }
         if (m.door_on) add(ID_DOOR_CANCEL, doorCancelBtn(), "Cancel", S(26), true, true, ICON_NONE, ST_BUTTON);   // the countdown prompt: the only way to stop the gate opening
         // ---- Split: no Maximize icon per panel: a tap on the panel itself opens it full screen (UiController::paneTapLocked, via activate(ID_PANE_MAX_E / _R)) ----
         // ---- Radio pane controls: Prev | Play / Pause | Next | Switch, the same for the radio and the phone (always there: they are the pane's content, not window chrome).
         // Tapping the station logo / cover opens the station list. In the slim bar the controls sit in one row at the right ----
         if (m.pane_radio && m.radio_available && !m.prefs.pip_drag && !m.split_dragging && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {
-            const Rect cr = combo(m) ? comboRects(L.camera.rect).radio : stackPanes(windowBody(L.camera.rect, m.door_strip), m.pane_energy, true).radio;      // Energy above Radio (Window), or the combined Split layout
+            const Rect cr = combo(m) ? comboRects(L.camera.rect).radio : stackPanes(bodyOf(L, m.door_strip), m.pane_energy, true).radio;      // Energy above Radio (Window), or the combined Split layout
             const bool win = m.mode == Mode::Pip || combo(m) || radioIsBar(cr);   // the window, the combined pane and the slim bar share one layout: the logo at the left, name and title above the buttons
             const int pad = std::max(S(8), cr.h / 22), gap = S(8), nb = 4; Rect b[nb]; const Rect hr = handleRect(W_, H_);
             auto limit = [&](int y0, int h, int right) { return hr.y < y0 + h && y0 < hr.y + hr.h ? std::min(right, hr.x - S(8)) : right; };   // the edge strip would eat a tap: keep the row left of it
@@ -195,7 +210,6 @@ void Menu::build(const Model& m, int64_t now) {
             const bool pc = m.precond_shown, en = m.energy_shown;          // 6-7 buttons instead of 5: the strip height is fixed, so they get a little smaller
             struct B { int id; int ic; Mode md; bool isMode; bool divBefore; };
             std::vector<B> bs = {{ID_MODE_AA, ICON_AA, Mode::FullAA, true, false}};
-            if (m.camera_enabled) bs.push_back({ID_MODE_CAM, ICON_CAM, Mode::FullCam, true, false});      // camera_enable=0: no full-screen camera
             if (m.viz_available) bs.push_back({ID_MODE_VIZ, ICON_VIZ, Mode::FullAA, false, false});          // dance clips installed: the visualiser takes the place of Android Auto
             if (m.art_available) bs.push_back({ID_MODE_ART, ICON_ART, Mode::FullAA, false, false});          // pictures installed: the art gallery takes the place of Android Auto
             if (m.camera_enabled || m.pane_energy || m.pane_radio) {       // window and split need a second pane: the camera, the Energy panel or the Radio panel
@@ -203,13 +217,16 @@ void Menu::build(const Model& m, int64_t now) {
                 bs.push_back({ID_MODE_SPLIT, ICON_SPLIT, Mode::Split, true, false});
             }
             const bool rd = m.radio_available;                             // the Radio page's quick link, like the Energy bolt
-            if (en) bs.push_back({ID_MODE_ENERGY, ICON_ENERGY, Mode::Energy, true, true});
-            if (rd) bs.push_back({ID_RADIO_OPEN, ICON_RADIO, Mode::FullAA, false, !en});
-            if (pc) bs.push_back({ID_PRECOND, ICON_PRECOND, Mode::FullAA, false, !en && !rd});
-            bs.push_back({ID_SETTINGS, ICON_GEAR, Mode::FullAA, false, !pc && !en && !rd});
+            bool grp = true;                                               // the last group (full-screen camera, Energy, Radio, preconditioning, Settings): a divider before its first button
+            auto div = [&] { const bool d = grp; grp = false; return d; };
+            if (m.camera_enabled) bs.push_back({ID_MODE_CAM, ICON_CAM, Mode::FullCam, true, div()});       // camera_enable=0: no full-screen camera
+            if (en) bs.push_back({ID_MODE_ENERGY, ICON_ENERGY, Mode::Energy, true, div()});
+            if (rd) bs.push_back({ID_RADIO_OPEN, ICON_RADIO, Mode::FullAA, false, div()});
+            if (pc) bs.push_back({ID_PRECOND, ICON_PRECOND, Mode::FullAA, false, div()});
+            bs.push_back({ID_SETTINGS, ICON_GEAR, Mode::FullAA, false, div()});
             auto paneSel = [&](int id) {                                    // Window / Split: the icon of what the pane shows is lit
                 if (!swapsPane(m)) return false;
-                return id == ID_MODE_ENERGY ? m.pane_energy : id == ID_RADIO_OPEN ? m.pane_radio : id == ID_MODE_CAM ? !m.pane_energy && !m.pane_radio : false; };
+                return id == ID_MODE_ENERGY ? m.pane_energy : id == ID_RADIO_OPEN ? m.pane_radio : id == ID_MODE_CAM ? (m.pane_energy || m.pane_radio ? m.prefs.cam_inset : true) : false; };
             const bool mainShown = m.mode == Mode::FullAA || m.mode == Mode::Pip || m.mode == Mode::Split;                // the main picture (Android Auto or the visualiser) is on screen
             const bool vizLit = m.viz_main && mainShown, artLit = m.art_main && mainShown, aaLit = !m.viz_main && !m.art_main && mainShown;
             const int n = (int)bs.size(), bw = S(60), divh = S(12), gp = (pc || en || rd) ? S(5) : S(6);
@@ -796,6 +813,18 @@ void Menu::drawEnergyPage(Canvas& c, const Model& m) {
 // Event toast: one line in a rounded chip, top centre (bottom centre on the Energy page, whose tabs are at the top). Warnings get a warm border and a "!",
 // faults the red scheme. It is not a widget: touches go through to whatever is underneath, and it never wakes the pill.
 // The nearest gate / garage opener: its name, state and distance; the button (see build()) opens or closes it.
+// The camera inset's surroundings: an opaque band round the picture (so Android Auto never shows through), the picture's own area left clear for the video layer under the overlay
+// (or a dark tile with "No camera" while there is no picture). `flat`: 1 = square the zone's bottom corners, 2 = square its top corners (as fillPaneBg).
+void Menu::drawCameraZone(Canvas& c, const Model& m, int radius, int flat) {
+    const Layout& L = m.layout; const Rect z = L.cam_zone, p = L.cam_inset;
+    Color bg = kPaneBg; bg.a = 255;
+    fillPaneBg(c, z, radius, flat, bg);                                                                       // the whole zone at once: its bottom corners follow the window's, nothing spills into the panel above
+    if (p.empty()) return;
+    if (!(L.camera.live || m.camera)) { c.fillRoundRect(p, 0, Color{12, 14, 18, 255}); const int px = std::clamp(p.h / 8, S(12), S(20)); c.textCentered(p, "No camera", px, kDim); }
+    else c.clearRect(p);                                                                                      // the hole the live camera shows through
+    c.fillRoundCorners(p, std::clamp(p.h / 12, S(8), S(14)), nullptr, Rect{0, 0, 0, 0}, bg);                // rounded corners on the picture (the live video is square: the zone's colour covers its corners)
+}
+
 void Menu::drawDoorStrip(Canvas& c, const Model& m, const Rect& r, int radius) {
     Color bg = kPaneBg; bg.a = 255; fillPaneBg(c, r, radius, 2, bg);
     if (!m.door_have) return;                                                      // nothing reported: an empty strip (the window keeps its size)
@@ -1016,10 +1045,10 @@ void Menu::drawRadioPane(Canvas& c, const Model& m0, const Rect& r, int radius, 
     fillPaneBg(c, r, radius, flat, bg);
     if (m.mode == Mode::Pip || combo(m) || radioIsBar(r)) {   // the floating window, the combined Split pane and the slim bar: logo tile at the left; name and title above the buttons (see build()) in the column beside it
         RadioWin g = radioWinGeom(r);
-        if (combo(m) && !m.door_have) {                // no door shown: the logo and the buttons stay where they are, the text runs on to the right edge of the pane
+        const bool wide = combo(m) && !m.door_have && m.layout.cam_zone.empty();       // (the combined pane without a door or a camera: the radio runs the full width)
+        if (wide) {                                    // no door shown: the logo and the buttons stay where they are, the text runs on to the right edge of the pane
             const Rect full = m.layout.camera.rect; g.text.w = std::max(g.text.w, full.x + full.w - S(12) - g.text.x);
         }
-        const bool wide = combo(m) && !m.door_have;                                    // (the combined pane without a door: the radio runs the full width)
         if (const int vw = vizWidth(m, wide ? m.layout.camera.rect.w : r.w)) {
             const int rx = wide ? m.layout.camera.rect.x + m.layout.camera.rect.w - S(12) : r.x + r.w - S(8);
             const Rect vr{rx - vw, g.text.y + g.text.h * 10 / 100, vw, g.text.h * 80 / 100}; drawViz(c, vr, m); g.text.w = std::min(g.text.w, vr.x - S(14) - g.text.x);
@@ -1060,6 +1089,10 @@ void Menu::drawPlaceholders(Canvas& c, const Model& m) {
     };
     if (m.split_dragging) return;   // divider drag: nothing is painted for the panes (both video layers are hidden, the plain base shows through); the overlay carries only the
                                     // divider band, so the per-step layer convert and the per-frame blend stay tiny. Art/icons here cost a full-window layer per step (ui49: still laggy).
+    if (!L.main_area.empty()) {         // the camera on the main picture: black round it (the phone / visualiser underneath must not show), a hole where the live picture is, else the camera art (the window's panels are drawn over all this)
+        c.fillRoundRect(L.main_area, 0, Color{0, 0, 0, 255});
+        if (L.main_cam_live) c.clearRect(L.main_cam); else paint(Pane{true, L.main_area, false}, Art::Camera, 0);
+    }
     // Z-order is phone (bottom) < camera (top). The overlay sits above BOTH video layers, so: phone art first, then a hole where a LIVE camera window
     // is (it must not be covered by the phone art), then the camera art. A live phone needs no hole: nothing is painted for it, and the camera art above stays.
     if (!m.base_art) {                                  // base_art: the splash is video underneath, so there is no art to paint and no hole to keep in step with the PiP
@@ -1073,18 +1106,22 @@ void Menu::drawPlaceholders(Canvas& c, const Model& m) {
         if (splash || !m.corner_restore || !L.phone.live)     // over a live phone the video path puts the phone's own pixels back (corner_restore); otherwise paint the cover
             c.fillRoundCorners(L.camera.rect, L.camera_radius, art ? art->data() : nullptr, splash ? L.phone.rect : Rect{0, 0, 0, 0}, Color{12, 14, 18, 255});
     }
-    if ((m.pane_energy || m.pane_radio) && L.camera.visible && !L.camera.rect.empty()) {
-        const PaneRects pr = stackPanes(windowBody(L.camera.rect, m.door_strip && m.mode == Mode::Pip), m.pane_energy, m.pane_radio); const int rad = m.mode == Mode::Pip ? L.camera_radius : 0, both = m.pane_energy && m.pane_radio;
-        if (combo(m)) {                                                           // Split with both: energy on one line, radio lower left, the nearest door lower right
+    if ((m.pane_energy || m.pane_radio) && (m.mode == Mode::Pip || m.mode == Mode::Split) && L.camera.visible && !L.camera.rect.empty()) {      // (the full-screen camera is the camera, whatever panels Window / Split carry)
+        const PaneRects pr = stackPanes(bodyOf(L, m.door_strip && m.mode == Mode::Pip), m.pane_energy, m.pane_radio); const int rad = m.mode == Mode::Pip ? L.camera_radius : 0, both = m.pane_energy && m.pane_radio;
+        const bool zone = !L.cam_zone.empty();
+        if (combo(m)) {                                                           // Split with both: energy on one line, radio lower left, the nearest door (or the camera) lower right
             const ComboRects cb = comboRects(L.camera.rect);
             drawEnergyPane(c, m, cb.energy, 0, 1, true);
-            Color bg = kPaneBg; bg.a = 255; c.fillRoundRect({L.camera.rect.x, cb.energy.y + cb.energy.h, L.camera.rect.w, L.camera.rect.h - cb.energy.h}, 0, bg);
+            Color bg = kPaneBg; bg.a = 255; c.fillRoundRect({L.camera.rect.x, cb.energy.y + cb.energy.h, cb.radio.w, L.camera.rect.h - cb.energy.h}, 0, bg);
+            if (m.door_have || !zone) c.fillRoundRect(cb.door, 0, bg);                // (before the radio pane: with no door, its visualiser bars sit in this area)
             drawRadioPane(c, m, cb.radio, 0, 2);
-            if (m.door_have) drawDoorWidget(c, m, cb.door);
+            if (m.door_have || !zone) { if (m.door_have) drawDoorWidget(c, m, cb.door); }
+            else drawCameraZone(c, m, 0, 1);
         } else {
             const bool strip = m.door_strip && m.mode == Mode::Pip;                // the door strip below: the panels end square
-            if (m.pane_energy) drawEnergyPane(c, m, pr.energy, rad, (both ? 1 : 0) | (strip && !both ? 1 : 0));
-            if (m.pane_radio) drawRadioPane(c, m, pr.radio, rad, (both ? 2 : 0) | (strip ? 1 : 0));
+            if (m.pane_energy) drawEnergyPane(c, m, pr.energy, rad, (both ? 1 : 0) | ((strip || zone) && !both ? 1 : 0));
+            if (m.pane_radio) drawRadioPane(c, m, pr.radio, rad, (both ? 2 : 0) | ((strip || zone) ? 1 : 0));
+            if (zone) drawCameraZone(c, m, rad, strip ? 3 : 2);
             if (strip) drawDoorStrip(c, m, windowStrip(L.camera.rect), rad);
         }
     }
@@ -1253,7 +1290,8 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_MODE_AA: if (m.viz_main || m.art_main) { it.kind = Intent::SetMain; it.i = 0; } else setMode(Mode::FullAA); break;     // with the visualiser as the main picture this switches back to Android Auto
     case ID_MODE_VIZ: it.kind = Intent::SetMain; it.i = 1; break;
     case ID_MODE_ART: it.kind = Intent::SetMain; it.i = 2; break;
-    case ID_MODE_CAM: if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;     // in Window / Split the icon shows the camera in the pane (and hides the panels)
+    case ID_MODE_CAM: if (swapsPane(m) && (m.pane_energy || m.pane_radio)) { it.kind = Intent::SetCamInset; it.i = m.prefs.cam_inset ? 0 : 1; }      // Window / Split with panels: the icon turns the camera picture beside / below them on or off
+                      else if (swapsPane(m)) { it.kind = Intent::SetPane; it.i = 0; } else setMode(Mode::FullCam); break;                                      // (no panels: the camera is the pane; otherwise the full-screen camera)
     case ID_MODE_SPLIT: setMode(Mode::Split); break;
     case ID_MODE_PIP: setMode(Mode::Pip); break;
     case ID_MODE_ENERGY: if (swapsPane(m)) paneToggle(m, true, false, it); else setMode(Mode::Energy); break;      // Window / Split: turns the Energy panel on or off, the Radio panel stays as it is
@@ -1263,7 +1301,10 @@ Intent Menu::activate(int id, const Model& m) {
     case ID_PANE_MAX_E: it.kind = Intent::SetMode; it.i = (int)Mode::Energy; break;
     case ID_PANE_MAX_R: screen_ = Screen::Radio; it.kind = Intent::OpenRadio; break;
     case ID_PANE_MIN: it.kind = Intent::PaneMin; break;
+    case ID_PANE_MAX_C: it.kind = Intent::CamMain; it.i = 1; break;      // a tap on the camera picture beside / below the panels: it takes the main picture's place
+    case ID_CAM_MIN: it.kind = Intent::CamMain; it.i = 0; break;         // a tap on the camera on the main picture (or its X): back in its place
     case ID_DOOR_CANCEL: it.kind = Intent::DoorCancel; break;
+    case ID_DOOR_DISMISS: it.kind = Intent::DoorDismiss; break;
     case ID_DOOR_SKIP: if (!m.door_auto.empty()) it.kind = Intent::DoorSkip; break;
     case ID_DOOR_TOGGLE: if (m.door_state == "open" || m.door_state == "closed") it.kind = Intent::DoorToggle; break;
     case ID_RADIO_OPEN: if (swapsPane(m)) { paneToggle(m, false, true, it); break; }

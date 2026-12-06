@@ -39,6 +39,18 @@ int main(int argc, char** argv) {
     CHECK(!off.camera_enable && off.camera_device.empty() && off.camera_rtsp.empty() && off.camera_udp_port == 0 && !off.camera_test);
     { Config d; CHECK(d.camera_enable && !d.camera_rtsp.empty()); }     // the default struct is unchanged (existing installs keep working)
 
+    // Camera inset geometry (panels + a small camera picture where the door widget shows): the parts tile the window, the picture stays inside its zone at the source aspect
+    for (bool strip : {false, true}) {
+        const Rect w{100, 50, 664, 700}; const WinParts p = windowParts(w, 360, 216, strip); const Rect st = windowStrip(w);
+        CHECK(p.body.y == w.y && p.body.y + p.body.h == p.zone.y && p.zone.y + p.zone.h == (strip ? st.y : w.y + w.h) && p.body.w == w.w && p.zone.w == w.w);
+        CHECK(p.body.h * 216 / 360 - p.zone.h < 12 && p.zone.h * 360 / 216 - p.body.h < 20);             // body : zone is 360 : 216
+        const Rect pic = insetFit(p.zone, 640, 360);
+        CHECK(pic.x >= p.zone.x && pic.y >= p.zone.y && pic.x + pic.w <= p.zone.x + p.zone.w && pic.y + pic.h <= p.zone.y + p.zone.h && std::abs(pic.w * 9 - pic.h * 16) <= 16);
+    }
+    { const Rect pane{0, 600, 1280, 120}; const WinParts p = splitInsetParts(pane);                     // Split, one panel: the bar's right end
+      CHECK(p.body.x == 0 && p.body.x + p.body.w == p.zone.x && p.zone.x + p.zone.w == 1280 && p.zone.h == 120 && p.zone.w <= 1280 * 35 / 100);
+      const Rect pic = insetFit(p.zone, 640, 360); CHECK(!pic.empty() && pic.h <= p.zone.h); }
+
     // UI, camera disabled: a prefs file that starts in a camera mode comes up in Android Auto
     for (const char* sm : {"pip", "split", "cam"}) {
         put(pf, std::string("start_mode=") + sm + "\n");
@@ -133,6 +145,27 @@ int main(int argc, char** argv) {
     put(pf, "start_mode=pip\n");
     { Config c; c.prefs_path = pf; UiController ui(c, std::make_shared<Compositor>(c)); CHECK(ui.mode() == Mode::Pip);
       ui.command("mode split"); CHECK(ui.mode() == Mode::Split); ui.setMode(Mode::FullCam); CHECK(ui.mode() == Mode::FullCam); }
+
+    // A tap on the camera inset (Window / Split with a panel) puts the camera on the main picture; the panel stays and the inset is empty. A tap anywhere on it (or its X) puts it back
+    for (const char* md : {"pip", "split"}) {
+        put(pf, std::string("start_mode=") + md + "\npane_content=1\n");
+        Config c; c.prefs_path = pf; c.obd_enable = true; UiController ui(c, std::make_shared<Compositor>(c));
+        ui.setPhonePresent(true); ui.setCameraPresent(true);
+        auto tapAt = [&](int x, int y) { ui.onTouch(x, y, 0); std::this_thread::sleep_for(std::chrono::milliseconds(80)); ui.onTouch(x, y, 1); std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
+        Layout L = ui.modelSnapshot().layout; const Rect win0 = L.camera.rect;
+        CHECK(!L.cam_inset.empty() && L.main_cam.empty() && L.main_area.empty());                                  // the camera is in its inset
+        tapAt(L.cam_inset.x + L.cam_inset.w / 2, L.cam_inset.y + L.cam_inset.h / 2);
+        L = ui.modelSnapshot().layout;
+        CHECK(!L.main_cam.empty() && L.cam_inset.empty() && (std::string(md) == "pip" || !L.cam_zone.empty()) && L.main_cam_live && ui.mode() == (std::string(md) == "pip" ? Mode::Pip : Mode::Split));   // on the main picture, the panel stays
+        CHECK(ui.buttonRect(ID_CAM_MIN).w > 0 && L.main_area.contains(ui.buttonRect(ID_CAM_MIN).x, ui.buttonRect(ID_CAM_MIN).y));                                           // the X
+        if (std::string(md) == "pip") CHECK(L.camera.rect.h < win0.h && L.camera.rect.y == win0.y && L.camera.rect.x == win0.x && L.camera.rect.w == win0.w && L.cam_zone.empty());   // the window collapses where the camera preview was
+        else CHECK(L.camera.rect.x == win0.x && L.camera.rect.y == win0.y && L.camera.rect.w == win0.w && L.camera.rect.h == win0.h);                                                // the split's panel keeps its size
+        tapAt(L.main_area.x + 4, L.main_area.y + L.main_area.h / 2);                                              // a tap anywhere on the camera view
+        L = ui.modelSnapshot().layout;
+        CHECK(L.main_cam.empty() && !L.cam_inset.empty() && L.camera.rect.x == win0.x && L.camera.rect.y == win0.y && L.camera.rect.w == win0.w && L.camera.rect.h == win0.h);   // back in its place, the window as tall as before
+        tapAt(L.cam_inset.x + L.cam_inset.w / 2, L.cam_inset.y + L.cam_inset.h / 2);
+        ui.command("mode cam"); CHECK(ui.modelSnapshot().layout.main_cam.empty());                                // leaving the window / split ends it
+    }
 
     std::printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
     return fails != 0;

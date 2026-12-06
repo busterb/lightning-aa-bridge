@@ -32,8 +32,8 @@ enum Id : int {
     ID_REV_OFF, ID_REV_ON,
     ID_ZONE_EDIT, ID_ZONE_RESET, ID_ZONE_CANCEL, ID_ZONE_SAVE, ID_ZONE_CANVAS,
     ID_PANE_MAX, ID_PANE_CLOSE, ID_PANE_PIP,                     // window buttons inside the camera pane
-    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane
-    ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE,   // full-screen camera bar
+    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MAX_C, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane
+    ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE, ID_CAM_MIN,   // full-screen camera bar
     ID_DBG_GEAR_T = 100, ID_DBG_GEAR_P, ID_DBG_GEAR_R, ID_DBG_GEAR_D,    // Debug page: gear override
     ID_DBG_DRV_T = 110, ID_DBG_DRV_PARKED, ID_DBG_DRV_MOVING,           // driving status sent to the phone
     ID_DBG_NIGHT_T = 120, ID_DBG_NIGHT_DAY, ID_DBG_NIGHT_NIGHT,         // night mode sent to the phone
@@ -54,7 +54,7 @@ enum Id : int {
     ID_RADIO_OPEN = 450, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458,  /* no visible button: a hit area over the station tile opens the Radio page */ ID_PHONES_FORGET = 460,
     ID_MEDIA_PREV = 462, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH,   // the transport of whichever source plays (pane, Radio page, Drive tab); Switch = to the other source: a radio icon while the phone plays, a phone icon while the radio does                        // the pane's "List" button (opens the Radio page), Settings: forget paired phones
-    ID_DOOR_CANCEL = 490, ID_DOOR_TOGGLE = 491, ID_DOOR_SKIP = 492,                                              // the gate / garage countdown prompt: Cancel
+    ID_DOOR_CANCEL = 490, ID_DOOR_TOGGLE = 491, ID_DOOR_SKIP = 492, ID_DOOR_DISMISS = 493,                                              // the gate / garage countdown prompt: Cancel
     ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
 };
 
@@ -161,7 +161,7 @@ struct Model {
 struct Intent {
     enum Kind { None, SetMode, SetStart, SetStartSettings, SetStartLast, SetMain, SetCorner, SetSize, SetAutoCam, ResetRoi, SaveRoi, BeginZoneEdit, EndZoneEdit,
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SetTheme, SetSplitDrag,
-                ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, OpenRadio, MediaKey, RadioStep, PhoneSwitch, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
+                ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, DoorDismiss, SetCamInset, CamMain, OpenRadio, MediaKey, RadioStep, PhoneSwitch, RadioToggle, RadioNearby, RadioPlayRow, RadioPage, SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; WifiType: the character
     double d = 0;                         // split ratio
@@ -206,6 +206,7 @@ public:
     bool pillOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
     void drawDoorWidget(Canvas& c, const Model& m, const Rect& r);
+    void drawCameraZone(Canvas& c, const Model& m, int radius, int flat);
     void drawDoorStrip(Canvas& c, const Model& m, const Rect& r, int radius);   // the window's thin version: name and state at the left, the button (see build()) at the right       // the nearest gate / garage opener (combined Split pane)
     static bool combo(const Model& m) { return m.mode == Mode::Split && m.pane_energy && m.pane_radio; }
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0, bool four = false);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)

@@ -41,7 +41,7 @@ int main() {
     {   // a window width that is not a multiple of 4 (the truck's is 1042): rows in the decoder's buffer are padded, the picture handed out must not be skewed.
         // An all-white clip makes any padding byte that leaks into a row show up as a dark pixel.
         const std::string d2 = dir + "/odd"; (void)!system(("mkdir " + d2).c_str()); CHECK(makeClip(d2 + "/w.mp4", "white"));
-        int w = 642, h = 362, dark = 0, got = 0; viz::VizPlayer q(d2, w, h, [&](const uint8_t* f) { ++got; for (int i = 0; i < w * h; ++i) if (f[i] < 200) ++dark; });
+        int w = 642, h = 362, dark = 0, got = 0; viz::VizPlayer q(d2, w, h, [&](const uint8_t* f) { ++got; for (int y = 4; y < h - 4; ++y) for (int x = 4; x < w - 4; ++x) if (f[y * w + x] < 200) ++dark; });   // (the clip keeps its aspect: a 640x360 clip in 642x362 has thin black bars at the edges, so only the inside is checked)
         q.start(); std::this_thread::sleep_for(std::chrono::milliseconds(1500)); q.stop();
         std::printf("odd width: %d frames, %d dark luma pixels\n", got, dark); CHECK(got > 3 && dark == 0);
     }

@@ -604,7 +604,7 @@ Model UiController::modelLocked() const {
     m.obd_current = prefs_.obd_addr; m.obd_fixed = !cfg_.obd_port.empty();
     m.in_park = inParkLocked();
     m.door_strip = stripShown();
-    if (doorWidgetShown() && door_have_) { m.door_have = true; m.door_name = door_near_name_; m.door_label = door_near_label_; m.door_ft = door_near_ft_; m.door_state = nowMs() < door_busy_until_ms_ ? "working" : door_near_state_; m.door_auto = door_near_auto_; }
+    if (doorWidgetShown() && door_have_ && !(comboShown() && door_hidden_name_ == door_near_name_)) { m.door_have = true; m.door_name = door_near_name_; m.door_label = door_near_label_; m.door_ft = door_near_ft_; m.door_state = nowMs() < door_busy_until_ms_ ? "working" : door_near_state_; m.door_auto = door_near_auto_; }
     if (!door_name_.empty() && nowMs() < door_until_ms_) { m.door_on = true; std::string nm = door_label_; if (nm.empty()) { nm = door_name_; std::replace(nm.begin(), nm.end(), '_', ' '); } m.door_text = door_verb_ + " " + nm + " in " + std::to_string((door_until_ms_ - nowMs() + 999) / 1000) + " s"; }
     m.toast_on = !toast_text_.empty() && nowMs() < toast_until_ms_; if (m.toast_on) { m.toast_text = toast_text_; m.toast_level = toast_level_; m.toast_icon = toast_icon_; }
     m.phones_available = (bool)phone_reset_; m.phones_msg = phones_msg_;
@@ -718,11 +718,20 @@ void UiController::applyLayoutOnlyLocked() {
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
     const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
     const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
-    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : (m == Mode::Pip && paneContent() == PaneContent::Both && cfg_.door_widget && door_have_) ? 450 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each)
+    const bool inset = panel && cfg_.camera_enable && prefs_.cam_inset;                                  // the camera is a small picture below / beside the panels (where the door widget shows), not a replacement for them
+    const int body_u = radioWin ? 180 : 360, inset_full = inset ? (radioWin ? 150 : 216) : 0;
+    const bool collapse = cam_main_ && inset && m == Mode::Pip && !zone_edit_;                  // the camera is on the main picture: the window gives up the room of its camera preview (its top edge stays), and takes it back after
+    const int inset_u = collapse ? 0 : inset_full;
+    const bool strip = m == Mode::Pip && stripShown();
+    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (body_u + inset_u) * (strip ? 5 : 4) / 4 : cfg_.camera_height, paneH_full = panel ? (body_u + inset_full) * (strip ? 5 : 4) / 4 : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each); the door strip adds a quarter (20% of the whole)
     p.split_panels = panel ? (paneContent() == PaneContent::Both ? 2 : 1) : 0;                // Split sizes itself: slim bar for one panel, two bars for both
     const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_ && !((viz_main_ && viz_ok_) || (art_main_ && art_ok_));      // phone_: its first picture is up (the session is ready for control messages)
     layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
     if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, panel);
+    if (collapse && !prefs_.pip_drag && !layout_.camera.rect.empty()) {       // where the window's top edge is with the camera preview in it
+        const Rect w = compute(m, p, vw_, vh_, paneW, paneH_full, ph, cam, true, panel).camera.rect;
+        if (!w.empty()) { layout_.camera.rect.y = w.y; layout_.camera_hit = layout_.camera.rect; }
+    }
     // phone re-layout bookkeeping (margins are in the codec frame: window offset + what is left of it)
     const int FW = cfg_.video_width, FH = cfg_.video_height, pane_h = layout_.phone_pane.h;
     const bool frozen = m == Mode::Split && (split_drag_ || split_pending_);          // divider being dragged / settling: no requests to the phone until the commit
@@ -743,15 +752,36 @@ void UiController::applyLayoutOnlyLocked() {
         if (cb != crop_bottom_applied_) { crop_bottom_applied_ = cb; comp_->setPhoneCrop(vx_, std::max(0, FW - vx_ - vw_), vy_, cb); }
         router_.setPhoneSpace(vw_, (pane_crop && cfg_.split_touch_region == 1) ? (m == Mode::Split ? pane_h : reshape_h_) : vh_);
     }
+    if (!door_have_) door_hidden_name_.clear();
+    bool inset_live = false;
+    if (inset && !layout_.camera.rect.empty()) {
+        const Rect pane = layout_.camera.rect; Rect zone;
+        if (m == Mode::Pip) { const WinParts wp = windowParts(pane, body_u, inset_u, strip); layout_.body = wp.body; zone = wp.zone; }
+        else if (comboShown()) zone = comboRects(pane).door;
+        else { const WinParts wp = splitInsetParts(pane); layout_.body = wp.body; zone = wp.zone; }
+        { Prefs q = prefs_; q.cam_fill = false; camera_view_crop_ = compute(Mode::FullCam, q, vw_, vh_, cfg_.camera_width, cfg_.camera_height, false, true).camera_crop; }
+        const CropPx cc = camera_view_crop_;
+        const double aw = std::max(1, cfg_.camera_width - cc.left - cc.right), ah = std::max(1, cfg_.camera_height - cc.top - cc.bottom);
+        layout_.cam_zone = zone; layout_.cam_inset = insetFit(zone, aw, ah);
+        if (cam_main_ && !zone_edit_) {      // the camera takes the main picture's place (Split: the phone's pane, Window: the whole window); the inset stays empty and the panels where they are
+            layout_.main_area = m == Mode::Split ? layout_.phone_pane : layout_.phone.rect;
+            layout_.main_cam = fit(layout_.main_area, aw, ah); layout_.main_cam_live = camera_ && !split_drag_;
+            layout_.cam_inset = {}; layout_.phone = {};
+        }
+        inset_live = camera_ && !split_drag_ && layout_.main_cam.empty() && !(m == Mode::Split && comboShown() && door_have_ && door_hidden_name_ != door_near_name_);   // Split: the door card replaces the camera until it is dismissed
+    }
     viz_rect_ = {};
-    if (((viz_main_ && viz_ok_) || (art_main_ && art_ok_)) && !zone_edit_ && (m == Mode::FullAA || m == Mode::Pip || m == Mode::Split)) {      // the visualiser fills the pane Android Auto would have (the whole window, or Split's top pane)
+    if (((viz_main_ && viz_ok_) || (art_main_ && art_ok_)) && !zone_edit_ && layout_.main_cam.empty() && (m == Mode::FullAA || m == Mode::Pip || m == Mode::Split)) {      // (not while the camera has the main picture) the visualiser fills the pane Android Auto would have (the whole window, or Split's top pane)
         viz_rect_ = m == Mode::Split ? layout_.phone_pane : layout_.phone.rect;
         layout_.phone = {};                                                  // no phone picture, no phone placeholder, no touches to the phone
     }
     //  laid out in the visible window (placeholder panes included)...
     {   // ...only live panes reach the video compositor, placed at their position in the frame; identical live layouts are not re-applied (a divider drag step changes
         // only placeholder panes, and every g_object_set on a mixer pad costs a renegotiation)
-        const Layout live = shifted(liveOnly(layout_), vx_, vy_);
+        Layout src = layout_;
+        if (!layout_.main_cam.empty()) { src.camera = {true, layout_.main_cam, layout_.main_cam_live}; src.phone = {}; src.camera_radius = 0; src.camera_crop = camera_view_crop_; }
+        else if (!layout_.cam_inset.empty()) { src.camera = {true, layout_.cam_inset, inset_live}; src.camera_radius = 0; src.camera_crop = camera_view_crop_; }   // the compositor places the camera in the inset; the UI keeps the pane
+        const Layout live = shifted(liveOnly(src), vx_, vy_);
         auto same = [](const Pane& a, const Pane& b) { return a.visible == b.visible && a.live == b.live && a.rect.x == b.rect.x && a.rect.y == b.rect.y && a.rect.w == b.rect.w && a.rect.h == b.rect.h; };
         const bool unchanged = live_applied_ && same(live.phone, live_applied_v_.phone) && same(live.camera, live_applied_v_.camera) && live.camera_radius == live_applied_v_.camera_radius
             && live.camera_crop.left == live_applied_v_.camera_crop.left && live.camera_crop.right == live_applied_v_.camera_crop.right && live.camera_crop.top == live_applied_v_.camera_crop.top && live.camera_crop.bottom == live_applied_v_.camera_crop.bottom;
@@ -815,6 +845,7 @@ void UiController::vizSyncLocked() {
 }
 
 void UiController::applyLocked() {
+    if (cam_main_ && (mode_ != cam_main_mode_ || !panePanel() || !prefs_.cam_inset || !cfg_.camera_enable)) cam_main_ = false;      // the camera is on the main picture only in the window / split it was put there in, beside its panels
     if (!zone_edit_ && mode_ != prefs_.last_mode) { prefs_.last_mode = mode_; saveLaterLocked(); }      // "Always start on: Last" returns to this
     if (mode_ != shown_mode_) { shown_mode_ = mode_; mode_changed_ms_ = nowMs(); menu_.noteActivity(mode_changed_ms_); }   // the mode toast shows for a few seconds
     applyLayoutOnlyLocked();
@@ -1059,12 +1090,13 @@ void UiController::paneTapLocked(int ox, int oy, int action) {
     if (action == 2) { if (std::abs(ox - ptap_x_) >= 14 || std::abs(oy - ptap_y_) >= 14) ptap_ = false; return; }
     ptap_ = false;
     if (pinch_ != Pinch::None) return;
-    PaneRects pr = stackPanes(layout_.camera.rect, paneEnergy(), paneRadio());
-    if (stripShown()) pr = stackPanes(windowBody(layout_.camera.rect, true), paneEnergy(), paneRadio());                                  // the strip below is not a panel: a tap there does nothing
+    PaneRects pr = stackPanes(!layout_.body.empty() ? layout_.body : stripShown() ? windowBody(layout_.camera.rect, true) : layout_.camera.rect, paneEnergy(), paneRadio());   // the strip and the camera are not panels: a tap there does nothing
     if (comboShown()) { const ComboRects cb = comboRects(layout_.camera.rect); pr.energy = cb.energy; pr.radio = cb.radio; }      // the door widget's area is neither: a tap there does nothing
-    const int id = paneRadio() && pr.radio.contains(ox, oy) ? ID_PANE_MAX_R : paneEnergy() && pr.energy.contains(ox, oy) ? ID_PANE_MAX_E : ID_NONE;
+    const bool doorCovers = mode_ == Mode::Split && comboShown() && door_have_ && door_hidden_name_ != door_near_name_;       // Split: the door card sits where the camera would be
+    const bool camTap = camera_ && !doorCovers && !layout_.cam_inset.empty() && layout_.cam_inset.contains(ox, oy);           // the live camera picture beside / below the panels
+    const int id = camTap ? ID_PANE_MAX_C : paneRadio() && pr.radio.contains(ox, oy) ? ID_PANE_MAX_R : paneEnergy() && pr.energy.contains(ox, oy) ? ID_PANE_MAX_E : ID_NONE;
     if (id == ID_NONE) return;
-    std::cout << "[Ui] pane tap: " << (id == ID_PANE_MAX_R ? "Radio" : "Energy") << " full screen" << std::endl;
+    std::cout << "[Ui] pane tap: " << (id == ID_PANE_MAX_C ? "Camera on the main picture" : id == ID_PANE_MAX_R ? "Radio full screen" : "Energy full screen") << std::endl;
     applyIntentLocked(menu_.activate(id, modelLocked()));
     applyLocked();
 }
@@ -1253,6 +1285,8 @@ void UiController::applyIntentLocked(const Intent& it) {
             door_near_auto_ = undo ? "armed" : "skipped"; door_auto_hold_until_ms_ = nowMs() + 1500;
         }
         break;
+    case Intent::SetCamInset: prefs_.cam_inset = it.i != 0; save = true; std::cout << "[Ui] camera view beside the panels: " << (prefs_.cam_inset ? "on" : "off") << std::endl; break;
+    case Intent::DoorDismiss: door_hidden_name_ = door_near_name_; std::cout << "[Ui] door card dismissed: the camera shows until this door is gone" << std::endl; break;
     case Intent::DoorToggle:
         if (door_have_ && (door_near_state_ == "open" || door_near_state_ == "closed")) {
             doorSendLocked(std::string(door_near_state_ == "open" ? "close " : "open ") + door_near_name_ + "\n");
@@ -1267,6 +1301,7 @@ void UiController::applyIntentLocked(const Intent& it) {
             door_name_.clear(); door_shown_s_ = -1;
         }
         break;
+    case Intent::CamMain: cam_main_ = it.i != 0; cam_main_mode_ = mode_; std::cout << "[Ui] camera " << (cam_main_ ? "on the main picture" : "back in its place") << std::endl; break;     // leave the full-screen camera: back to the window / split it was opened from
     case Intent::PaneMin: {   // leave the full Energy page: back to the window / split, with the Energy panel on
         const PaneContent pc = paneContent(); const bool rd = pc == PaneContent::Radio || pc == PaneContent::Both;
         if (cfg_.obd_enable) { const int v = rd && cfg_.radio_enable ? 3 : 1; prefs_.pane_content = v; pane_pref_ = v; save = true; }
@@ -1665,6 +1700,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_zoom") p.cam_zoom = finiteOr(std::stod(v), 1.0, 4.0, p.cam_zoom);
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
+            else if (k == "cam_inset") p.cam_inset = v != "0";
             else if (k == "pane_content") { const int n = std::stoi(v); p.pane_content = (n >= 0 && n <= 3) ? n : -1; }   // anything else is "automatic", not the nearest choice
             else if (k == "radio_last") { if (radio::validStreamUrl(v)) p.radio_last = v; }
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
@@ -1683,6 +1719,7 @@ bool UiController::savePrefs(const std::string& path, const Prefs& p) {
         << "\ndbg_gear=" << p.dbg_gear << "\ndbg_driving=" << p.dbg_driving << "\ndbg_night=" << p.dbg_night << "\nstart_settings=" << (p.start_settings ? 1 : 0) << "\nstart_last=" << (p.start_last ? 1 : 0) << "\nlast_mode=" << modeName(p.last_mode) << "\ncam_fill=" << (p.cam_fill ? 1 : 0) << "\ncam_mirror=" << (p.cam_mirror ? 1 : 0) << "\ncam_flip=" << (p.cam_flip ? 1 : 0)
         << "\ncam_zoom=" << p.cam_zoom << "\ncam_center=" << p.cam_cx << " " << p.cam_cy << "\ntheme=" << p.theme << "\nsplit_drag=" << (p.split_drag ? 1 : 0) << "\n";
       if (!p.obd_addr.empty()) f << "obd_addr=" << p.obd_addr << "\n";
+      if (!p.cam_inset) f << "cam_inset=0\n";
       if (p.pane_content >= 0) f << "pane_content=" << p.pane_content << "\n";
       if (!p.radio_last.empty()) f << "radio_last=" << p.radio_last << "\n"; }
     // Durable replace: the data must be on the card BEFORE the rename, otherwise a power cut right after a settings change can leave a

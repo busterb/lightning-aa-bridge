@@ -71,6 +71,7 @@ struct Prefs {
     bool cam_mirror = false, cam_flip = false;   // horizontal / vertical flip (how the camera is mounted)
     double cam_zoom = 1.0;               // 1..4, pinch in the full-screen camera
     double cam_cx = 0.5, cam_cy = 0.5;   // centre of the zoomed view inside the safe zone, 0..1
+    bool cam_inset = true;               // Window / Split with Energy and / or Radio panels: the camera picture is inset beside / below them (the camera icon turns it on or off; persisted)
     int pane_content = -1;               // what the second pane of Window / Split shows: -1 automatic, 0 camera, 1 Energy, 2 Radio, 3 Energy + Radio (resolvePane; unavailable choices fall back to automatic)
     // internet radio (src/radio)
     std::string radio_last;              // the stream URL played last ("" = none)
@@ -92,6 +93,12 @@ struct Layout {
     CropPx camera_crop;
     Rect camera_hit;                     // area that consumes touches (== camera.rect when visible)
     Rect split_handle;                   // Split: the divider band between the panes (drag to resize; empty elsewhere)
+    // Camera inset (Window / Split showing Energy and/or Radio panels with a camera present): the panels are drawn in `body` (empty = camera.rect as before), the camera picture
+    // sits in `cam_inset` inside `cam_zone`, the area the door widget uses. Set by the UI controller; empty when there is no inset.
+    Rect body, cam_zone, cam_inset;
+    // Camera on the main picture (a tap on the inset): the camera replaces what the main area shows (Split: the phone's pane; Window: the whole window), the panels stay where they are
+    // and the inset is left empty. `main_area` is that whole area (also the tap target that puts the camera back), `main_cam` the picture in it. All empty when it is not so.
+    Rect main_area, main_cam; bool main_cam_live = false;
 };
 
 inline int even(int v) { return v & ~1; }
@@ -123,6 +130,25 @@ inline ComboRects comboRects(const Rect& r) {
 inline Rect windowBody(const Rect& r, bool strip) { return strip ? Rect{r.x, r.y, r.w, r.h - even(r.h * 20 / 100)} : r; }
 inline Rect windowStrip(const Rect& r) { const int h = even(r.h * 20 / 100); return {r.x, r.y + r.h - h, r.w, h}; }
 
+// The Window's parts when the camera is inset below the panels: panels on top (body_u units of height), the camera zone below them (inset_u units), and the door strip along the
+// bottom when there is one (20% of the whole window, as windowStrip). Units are relative: only the ratio body_u : inset_u matters.
+inline Rect fit(const Rect& box, double aw, double ah);
+struct WinParts { Rect body, zone; };
+inline WinParts windowParts(const Rect& r, int body_u, int inset_u, bool strip) {
+    const Rect rest = windowBody(r, strip); const int bh = even(rest.h * body_u / std::max(1, body_u + inset_u));
+    return {{rest.x, rest.y, rest.w, bh}, {rest.x, rest.y + bh, rest.w, rest.h - bh}};
+}
+// Split's pane with one panel: the panel at the left, the camera zone at the right (a 16:9 picture as tall as the bar, plus its margin).
+inline WinParts splitInsetParts(const Rect& r) {
+    const int zw = std::min(r.w * 35 / 100, even(r.h * 16 / 9 + r.h / 6));
+    return {{r.x, r.y, r.w - zw, r.h}, {r.x + r.w - zw, r.y, zw, r.h}};
+}
+// The camera picture inside its zone: the source aspect, a margin all round (clear of the window's rounded corners and of the panel above it).
+inline Rect insetFit(const Rect& zone, double aw, double ah) {
+    const int pad = std::max(6, zone.h / 12);
+    return fit({zone.x + pad, zone.y + pad, zone.w - 2 * pad, zone.h - 2 * pad}, aw, ah);
+}
+
 // What the compositor may draw: live panes only (placeholders are drawn by the UI overlay).
 inline Layout liveOnly(Layout L) {
     if (!L.phone.live) L.phone = {};
@@ -143,7 +169,7 @@ inline Layout shifted(Layout L, int dx, int dy) {
 // layer for it never needs renegotiation. Its size depends only on the output HEIGHT (the window and the full frame share it).
 inline Rect handleRect(int W, int H) {
     double s = H / 720.0;
-    int w = (int)(84 * s + 0.5), h = (int)(340 * s + 0.5);     // 5 buttons of 56 + gaps + two group dividers
+    int w = (int)(84 * s + 0.5), h = (int)(440 * s + 0.5);     // 10 buttons of ~35 + gaps + two group dividers (5 buttons of 56 fit with room to spare); 500+ covers the Window pane's logo tap target (radio-ui-test)
     return {W - w, H / 2 - h / 2 - (int)(56 * s + 0.5), w, h};     // one button (56) above the centre: the lower half stays clear of the media player's Next button in Android Auto
 }
 

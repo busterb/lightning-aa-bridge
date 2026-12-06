@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "../src/ui/Menu.h"
 using namespace ui;
@@ -309,7 +310,7 @@ int main(int argc, char** argv) {
             { auto r = pillWith(md, false, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetMode && e.i == (int)Mode::FullAA); }   // the last panel off, no camera: Android Auto
             { auto r = pillWith(md, true, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 0); }               // ... with a camera: the camera
             { auto r = pillWith(md, true, true, true, false, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 1); }              // camera showing: Energy replaces it
-            { auto r = pillWith(md, true, true, true, true, false); Intent k = r.first.activate(ID_MODE_CAM, r.second); CHECK(k.kind == Intent::SetPane && k.i == 0); }
+            { auto r = pillWith(md, true, true, true, true, false); Intent k = r.first.activate(ID_MODE_CAM, r.second); CHECK(k.kind == Intent::SetCamInset && k.i == 0); }      // both panels on, the camera picture showing: its icon turns that picture off
         }
         { auto r = pillWith(Mode::FullAA, false, true, true, false, false);                                   // full-screen Android Auto: the icons open the full pages
           Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetMode && e.i == (int)Mode::Energy);
@@ -360,6 +361,25 @@ int main(int argc, char** argv) {
                 Intent q = bm.activate(ID_PANE_MAX_R, b); CHECK(q.kind == Intent::OpenRadio && bm.screen() == Screen::Radio);
             }
             save(md == Mode::Split ? "stack-split" : "stack-window", bc, bg);
+        }
+        for (Mode md : {Mode::Split, Mode::Pip}) {                    // a tap on the camera inset puts the camera on the main picture; the panels stay, the inset is empty
+            Prefs sp; sp.split_panels = 1; Model cm = mk(md, true, true, sp); cm.camera_enabled = true; cm.pane_radio = true; cm.pane_can_radio = true; cm.radio_available = true;
+            cm.layout = compute(md, sp, W, H, 640, 360, true, false, true, true);
+            const WinParts wp = md == Mode::Pip ? windowParts(cm.layout.camera.rect, 360, 216, false) : splitInsetParts(cm.layout.camera.rect);
+            cm.layout.body = wp.body; cm.layout.cam_zone = wp.zone;
+            { Menu m0(W, H); Canvas c0(W, H); m0.noteActivity(t); cm.layout.cam_inset = insetFit(wp.zone, 16, 9); m0.render(c0, cm, t); CHECK(findBtn(m0, ID_CAM_MIN) == nullptr); }      // on its inset: no X
+            Rect area = md == Mode::Split ? cm.layout.phone_pane : cm.layout.phone.rect; cm.layout.main_area = area; cm.layout.main_cam = fit(area, 16, 9); cm.layout.main_cam_live = true; cm.layout.cam_inset = {}; cm.layout.phone = {};
+            Menu mm(W, H); Canvas cc(W, H); mm.noteActivity(t); mm.render(cc, cm, t);
+            const UiButton* x = findBtn(mm, ID_CAM_MIN);
+            CHECK(x != nullptr && x->rect.x < area.x + area.w / 4 && x->rect.y < area.y + area.h / 4);                          // the X is in the upper left of the camera view
+            CHECK(mm.activate(ID_CAM_MIN, cm).kind == Intent::CamMain && mm.activate(ID_CAM_MIN, cm).i == 0);                   // it (and a tap anywhere on the view) puts the camera back
+            CHECK(mm.activate(ID_PANE_MAX_C, cm).kind == Intent::CamMain && mm.activate(ID_PANE_MAX_C, cm).i == 1);
+            const Rect q = cm.layout.main_cam; CHECK(alphaAt(cc, q.x + q.w / 10, q.y + q.h / 2) == 0);                       // the live camera shows through the overlay (left of the floating window)
+            if (md == Mode::Split) CHECK(alphaAt(cc, area.x + 3, area.y + area.h / 2) == 255);                                  // black bars at the sides (16:9 in a wider pane): nothing of the phone shows
+            const Rect pr = cm.layout.camera.rect; CHECK(alphaAt(cc, pr.x + pr.w / 4, pr.y + pr.h / 8) == 255);                 // the panel is still drawn
+            int hits = 0; for (const auto& bt : mm.buttons()) if (bt.id == ID_CAM_MIN) { ++hits; if (md == Mode::Pip) CHECK(!bt.rect.intersects(cm.layout.camera.rect) || bt.rect.w <= 64); }
+            CHECK(hits >= 2);                                                                                                   // the X and the tap area (Window: the strips round the floating window)
+            save(md == Mode::Split ? "cam-main-split" : "cam-main-window", cc, bg);
         }
         { Model en = mk(Mode::Energy, true, false); en.energy_shown = true; en.energy_tabs = {"Energy", "Charging", "Trips", "Settings"};
           Menu em(W, H); Canvas ec(W, H); em.noteActivity(t); em.render(ec, en, t);
