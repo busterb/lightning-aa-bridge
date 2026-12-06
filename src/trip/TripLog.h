@@ -79,7 +79,6 @@ private:
     Cfg cfg_;
     Open trip_, charge_;
     std::vector<Record> done_;
-    int seq_ = 0;
     int64_t last_now_ = 0, wall_valid_start_ = 0;
     // start candidates (debounce)
     int move_ticks_ = 0; int64_t chg_cand_since_ = 0; bool chg_cand_ = false;
@@ -91,7 +90,9 @@ private:
     void startCharge(const obd::Snapshot& s, int64_t wall_s);
     void feed(Open& o, const obd::Snapshot& s, bool charge);
     void finish(Open& o, const obd::Snapshot* s, int64_t wall_s, const char* reason, int64_t end_mono_ms);
-    std::string newId() { return cfg_.boot_id.substr(0, 8) + "-" + std::to_string(++seq_); }
+    // Unique across service restarts within one boot: the start time (monotonic ms since boot) cannot repeat. A per-run counter did repeat: after a restart the next trip was
+    // "<boot>-1" again, the unique id in trips.db refused it and the whole trip was silently lost.
+    std::string newId(char kind, int64_t start_mono_ms) { return cfg_.boot_id.substr(0, 8) + "-" + kind + std::to_string(start_mono_ms); }
 };
 
 std::string serializeRecord(const Record& r);                // key=value lines (the checkpoint format)

@@ -607,6 +607,7 @@ void MdSession::onVideoMessage(uint16_t id, const uint8_t* p, size_t n) {
         } else {
             video_ready_ = false;   // HU took the screen back (native UI); keep session, pause video
             video_started_ = false;
+            if (onVideoLive) onVideoLive(false);
             focus_native_ = true; focus_reqs_ = 0; focus_lost_t_ = std::chrono::steady_clock::now();
         }
         return;
@@ -649,6 +650,7 @@ void MdSession::startVideoIfReady() {
     unacked_ = 0;
     video_ready_ = true;
     LOG("MEDIA_START sent -> video channel live, streaming compositor output");
+    if (onVideoLive) onVideoLive(true);
 }
 
 // ---------------------------------------------------------------------------

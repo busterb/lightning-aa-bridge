@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 // The trip log: one SQLite file, <dir>/trips.db. Finished trips and charge sessions (SI units, '.' numbers whatever the locale), the in-progress checkpoint,
 // and the GPS tracks (plus the "not uploaded yet" flag) of records the user's server should get. SQLite's journal makes every write atomic, so a power cut
 // leaves the last committed state: no torn lines, no temp files, no rotation. Export to CSV: see BUILDING.md. Safe to call from a worker thread; the UI reads the
@@ -17,8 +18,9 @@ struct sqlite3;
 
 namespace trip {
 
-struct TelemetryFlags { bool enabled = false, paused = false, include_track = true; };
-TelemetryFlags readTelemetryFlags(const std::string& conf_path);   // enabled = the file exists; only pause= and include_track= are read (never the token)
+struct TelemetryFlags { bool enabled = false, paused = false, include_track = true, live = false; };   // live: live_url= is set (the position sender is configured)
+struct LivePoint { int64_t mono_ms = 0, wall_s = 0; double lat = 0, lon = 0, alt_m = NAN, kph = NAN, bearing = NAN, soc = NAN, kwh = NAN; };   // NAN = unknown; wall_s 0 = the clock was not set
+TelemetryFlags readTelemetryFlags(const std::string& conf_path);   // enabled = the file exists; only pause=, include_track= and whether live_url= is set are read (never the token or the URLs)
 
 class TripStore {
 public:
@@ -29,6 +31,7 @@ public:
     bool append(Record r);                                  // assigns r.seq; false on a write error (the record stays in the cache)
     std::vector<Record> recent(size_t n, bool with_tracks = false) const;   // newest first, trips and charges together
     bool track(const std::string& id, std::vector<Point>& out) const;       // the GPS track of a record: from memory, else from the queue in the database
+    bool appendPoint(const std::string& boot_id, const LivePoint& p);      // a position for scripts/aa-bridge-live.py; only while telemetry is on, not paused, include_track is on and live_url is set (the sender deletes rows it delivered)
     bool writeCheckpoint(const std::string& text);          // an empty text removes the checkpoint
     std::string readCheckpoint() const;                     // "" if none
     const std::string& dir() const { return dir_; }

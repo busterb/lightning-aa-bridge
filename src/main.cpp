@@ -12,6 +12,7 @@
 #include "headunit/HeadUnit.h"
 #include "headunit/BtBootstrap.h"
 #include "headunit/BtObdPairer.h"
+#include "headunit/NmWifi.h"
 #include "AudioPref.h"
 #include "trip/Consumption.h"
 #include "trip/EventDetector.h"
@@ -149,6 +150,10 @@ int main(int argc, char* argv[]) {
     uictl->setUiConfigSender([&headunit](int l, int r, int t, int b) { headunit->sendUiConfig(l, r, t, b); });
     headunit->setUiConfigReplyCallback([&uictl] { uictl->reshapeReply(); });
     device->setVideoParamsCallback([&headunit](const VideoParams& v) { headunit->setVideoParams(v); });
+    // No truck attached (bench, truck off): slow the phone and the encoder to ~1 fps; full rate returns the moment the truck's session starts.
+    auto truckAttached = [&headunit, compositor](bool a) { headunit->setTruckAttached(a); compositor->setIdleOutput(!a); std::cout << "[aa-bridge] truck " << (a ? "attached: full video rate" : "not attached: video throttled to ~1 fps") << std::endl; };
+    truckAttached(false);
+    device->setAttachCallback(truckAttached);
     device->setVisibleWindowCallback([&uictl, &headunit](int x, int y, int w, int h) { uictl->setVisibleWindow(x, y, w, h); headunit->setVisibleWindow(x, y, w, h); });
     // The vehicle's window is remembered across restarts: a phone that connects before the vehicle has announced it (Sync's USB link flapping at
     // start-up, ui51a) is then advertised and laid out for the real window instead of the whole frame.
@@ -160,6 +165,7 @@ int main(int argc, char* argv[]) {
             const std::string tmp = path + ".tmp"; { std::ofstream f(tmp); f << x << " " << y << " " << w << " " << h << "\n"; } std::rename(tmp.c_str(), path.c_str()); });
     }
     device->setGeometryCallback([&uictl](int w, int h) { uictl->setTouchGeometry(w, h); });
+    uictl->setWifi(std::make_shared<NmWifi>());                // Settings > Wi-Fi: join the truck's hotspot (or any network) from the screen
     std::shared_ptr<obd::Poller> obdp;
     if (config.obd_enable) {                                   // vehicle data over the OBD-II port (own thread, own USB device; Energy page)
         obd::Poller::Options oo; oo.port = config.obd_port; oo.baud = config.obd_baud; oo.log_raw = config.obd_log_raw;
@@ -203,7 +209,7 @@ int main(int argc, char* argv[]) {
     ThreadCpuReporter cpu_report; cpu_report.start(5);
     std::cout << "[aa-bridge] Running. Ctrl+C to stop." << std::endl;
 
-    int tick = 0, ckpt_tick = 0; trip::Consumption cons;
+    int tick = 0, ckpt_tick = 0; trip::Consumption cons; int64_t next_point_ms = 0;
     trip::EventDetector events(trip::EventConfig::from(config));      // charge/plug/temperature/12 V/battery/preconditioning events (toasts)
     // Trip and charge log (needs the OBD poller). The Pi has no clock battery: wall time is only used once it is believable (after 2025-01-01, i.e. NTP has run).
     auto wallNow = []() -> int64_t { const time_t t = time(nullptr); return t > 1735689600 ? (int64_t)t : 0; };
@@ -235,8 +241,17 @@ int main(int argc, char* argv[]) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();
                 const obd::Snapshot ms = vehicle::withVehicle(snap, have_v ? &vs : nullptr); const int64_t n = ms.now_ms; const double nan = std::nan("");
                 const double spd = ms.speed_mps.fresh(n, 5000) ? ms.speed_mps.v : (have_v && vs.speed_mps.fresh(n, 5000)) ? vs.speed_mps.v : 0;
-                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan, ms.energy_kwh.fresh(n, 20000) ? ms.energy_kwh.v : nan);
+                cons.tick(n, spd, ms.pack_kw.fresh(n, 3000) ? ms.pack_kw.v : nan);
                 uictl->setConsumption(cons.view());
+                if (tstore && have_v && n >= next_point_ms && vs.lat.fresh(n, 10000) && vs.lon.fresh(n, 10000)) {      // a position every 5 s for the live sender (stored only if live_url is configured)
+                    next_point_ms = n + 5000;
+                    trip::LivePoint lp; lp.mono_ms = n; lp.wall_s = wallNow(); lp.lat = vs.lat.v; lp.lon = vs.lon.v; lp.kph = spd * 3.6;
+                    if (vs.alt_m.fresh(n, 10000)) lp.alt_m = vs.alt_m.v;
+                    if (vs.bearing_deg.fresh(n, 10000)) lp.bearing = vs.bearing_deg.v;
+                    if (ms.soc.fresh(n, 10000)) lp.soc = ms.soc.v;
+                    if (ms.energy_kwh.fresh(n, 20000)) lp.kwh = ms.energy_kwh.v;
+                    trip::TripStore* st = tstore.get(); const std::string bid = boot_id; writer.post([st, bid, lp] { st->appendPoint(bid, lp); });
+                }
             }
             if (tlog) {
                 const vehicle::Snapshot vs = veh_latest->get(); const bool have_v = veh_latest->have();

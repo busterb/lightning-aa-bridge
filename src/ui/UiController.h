@@ -30,6 +30,7 @@
 #include <thread>
 #include <vector>
 #include "ObdPairer.h"
+#include "WifiConnector.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -125,12 +126,17 @@ public:
     Rect cameraRect() const { std::lock_guard<std::mutex> l(m_); return layout_.camera.rect; }
     Prefs prefs() const { std::lock_guard<std::mutex> l(m_); return prefs_; }
     int energyTab() const { std::lock_guard<std::mutex> l(m_); return energy_tab_; }       // selected tab of the full Energy page (tests, diagnostics)
-    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }   // what the overlay is drawn from (tests, screenshots)
+    Model modelSnapshot() const { std::lock_guard<std::mutex> l(m_); return modelLocked(); }
+    unsigned overlayRenders() const { std::lock_guard<std::mutex> l(m_); return overlay_renders_; }   // how many times the overlay was drawn (tests: a static page must not be redrawn every second)   // what the overlay is drawn from (tests, screenshots)
 
     // On-screen pairing of a Bluetooth OBD-II adapter (Settings > OBD adapter). The pairer does the BlueZ work; the handler receives the poller's port
     // ("bt:AA:BB:..." or "" for auto) now and whenever the choice changes. Both are optional (without a pairer the Settings row opens an empty page).
     void setObdPairer(std::shared_ptr<ObdPairer> p) { std::lock_guard<std::mutex> l(m_); pairer_ = std::move(p); }
     void setObdAdapterHandler(std::function<void(const std::string&)> f) { std::lock_guard<std::mutex> l(m_); obd_cb_ = std::move(f); notifyObdAdapterLocked(); }
+
+    // On-screen Wi-Fi for the Pi's own uplink (Settings > Wi-Fi): scan, pick, type the password on the screen keyboard. NetworkManager keeps the profile and the
+    // password; nothing is stored here and the password is wiped when the keyboard closes. Optional: without a connector the Settings row is absent.
+    void setWifi(std::shared_ptr<WifiConnector> w) { std::lock_guard<std::mutex> l(m_); wifi_ = std::move(w); }
 
     static bool loadPrefs(const std::string& path, Prefs& p);
     static bool savePrefs(const std::string& path, const Prefs& p);
@@ -153,6 +159,9 @@ private:
     void notifyObdAdapterLocked();
     std::shared_ptr<ObdPairer> pairer_; std::function<void(const std::string&)> obd_cb_;
     unsigned obd_serial_ = 0; mutable ObdPairState obd_shown_;   // obd_shown_: the device list as last drawn (a tap picks from what the user saw)
+    bool wifiTickLocked();                                     // Wi-Fi progress -> redraw; wipes a password left behind when the keyboard is gone
+    std::shared_ptr<WifiConnector> wifi_; unsigned wifi_serial_ = 0; mutable WifiState wifi_shown_;   // wifi_shown_: the network list as last drawn (a tap picks from what the user saw)
+    std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     void applyIntentLocked(const Intent& it);
     void handleUiTouchLocked(const Routed& r);
     void panLocked(int ox, int oy, int action);
@@ -183,10 +192,13 @@ private:
     std::function<void(bool)> precond_sink_;
     int precond_ = 0;                                   // transient
     vehicle::Snapshot veh_; bool veh_have_ = false;   // last sensor-channel snapshot (Vehicle tab)
-    obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;   // last vehicle-data snapshot (Energy page)
+    obd::Snapshot obd_; bool obd_have_ = false; int64_t energy_render_ms_ = 0;
+    double obd_rate_ = 0; uint32_t rate_replies_ = 0; int64_t rate_ms_ = 0;   // adapter replies per second (the status line shows the rate, a running total only grows)
+    std::string obdLinkLocked(const obd::Snapshot& s) const;
+    uint64_t liveSigLocked() const;                                           // hash of everything the live Energy page draws: the 1 Hz refresh is skipped while it is unchanged
+    uint64_t live_sig_ = 0; unsigned overlay_renders_ = 0;                  // the adapter's status line, same on every Energy tab   // last vehicle-data snapshot (Energy page)
     void fillEnergyLocked(Model& m) const;
-    void fillVehicleLocked(Model& m) const;
-    void fillTruckLocked(Model& m, const obd::Snapshot& s) const;
+    void fillVehicleLocked(Model& m, const obd::Snapshot& s) const;
     void fillTripsLocked(Model& m) const;                      // the Trips tab: list pages, or the detail of one record
     std::vector<trip::Record> tripItemsLocked() const;         // live trip, live charge, then the finished records (newest first)
     trip::Consumption::View cons_;

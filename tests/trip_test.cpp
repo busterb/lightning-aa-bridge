@@ -37,18 +37,16 @@ static In driving(double kph, double kw) { In i; i.speed = kph / 3.6; i.kw = kw;
 
 int main() {
     {   // Wh/mi history: 20 m/s (~44.7 mph) for 10 minutes at 80 kW = 12 km = 7.46 mi
-        trip::Consumption c; int64_t t = 1000; c.tick(t, 20, 80, NAN);
-        for (int i = 0; i < 600; ++i) { t += 1000; c.tick(t, 20, 80, NAN); }
+        trip::Consumption c; int64_t t = 1000; c.tick(t, 20, 80);
+        for (int i = 0; i < 600; ++i) { t += 1000; c.tick(t, 20, 80); }
         const auto v = c.view(); const double expect = 80000.0 / (20 * 3600 / 1609.344);        // Wh per mile = W / (mi per hour)
-        CHECK(v.bars.size() == 14 && near(v.inst, expect, 1) && near(v.avg5, expect, 1) && near(v.avg30, expect, 1));
-        for (int i = 0; i < 120; ++i) { t += 1000; c.tick(t, 0, 3, NAN); }                       // stopped with the heater on: not attributed
+        CHECK(v.have && v.bars.size() == 14 && near(v.inst, expect, 1) && near(v.avg5, expect, 1) && near(v.avg30, expect, 1));
+        for (int i = 0; i < 120; ++i) { t += 1000; c.tick(t, 0, 3); }                       // stopped with the heater on: not attributed
         CHECK(near(c.view().avg5, expect, 1) && std::isnan(c.view().inst));
-        trip::Consumption e; t = 1000; double kwh = 80; e.tick(t, 15, NAN, kwh);                 // no adapter: the battery energy drops 0.0123 kWh a second
-        for (int i = 0; i < 300; ++i) { t += 1000; kwh -= 0.0123; e.tick(t, 15, NAN, kwh); }
-        CHECK(near(e.view().avg15, 12.3 / (15 / 1609.344), 2));
-        e.tick(t + 1000, 15, NAN, kwh + 5);                                                       // a 5 kWh jump is a re-calibration, not driving
-        CHECK(near(e.view().avg15, 12.3 / (15 / 1609.344), 20));
-        trip::Consumption r; t = 1000; r.tick(t, 20, -30, NAN); for (int i = 0; i < 200; ++i) { t += 1000; r.tick(t, 20, -30, NAN); }
+        trip::Consumption e; t = 1000; e.tick(t, 15, NAN);                                      // no adapter: only the truck's energy sensor, which is never used
+        for (int i = 0; i < 300; ++i) { t += 1000; e.tick(t, 15, NAN); }
+        CHECK(!e.view().have && e.view().bars.empty() && std::isnan(e.view().inst) && std::isnan(e.view().avg15));
+        trip::Consumption r; t = 1000; r.tick(t, 20, -30); for (int i = 0; i < 200; ++i) { t += 1000; r.tick(t, 20, -30); }
         CHECK(r.view().inst < 0 && !r.view().bars.empty() && r.view().bars.back() < 0);          // regen shows as negative
     }
     {   // ---- a simple drive: distance, energy, efficiency, parked end
@@ -65,7 +63,11 @@ int main() {
         CHECK(near(r.duration_s(), 603, 6));                       // the end is the last movement, not the end of the parked wait
         CHECK(near(r.mi_per_kwh(), r.dist_km * 0.621371 / r.net_kwh(), 1e-9) && r.mi_per_kwh() > 2.4 && r.mi_per_kwh() < 2.7);
         CHECK(r.max_kph > 71 && r.max_kph < 73 && r.coverage > 0.95 && r.flags == 0);
-        CHECK(r.id.rfind("abcdef01-", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
+        {   // a service restart inside one boot: the new log must not reuse an id (trips.db refuses duplicates, the trip would be lost)
+            Sim s2; s2.t = 9000000; s2.go(In(), 3); s2.go(d, 1); s2.go(d, 600); s2.go(In(), 125);
+            CHECK(s2.done.size() == 1 && s2.done[0].id != r.id && s2.done[0].boot_id == r.boot_id);
+        }
+        CHECK(r.id.rfind("abcdef01-t", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
         CHECK(r.soc_start == 60 && r.odo_start_km == 1000 && r.t_ext_start_c == 15);
     }
     {   // ---- no OBD adapter: the truck's own sensor data (speed, battery energy) is enough for a trip; its energy reading gives the net kWh

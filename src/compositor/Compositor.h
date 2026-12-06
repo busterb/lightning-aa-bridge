@@ -34,6 +34,7 @@ public:
 
     // Called by Device to receive composed frames to send to Sync 4
     void setOutputCallback(FrameCallback cb);
+    void setIdleOutput(bool idle);      // true: nobody consumes the output (no truck attached): encode ~1 frame a second instead of the full rate
 
     // Apply a layout (pad geometry, visibility, camera safe-zone crop) at runtime; no pipeline restart
     void applyLayout(const ui::Layout& layout);

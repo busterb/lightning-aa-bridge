@@ -735,12 +735,12 @@ private:
         gst_app_sink_set_callbacks(GST_APP_SINK(out_sink_), &appsink_cbs, this, nullptr);
 
         idle_skip_ = config_.idle_skip && !getenv("AA_NO_IDLESKIP");
-        if (idle_skip_) {
+        {   // the probe is always there: it passes everything unless idle_skip is on or nobody consumes the output (setIdleOutput)
             if (GstElement* ec = gst_bin_get_by_name(GST_BIN(pipeline_), "enc_conv")) {
                 if (GstPad* sp = gst_element_get_static_pad(ec, "sink")) { gst_pad_add_probe(sp, GST_PAD_PROBE_TYPE_BUFFER, &Impl::idleProbe, this, nullptr); gst_object_unref(sp); }
                 gst_object_unref(ec);
             }
-            std::cout << "[Compositor] idle frame skip ON: heartbeat " << config_.idle_fps << " fps when nothing changed for " << config_.idle_hold_ms << " ms" << std::endl;
+            if (idle_skip_) std::cout << "[Compositor] idle frame skip ON: heartbeat " << config_.idle_fps << " fps when nothing changed for " << config_.idle_hold_ms << " ms" << std::endl;
         }
         if (use_blend_) {                                              // UI overlay: blended into each I420 frame right before the encoder
             if (GstElement* ec = gst_bin_get_by_name(GST_BIN(pipeline_), "enc_conv")) {
@@ -918,9 +918,15 @@ private:
     std::atomic<int64_t> last_active_ms_{0}, last_pass_ms_{0}; std::atomic<long> idle_skipped_{0}; bool idle_skip_ = false;
 public:
     std::atomic<long long> last_lag_ms_{-1};
+    std::atomic<bool> no_consumer_{false};        // nobody consumes the output (no truck attached): the idle probe passes ~1 frame a second
 private:
     static GstPadProbeReturn idleProbe(GstPad*, GstPadProbeInfo*, gpointer u) {
         auto* s = static_cast<Impl*>(u); const int64_t now = nowMs();
+        if (s->no_consumer_.load(std::memory_order_relaxed)) {                // no truck attached: one frame a second keeps the encoder warm and the stream restartable
+            if (now - s->last_pass_ms_.load(std::memory_order_relaxed) >= 1000) { s->last_pass_ms_ = now; return GST_PAD_PROBE_OK; }
+            ++s->idle_skipped_; return GST_PAD_PROBE_DROP;
+        }
+        if (!s->idle_skip_) return GST_PAD_PROBE_OK;
         if (now - s->last_active_ms_.load(std::memory_order_relaxed) < s->config_.idle_hold_ms) { s->last_pass_ms_ = now; return GST_PAD_PROBE_OK; }
         const int64_t every = 1000 / (s->config_.idle_fps > 0 ? s->config_.idle_fps : 5);
         if (now - s->last_pass_ms_.load(std::memory_order_relaxed) >= every) { s->last_pass_ms_ = now; return GST_PAD_PROBE_OK; }
@@ -970,6 +976,7 @@ void Compositor::setPhoneCrop(int l, int r, int t, int b) { impl_->setPhoneCrop(
 void Compositor::setCornerRestore(bool on, int x, int y, int w, int h, double radius, int pox, int poy, int pw, int ph) { impl_->setCornerRestore(on, x, y, w, h, radius, pox, poy, pw, ph); }
 
 long long Compositor::mixerLagMs() const { return impl_->last_lag_ms_.load(); }
+void Compositor::setIdleOutput(bool idle) { impl_->no_consumer_ = idle; }
 void Compositor::setOutputCallback(FrameCallback cb) {
     impl_->setOutputCallback(std::move(cb));
 }

@@ -35,6 +35,26 @@ int main(int argc, char** argv) {
     gst_init(&argc, &argv);
     const char* shots = getenv("ENERGY_TABS_SHOTS");
 
+    if (shots) {   // the Sync 4's narrow, tall window: the long tile text ("Not plugged in") must fit its tile (look at charging-narrow.ppm)
+        Menu mn(700, 720); Canvas c(700, 720);
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 1;
+        m.energy_big_a_label = "Charging"; m.energy_big_a = "Not plugged in"; m.energy_big_b_label = "Battery"; m.energy_big_b = "84%";
+        mn.render(c, m, 1000); dump(std::string(shots) + "/charging-narrow.ppm", c);
+    }
+    if (shots) {   // the Wh/mi graph with its legend in the narrow window (no title, one-line legend; look at whmi-narrow.ppm)
+        Menu mn(700, 720); Canvas c(700, 720);
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 0;
+        m.energy_big_a_label = "Power"; m.energy_big_a = "42.1 kW"; m.energy_big_b_label = "Wh/mi (30 s)"; m.energy_big_b = "512";
+        for (int i = 0; i < 30; ++i) m.wh_bars.push_back(i % 9 == 0 ? -120.f : 380.f + (i * 37) % 260); m.wh_avg = 470;
+        mn.render(c, m, 1000); dump(std::string(shots) + "/whmi-narrow.ppm", c);
+    }
+    if (shots) {   // one big spike and a little regen: the zero line is near the bottom, the scale labels must not sit on each other (whmi-spike.ppm)
+        Menu mn(700, 720); Canvas c(700, 720);
+        Model m; m.mode = Mode::Energy; m.energy_shown = true; m.camera_enabled = false; m.energy_tabs = {"Energy", "Charging", "Trips", "Vehicle"}; m.energy_tab = 0;
+        m.energy_big_a_label = "Power"; m.energy_big_a = "42.1 kW"; m.energy_big_b_label = "Wh/mi (30 s)"; m.energy_big_b = "512";
+        for (int i = 0; i < 12; ++i) m.wh_bars.push_back(i == 3 ? 1100.f : i == 8 ? -60.f : 420.f); m.wh_avg = 424;
+        mn.render(c, m, 1000); dump(std::string(shots) + "/whmi-spike.ppm", c);
+    }
     {   // ---- Wh/mi graph: renders on the Energy tab at both sizes (look at the screenshots with ENERGY_TABS_SHOTS=dir)
         for (int W : {1280, 1920}) {
             const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H);
@@ -80,7 +100,17 @@ int main(int argc, char** argv) {
     ui->start();
     ui->command("mode energy"); wait(300);
     CHECK(ui->mode() == Mode::Energy && ui->energyTab() == 0);
-    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w > 0);   // five tabs even before any OBD data
+    { ui->setEnergy(snap(false)); wait(200); const Model e0 = ui->modelSnapshot();     // OBD data but no pack-power history yet: the Wh/mi tile says so (it never uses the truck\'s energy sensor)
+      CHECK(e0.energy_big_b_label.find("Wh/mi") == 0 && e0.energy_big_b == "No data" && e0.wh_bars.empty()); }
+    CHECK(ui->buttonRect(ID_ETAB0).w > 0 && ui->buttonRect(ID_ETAB0 + 1).w > 0 && ui->buttonRect(ID_ETAB0 + 2).w > 0 && ui->buttonRect(ID_ETAB0 + 3).w > 0 && ui->buttonRect(ID_ETAB0 + 4).w == 0);   // four tabs even before any OBD data
+    {   // the 1 Hz live refresh redraws only when what the page shows has changed (a drawing costs ~65 ms of the UI thread on the Pi)
+        for (int i = 0; i < 3; ++i) { ui->setEnergy(snap(false)); wait(700); }
+        const unsigned r0 = ui->overlayRenders();
+        for (int i = 0; i < 6; ++i) { ui->setEnergy(snap(false)); wait(700); }                  // fresh snapshots, identical values: ~4 s
+        CHECK(ui->overlayRenders() - r0 <= 1);
+        obd::Snapshot ch = snap(false); ch.soc.v = 61.5; ui->setEnergy(ch); const unsigned r1 = ui->overlayRenders(); wait(1800);   // a value changed: it is drawn
+        CHECK(ui->overlayRenders() > r1);
+    }
     {   // Vehicle tab: values, units, stale handling, undecoded types
         vehicle::Snapshot v; v.now_ms = steadyMs();
         auto set = [&](auto& f, auto x, int64_t age = 0) { f.set(x, v.now_ms - age); };
@@ -89,16 +119,14 @@ int main(int argc, char** argv) {
         set(v.cruise_engaged, true); set(v.cruise_set_mps, 29.0576);
         set(v.raw23, std::string("\x0a\x1b\x12", 3));
         ui->setVehicleSnapshot(v);
-        tap(*ui, ID_ETAB0 + 4); CHECK(ui->energyTab() == 4);                                                       // Truck tab: what the truck reports, drawn
-        { Model tm = ui->modelSnapshot(); CHECK(tm.truck_on && tm.truck_gear == 101 && tm.truck_brake == 1 && tm.truck_night == 0 && tm.energy_big_a == "Park" && tm.energy_big_b == "30 mph");
-          const auto* br = row(tm, "Parking brake"); CHECK(br && br->value == "on" && br->level == 2); const auto* dl = row(tm, "Doors and lamps"); CHECK(dl && dl->level == 3); }
         tap(*ui, ID_ETAB0 + 3); CHECK(ui->energyTab() == 3);
         Model m = ui->modelSnapshot();
-        CHECK(m.energy_tab == 3 && m.energy_tabs.size() == 5 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
-        const auto* g = row(m, "Gear"); CHECK(g && g->value == "Park" && g->level == 0);
+        CHECK(m.energy_tab == 3 && m.energy_tabs.size() == 4 && m.energy_big_a == "30 mph" && m.energy_big_b == "78%");
+        CHECK(m.truck_on && m.truck_gear == 101 && m.truck_brake == 1 && m.truck_night == 0);   // gear, brake and night are on the drawing...
+        CHECK(!row(m, "Gear") && !row(m, "Parking brake") && !row(m, "Night mode") && !row(m, "Doors and lamps"));   // ...so they are not repeated as rows
         const auto* pos = row(m, "Position"); CHECK(pos && pos->value == "37.77490, -122.41940" && pos->level == 0);
         const auto* hd = row(m, "Heading"); CHECK(hd && hd->value.find("90") == 0 && hd->value.find("E") != std::string::npos);
-        const auto* rg = row(m, "Range (truck)"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
+        const auto* rg = row(m, "Range"); CHECK(rg && rg->value == "194" && rg->unit == "mi");
         const auto* dr = row(m, "Driving status"); CHECK(dr && dr->value == "no keyboard, no config, short msgs");
         const auto* cr = row(m, "Cruise control"); CHECK(cr && cr->value == "set 65 mph");
         const auto* t23 = row(m, "Type 23 (raw)"); CHECK(t23 && t23->value == "0a 1b 12" && t23->level == 3);       // undecoded values are shown dim as hex, not hidden
@@ -108,7 +136,7 @@ int main(int argc, char** argv) {
         age(old.speed_mps); age(old.lat); age(old.lon); age(old.sats_in_use); age(old.fuel_level);
         old.gear.at_ms -= 90000;                                                  // gear/brake/night only go stale after 60 s
         ui->setVehicleSnapshot(old); Model ms = ui->modelSnapshot();
-        CHECK(row(ms, "Position") && row(ms, "Position")->level == -1 && row(ms, "Satellites") && row(ms, "Satellites")->level == -1 && row(ms, "Gear") && row(ms, "Gear")->level == -1);
+        CHECK(row(ms, "Position") && row(ms, "Position")->level == -1 && row(ms, "Satellites") && row(ms, "Satellites")->level == -1 && ms.truck_gear == -1);                       // a stale gear is unknown on the drawing
         CHECK(ms.energy_big_a == "\xe2\x80\x94");
         ui->setVehicleSnapshot(v);
     }
@@ -117,11 +145,11 @@ int main(int argc, char** argv) {
         ui->setEnergy(snap(false)); wait(200); Model m = ui->modelSnapshot();
         CHECK(m.energy_tab == 1 && m.energy_big_a == "Not plugged in" && m.energy_big_b == "54%" && m.energy_dot_tab == -1);
         { obd::Snapshot u = snap(false); u.chg_state = obd::Field(); u.prox_status = obd::Field(); ui->setEnergy(u); wait(200); Model mu = ui->modelSnapshot();      // no charge data at all (no adapter): do not claim "not plugged in"
-          CHECK(mu.energy_big_a == "No charge data" && mu.energy_big_b == "54%" && mu.energy_link == "OBD: no charge data"); ui->setEnergy(snap(false)); wait(200); }
+          CHECK(mu.energy_big_a == "No data" && mu.energy_big_b == "54%" && mu.energy_link.find("OBD: ") == 0 && mu.energy_link.find("replies/s") != std::string::npos && mu.energy_link.find("plugged") == std::string::npos); ui->setEnergy(snap(false)); wait(200); }
         ui->setEnergy(snap(true)); wait(200); m = ui->modelSnapshot();
         CHECK(m.energy_big_a_label == "Charging" && row(m, "Charge state") && row(m, "Pack allows") && m.energy_dot_tab == 1);
         if (shots) {   // screenshots of the three tabs (plugged in) at 1920x1080 and 1280x720
-            for (int W : {1920, 1280}) for (int t = 0; t < 5; ++t) for (int light = 0; light < 2; ++light) {
+            for (int W : {1920, 1280}) for (int t = 0; t < 4; ++t) for (int light = 0; light < 2; ++light) {
                 ui->setEnergy(snap(true)); tap(*ui, ID_ETAB0 + t); Model sm = ui->modelSnapshot(); const int H = W * 9 / 16;
                 Menu mn(W, H); Canvas c(W, H); sm.build = "aa-bridge test"; sm.light = light; mn.render(c, sm, 5000);
                 dump(std::string(shots) + "/tab" + std::to_string(t) + "-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c);

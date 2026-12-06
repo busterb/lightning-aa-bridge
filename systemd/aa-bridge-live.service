@@ -1,0 +1,15 @@
+[Unit]
+Description=aa-bridge live position sender (points from trips.db to a Traccar server)
+# Idle unless /etc/aa-bridge/telemetry.conf has live_url= and live_id=; the script checks the allowlisted network itself. It loops every 10 s and keeps what it could not send.
+ConditionPathExists=/etc/aa-bridge/telemetry.conf
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/aa-bridge-upload live
+Restart=always
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
