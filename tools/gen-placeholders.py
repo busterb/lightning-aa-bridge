@@ -4,16 +4,16 @@
 Source art:  assets/placeholders/{android-auto-connecting,camera-connecting}.svg  (the permanent placeholders)
 Pipeline:    render each SVG (chromium headless, 1920x1080) -> resize 1280x720 -> JPEG q92 4:4:4 -> C array.
 Run from the repo root:   python3 tools/gen-placeholders.py
-Needs: chromium, Pillow. The SVG animations (halo breathing, shimmer) are not used: the UI shows the still frame.
+Needs: chromium (or set CHROMIUM=/path/to/a/chrome-binary), Pillow. The SVG animations (halo breathing, shimmer) are not used: the UI shows the still frame.
 """
-import os, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ART = [("AndroidAuto", "android-auto-connecting"), ("Camera", "camera-connecting")]
 
 def render(svg, out_png):
-    subprocess.run(["chromium", "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=1920,1080",
+    subprocess.run([os.environ.get("CHROMIUM", "chromium"), "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=1920,1080",
                     f"--screenshot={out_png}", "file://" + svg], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 def main():
@@ -27,7 +27,8 @@ def main():
             im = Image.open(png).convert("RGB").resize((1280, 720), getattr(Image, "Resampling", Image).LANCZOS)
             im.save(jpg, quality=92, subsampling=0)
             data = open(jpg, "rb").read()
-            # keep the reference JPEG next to the SVG as well
+            # keep the reference JPEG and the full-size PNG next to the SVG as well
+            shutil.copyfile(png, os.path.join(ROOT, "assets", "placeholders", base + ".png"))
             open(os.path.join(ROOT, "assets", "placeholders", base + "-1280.jpg"), "wb").write(data)
             lines.append(f"const unsigned char kArt{name}[] = {{")
             for i in range(0, len(data), 24):

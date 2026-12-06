@@ -7,6 +7,7 @@
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
+#include <cstring>
 #include <gst/video/video.h>
 
 #include <iostream>
@@ -218,6 +219,7 @@ public:
         std::cout << "[Compositor] Pipeline started" << std::endl;
         if (cam_in_) { feeder_ = std::make_unique<CameraFeeder>(config_, cam_in_); feeder_->start(); }
         wd_run_ = true; wd_ = std::thread([this] { cameraWatchdog(); });
+        if (cam_rtsp_) retry_ = std::thread([this] { cameraRetry(); });
         if (base_art_) { base_src_ = gst_bin_get_by_name(GST_BIN(pipeline_), "base_in"); base_run_ = true; base_thr_ = std::thread([this] { baseLoop(); }); }
     }
 
@@ -264,12 +266,35 @@ public:
             }
         }
     }
+    // A network camera that is not there (still joining the Wi-Fi, powered off, dropped out) is retried: while no frames arrive, the RTSP source alone is cycled every 5 s, so the
+    // camera comes up whenever it appears. Nothing else in the pipeline is touched (Android Auto keeps running).
+    void cameraRetry() {
+        auto nowMs = [] { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        long long last = nowMs();
+        // rtspsrc is held out of the pipeline's start (locked state, see buildPipeline) and joins it here, once the pipeline is really PLAYING: the sink
+        // completes that state change with its first frame, and an rtspsrc error (camera down: refused at once) posted before then fails the whole change.
+        for (int i = 0; i < 200 && wd_run_; ++i) {
+            GstState st = GST_STATE_NULL; gst_element_get_state(pipeline_, &st, nullptr, 100 * GST_MSECOND);
+            if (st == GST_STATE_PLAYING) break;
+        }
+        gst_element_set_locked_state(cam_rtsp_, FALSE); gst_element_sync_state_with_parent(cam_rtsp_);
+        while (wd_run_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            const long long now = nowMs();
+            if (cam_online_ || now - last < 5000 || now - cam_last_ms_.load() < 5000) continue;
+            last = now;
+            std::cout << "[Compositor] camera offline: restarting the RTSP source" << std::endl;
+            gst_element_set_state(cam_rtsp_, GST_STATE_NULL);
+            gst_element_sync_state_with_parent(cam_rtsp_);
+        }
+    }
     void setCameraPresenceCallback(std::function<void(bool)> cb) { std::lock_guard<std::mutex> l(cam_m_); cam_cb_ = std::move(cb); }
 
     void stop() {
         base_run_ = false; if (base_thr_.joinable()) base_thr_.join();
         if (base_src_) { gst_object_unref(base_src_); base_src_ = nullptr; }
-        wd_run_ = false; if (wd_.joinable()) wd_.join();
+        wd_run_ = false; if (wd_.joinable()) wd_.join(); if (retry_.joinable()) retry_.join();
+        if (cam_rtsp_) { gst_object_unref(cam_rtsp_); cam_rtsp_ = nullptr; } if (cam_depay_) { gst_object_unref(cam_depay_); cam_depay_ = nullptr; }
         feeder_.reset();                                   // before the main pipeline (it pushes into cam_in)
         if (cam_in_) { gst_object_unref(cam_in_); cam_in_ = nullptr; }
         if (pipeline_) {
@@ -684,10 +709,11 @@ private:
             std::string src = config_.camera_udp_port > 0
                 ? "udpsrc port=" + std::to_string(config_.camera_udp_port) + " caps=\"application/x-rtp,media=video,clock-rate=90000,encoding-name=" +
                   std::string(mjpeg ? "JPEG,payload=26" : "H264,payload=96") + "\" "
-                : "rtspsrc location=" + config_.camera_rtsp + " latency=100 protocols=tcp ";
-            std::string depay_dec = mjpeg ? "! rtpjpegdepay ! jpegdec " : "! rtph264depay ! h264parse ! " + h264dec + " ";
+                : "rtspsrc name=cam_rtsp location=" + config_.camera_rtsp + " latency=100 protocols=tcp tcp-timeout=4000000 ";   // a camera that is not there fails in 4 s, not 20 (cameraRetry then tries again)
+            // The camera is software-decoded: it is a small stream (a dashcam's 640x360 live view); hw_decode applies to the phone's video only.
+            std::string depay_dec = mjpeg ? "! rtpjpegdepay name=cam_depay ! jpegdec " : "! rtph264depay name=cam_depay ! h264parse ! openh264dec ";
             desc += src + depay_dec + "! videoflip name=cam_flip video-direction=identity ! videocrop name=cam_crop ! videoconvert ! video/x-raw,format=" + camFmt + " "
-                    "! queue max-size-buffers=0 max-size-bytes=0 max-size-time=500000000 leaky=downstream ! mix.sink_2 ";   // bounded queue: gives the aggregator a finite max latency
+                    "! queue name=cam_q max-size-buffers=0 max-size-bytes=0 max-size-time=500000000 leaky=downstream ! mix.sink_2 ";   // bounded queue: gives the aggregator a finite max latency
             std::cout << "[Compositor] camera: " << (config_.camera_udp_port > 0 ? "udp:" + std::to_string(config_.camera_udp_port) : config_.camera_rtsp)
                       << " codec=" << config_.camera_codec << std::endl;
         } else {
@@ -740,6 +766,10 @@ private:
                 if (GstPad* sp = gst_element_get_static_pad(ec, "sink")) { gst_pad_add_probe(sp, GST_PAD_PROBE_TYPE_BUFFER, &Impl::idleProbe, this, nullptr); gst_object_unref(sp); }
                 gst_object_unref(ec);
             }
+            if (GstElement* ec = gst_bin_get_by_name(GST_BIN(pipeline_), "enc_conv")) {
+                if (GstPad* sp = gst_element_get_static_pad(ec, "sink")) { gst_pad_add_probe(sp, GST_PAD_PROBE_TYPE_BUFFER, &Impl::cameraShownProbe, this, nullptr); gst_object_unref(sp); }
+                gst_object_unref(ec);
+            }
             if (idle_skip_) std::cout << "[Compositor] idle frame skip ON: heartbeat " << config_.idle_fps << " fps when nothing changed for " << config_.idle_hold_ms << " ms" << std::endl;
         }
         if (use_blend_) {                                              // UI overlay: blended into each I420 frame right before the encoder
@@ -763,10 +793,40 @@ private:
               if (have) { std::cout << "[Compositor] re-applying the UI's layout to the fresh mixer pads" << std::endl; applyLayout(L); } }
             crop_ = gst_bin_get_by_name(GST_BIN(pipeline_), "cam_crop");
             cam_in_ = gst_bin_get_by_name(GST_BIN(pipeline_), "cam_in");
+            cam_rtsp_ = gst_bin_get_by_name(GST_BIN(pipeline_), "cam_rtsp"); cam_depay_ = gst_bin_get_by_name(GST_BIN(pipeline_), "cam_depay");
+            if (GstElement* cq = gst_bin_get_by_name(GST_BIN(pipeline_), "cam_q")) {                    // how many camera frames the leaky queue in front of the mixer threw away
+                g_signal_connect(cq, "overrun", G_CALLBACK(+[](GstElement*, gpointer self) { ++static_cast<Impl*>(self)->cam_q_drops_; }), this);
+                gst_object_unref(cq);
+            }
+            // rtspsrc answers its state change ASYNC until it has connected and never completes it when the camera is not there: started with the pipeline, that
+            // leaves the whole pipeline in PAUSED and the sinks never run (truck, 2026-12-06: audio, no video). So it is locked out of the pipeline's start-up.
+            if (cam_rtsp_) gst_element_set_locked_state(cam_rtsp_, TRUE);
+            if (cam_rtsp_ && cam_depay_)          // parse_launch's own delayed link is not relied on to survive a restart of the source: link the new pad whenever the depayloader has none
+                g_signal_connect(cam_rtsp_, "pad-added", G_CALLBACK(+[](GstElement*, GstPad* pad, gpointer self) {
+                    GstPad* sp = gst_element_get_static_pad(static_cast<Impl*>(self)->cam_depay_, "sink");
+                    if (sp && !gst_pad_is_linked(sp)) gst_pad_link(pad, sp);       // an audio pad does not fit the depayloader: the link just fails
+                    if (sp) gst_object_unref(sp); }), this);
+            // The camera's own frame rate, measured on the coded stream before the decoder: the frames per second its timestamps ("source") and the wall clock ("arriving")
+            // say. Compared with "camera frames received" (decoded, at the mixer) it shows where a low camera frame rate comes from: the camera, the network, or us.
+            if (cam_depay_) if (GstPad* dp = gst_element_get_static_pad(cam_depay_, "src")) {
+                gst_pad_add_probe(dp, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo* info, gpointer) -> GstPadProbeReturn {
+                    static GstClockTime last_pts = GST_CLOCK_TIME_NONE, first_pts = GST_CLOCK_TIME_NONE; static std::chrono::steady_clock::time_point t0; static int n = 0;
+                    const GstClockTime pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info));
+                    if (!GST_CLOCK_TIME_IS_VALID(pts) || pts == last_pts) return GST_PAD_PROBE_OK;       // one frame can come as several buffers
+                    if (n == 0) { first_pts = pts; t0 = std::chrono::steady_clock::now(); }
+                    last_pts = pts;
+                    if (++n == 150) {
+                        const double src = (last_pts - first_pts) / 1e9, wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                        std::cout << "[Compositor] camera stream: 150 coded frames: " << (src > 0 ? 149 / src : 0) << " fps by the camera's timestamps, " << 149 / std::max(0.001, wall) << " fps arriving" << std::endl;
+                        n = 0; }
+                    return GST_PAD_PROBE_OK; }, nullptr, nullptr);
+                gst_object_unref(dp);
+            }
             if (crop_) {                                         // every camera type: note the arrival time of each decoded camera frame
                 if (GstPad* cp = gst_element_get_static_pad(crop_, "src")) {
-                    gst_pad_add_probe(cp, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo*, gpointer self) -> GstPadProbeReturn {
+                    gst_pad_add_probe(cp, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo* info, gpointer self) -> GstPadProbeReturn {
                         { auto* im = static_cast<Impl*>(self); if ((++im->heal_n_ % 30) == 0) { im->flipHeal(); im->layerHeal(); } }
+                        { auto* im = static_cast<Impl*>(self); if (cam_rtsp_active(im)) im->recentreCameraTime(info); }
                         static_cast<Impl*>(self)->cam_last_ms_ = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); if (static_cast<Impl*>(self)->camera_visible_) static_cast<Impl*>(self)->markActive();
                         return GST_PAD_PROBE_OK; }, this, nullptr);
                     gst_object_unref(cp);
@@ -781,16 +841,44 @@ private:
             if (!camera_pad_) std::cout << "[Compositor] note: no camera pad (no camera source configured)" << std::endl;
             else {
               if (round_) gst_pad_add_probe(camera_pad_, GST_PAD_PROBE_TYPE_BUFFER, &Impl::roundProbe, this, nullptr);
-              gst_pad_add_probe(camera_pad_, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo*, gpointer) -> GstPadProbeReturn {
+              gst_pad_add_probe(camera_pad_, GST_PAD_PROBE_TYPE_BUFFER, [](GstPad*, GstPadProbeInfo* info, gpointer self) -> GstPadProbeReturn {
                 static std::atomic<unsigned> n{0}; unsigned k = ++n;
-                if (k == 1 || k % 150 == 0) std::cout << "[Compositor] camera frames received: " << k << std::endl;
-                return GST_PAD_PROBE_OK; }, nullptr, nullptr); }
+                // How late each camera frame reaches the mixer (the pipeline's running time minus the frame's timestamp): a mixer drops a frame that is too late, which
+                // would make a live camera look like a slideshow although all of its frames arrive. Min / average / max over the last 150 frames.
+                static double sum = 0, mn = 1e9, mx = -1e9; static int cnt = 0;
+                auto* im = static_cast<Impl*>(self); const GstClockTime pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info)), rt = im->pipeline_ ? gst_element_get_current_running_time(im->pipeline_) : GST_CLOCK_TIME_NONE;
+                if (GST_CLOCK_TIME_IS_VALID(pts) && GST_CLOCK_TIME_IS_VALID(rt)) { const double late = ((double)rt - (double)pts) / 1e6; sum += late; mn = std::min(mn, late); mx = std::max(mx, late); ++cnt; }
+                if (k == 1 || k % 150 == 0) {
+                    std::cout << "[Compositor] camera frames received: " << k;
+                    if (cnt) std::cout << " (late at the mixer: min " << (int)mn << " avg " << (int)(sum / cnt) << " max " << (int)mx << " ms; camera queue drops " << im->cam_q_drops_.load() << ")";
+                    std::cout << std::endl; sum = 0; mn = 1e9; mx = -1e9; cnt = 0; }
+                return GST_PAD_PROBE_OK; }, this, nullptr); }
             gst_object_unref(mix);
         }
     }
 
     // Rounded PiP corners: every camera picture arrives as A420 (alpha 255); the four corner squares of its alpha plane get an anti-aliased quarter circle. The radius is
     // given in OUTPUT pixels, the picture is at its cropped source size and gets scaled to the window by the mixer, so the radius is converted first.
+    // A network camera's frame timestamps come from its RTP clock. After a network hiccup that timeline can end up far off the pipeline's clock (truck, 2026-12-06: from
+    // 1.8 s ahead to 0.7 s behind): the mixer then waits for, or drops as too late, almost every camera frame and the picture shows 1-2 new frames a second although the camera
+    // keeps sending 24. Whenever a frame is more than 250 ms off the clock the whole timeline is shifted back onto it (the offset stays, so the frame spacing is kept).
+    static bool cam_rtsp_active(Impl* im) { return im->cam_rtsp_ != nullptr; }
+    void recentreCameraTime(GstPadProbeInfo* info) {
+        if (!pipeline_) return;
+        GstBuffer* b = GST_PAD_PROBE_INFO_BUFFER(info); const GstClockTime pts = GST_BUFFER_PTS(b), rt = gst_element_get_current_running_time(pipeline_);
+        if (!GST_CLOCK_TIME_IS_VALID(pts) || !GST_CLOCK_TIME_IS_VALID(rt)) return;
+        const int64_t late = (int64_t)rt - (int64_t)pts - cam_ts_off_;                              // > 0: the frame is late, < 0: it is early
+        if (late > 250000000LL || late < -250000000LL) {
+            cam_ts_off_ += late; ++cam_ts_resyncs_;
+            std::cout << "[Compositor] camera timestamps were " << late / 1000000 << " ms off the pipeline clock: re-centred (" << cam_ts_resyncs_ << " so far)" << std::endl;
+        }
+        if (cam_ts_off_ != 0) {
+            b = gst_buffer_make_writable(b); GST_PAD_PROBE_INFO_DATA(info) = b;
+            GST_BUFFER_PTS(b) = (GstClockTime)std::max<int64_t>(0, (int64_t)pts + cam_ts_off_);
+            if (GST_BUFFER_DTS_IS_VALID(b)) GST_BUFFER_DTS(b) = (GstClockTime)std::max<int64_t>(0, (int64_t)GST_BUFFER_DTS(b) + cam_ts_off_);
+        }
+    }
+    int64_t cam_ts_off_ = 0; unsigned cam_ts_resyncs_ = 0; std::atomic<unsigned> cam_q_drops_{0};     // (the offset is only touched on the camera's streaming thread)
     static GstPadProbeReturn roundProbe(GstPad* pad, GstPadProbeInfo* info, gpointer self) {
         auto* s = static_cast<Impl*>(self);
         const int dw = s->cam_dst_w_.load(), rd = s->cam_radius_.load();
@@ -904,7 +992,8 @@ private:
     GstElement* phone_q_ = nullptr;
     GstElement* cam_in_ = nullptr;              // appsrc of the camera branch (fed by the CameraFeeder)
     std::unique_ptr<CameraFeeder> feeder_;
-    bool cam_online_ = false;
+    std::atomic<bool> cam_online_{false};
+    GstElement *cam_rtsp_ = nullptr, *cam_depay_ = nullptr; std::thread retry_;       // the RTSP camera's source and depayloader (cameraRetry)
     std::atomic<long long> cam_last_ms_{0}; std::atomic<bool> wd_run_{false}; std::thread wd_; std::mutex cam_m_; std::function<void(bool)> cam_cb_;
     std::atomic<bool> notify_armed_{false}; bool probe_installed_ = false; std::mutex notify_m_; std::function<void()> notify_cb_;
     GstElement* phone_crop_ = nullptr;
@@ -920,6 +1009,25 @@ public:
     std::atomic<long long> last_lag_ms_{-1};
     std::atomic<bool> no_consumer_{false};        // nobody consumes the output (no truck attached): the idle probe passes ~1 frame a second
 private:
+    // How often the camera part of the composed picture really changes (a lower bound: 96 luma samples spread over the camera's rectangle, compared with the previous
+    // frame), logged per 150 output frames. A camera that arrives at 24 fps but is shown at 1-2 shows up here, whatever the reason (mixer, timestamps, encoder input).
+    static GstPadProbeReturn cameraShownProbe(GstPad* pad, GstPadProbeInfo* info, gpointer u) {
+        auto* s = static_cast<Impl*>(u); const int rx = s->want_cam_x_, ry = s->want_cam_y_, rw = s->want_cam_w_, rh = s->want_cam_h_;
+        if (!s->camera_visible_ || rw < 32 || rh < 32) return GST_PAD_PROBE_OK;
+        static int n = 0, changed = 0; static uint8_t prev[96]; static bool have_prev = false;
+        GstCaps* caps = gst_pad_get_current_caps(pad); if (!caps) return GST_PAD_PROBE_OK;
+        GstVideoInfo vi; GstVideoFrame vf; const bool ok = gst_video_info_from_caps(&vi, caps); gst_caps_unref(caps);
+        if (!ok || !gst_video_frame_map(&vf, &vi, GST_PAD_PROBE_INFO_BUFFER(info), GST_MAP_READ)) return GST_PAD_PROBE_OK;
+        const uint8_t* Y = (const uint8_t*)GST_VIDEO_FRAME_PLANE_DATA(&vf, 0); const int st = GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0), W = GST_VIDEO_INFO_WIDTH(&vi), H = GST_VIDEO_INFO_HEIGHT(&vi);
+        uint8_t cur[96]; bool inside = rx >= 0 && ry >= 0 && rx + rw <= W && ry + rh <= H;
+        if (inside) for (int i = 0; i < 96; ++i) cur[i] = Y[(ry + (i / 12 * 2 + 1) * rh / 16) * st + rx + (i % 12 * 2 + 1) * rw / 24];
+        gst_video_frame_unmap(&vf);
+        if (!inside) return GST_PAD_PROBE_OK;
+        if (have_prev && std::memcmp(prev, cur, 96) != 0) ++changed;
+        std::memcpy(prev, cur, 96); have_prev = true;
+        if (++n == 150) { std::cout << "[Compositor] camera region: " << changed << " of 150 output frames showed a new picture" << std::endl; n = 0; changed = 0; }
+        return GST_PAD_PROBE_OK;
+    }
     static GstPadProbeReturn idleProbe(GstPad*, GstPadProbeInfo*, gpointer u) {
         auto* s = static_cast<Impl*>(u); const int64_t now = nowMs();
         if (s->no_consumer_.load(std::memory_order_relaxed)) {                // no truck attached: one frame a second keeps the encoder warm and the stream restartable
