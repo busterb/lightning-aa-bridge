@@ -64,8 +64,8 @@ int main(int argc, char** argv) {
         ui->setObdAdapterHandler([&](const std::string& p) { ports.push_back(p); });
         ui->start();
         CHECK(ports.size() == 1 && ports[0].empty());                       // nothing saved yet: the poller keeps auto-discovery
-        ui->command("menu settings"); wait(300);
-        CHECK(ui->screen() == Screen::Settings);
+        ui->command("menu settings"); wait(300); tap(*ui, ID_CONNECTIONS); wait(150);
+        CHECK(ui->screen() == Screen::Connections);
         CHECK(ui->buttonRect(ID_OBD_OPEN).w > 0);                           // the row exists (obd_enable)
         tap(*ui, ID_OBD_OPEN);
         CHECK(ui->screen() == Screen::ObdPair && fake->scans == 1);
@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
         ui->command("save"); wait(300);
         CHECK(slurp(pf).find("obd_addr=" + A1) != std::string::npos);
         tap(*ui, ID_BACK);
-        CHECK(ui->screen() == Screen::Settings && fake->stops >= 1);
+        CHECK(ui->screen() == Screen::Connections && fake->stops >= 1);
         tap(*ui, ID_OBD_OPEN); wait(100);
         tap(*ui, ID_OBD_FORGET);
         CHECK(fake->forgot.size() == 1 && fake->forgot[0] == A1 && ui->prefs().obd_addr.empty());
@@ -106,16 +106,16 @@ int main(int argc, char** argv) {
         ui->setObdPairer(fake); ui->setObdAdapterHandler([&](const std::string& p) { ports.push_back(p); });
         ui->start();
         CHECK(ports.size() == 1 && ports[0] == "/dev/ttyUSB0");
-        ui->command("menu settings"); wait(300);
+        ui->command("menu settings"); wait(300); tap(*ui, ID_CONNECTIONS); wait(150);
         tap(*ui, ID_OBD_OPEN);
-        CHECK(ui->screen() == Screen::Settings && fake->scans == 0);       // the button is disabled
+        CHECK(ui->screen() == Screen::Connections && fake->scans == 0);       // the button is disabled
         ui->stop();
     }
     {   // ---- OBD off: no row at all
         Config n = c; n.obd_enable = false;
         UiController ui(n, std::make_shared<Compositor>(n));
         ui.start();
-        ui.command("menu settings"); wait(300);
+        ui.command("menu settings"); wait(300); tap(ui, ID_CONNECTIONS); wait(150);
         CHECK(ui.buttonRect(ID_OBD_OPEN).w == 0);
         ui.stop();
     }

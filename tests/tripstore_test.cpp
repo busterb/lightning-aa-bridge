@@ -23,6 +23,7 @@ static std::string q(const std::string& db, const std::string& sql) {
     sqlite3_finalize(st); sqlite3_close(h); return out;
 }
 
+static void run(const std::string& db, const std::string& sql) { sqlite3* h = nullptr; if (sqlite3_open(db.c_str(), &h) == SQLITE_OK) sqlite3_exec(h, sql.c_str(), nullptr, nullptr, nullptr); sqlite3_close(h); }
 static Record mkTrip(int i, int points = 0) {
     Record r; r.kind = Record::TRIP; r.id = "abcd1234-" + std::to_string(i); r.boot_id = "abcd1234ffff0000";
     r.start_mono_ms = 100000 + i * 1000; r.end_mono_ms = r.start_mono_ms + 600000; r.start_wall_s = 1700000000 + i; r.end_wall_s = r.start_wall_s + 600;
@@ -106,6 +107,42 @@ int main(int argc, char** argv) {
         TripStore s(d, conf, 40); CHECK(s.init() && exists(d + "/trips.db.bad") && s.append(mkTrip(1)) && s.recent(5).size() == 1);
         CHECK(!TripStore("/proc/nonexistent/x", conf, 40).init());
         TripStore n("/proc/nonexistent/x", conf, 40); CHECK(!n.init() && !n.ready() && !n.append(mkTrip(1)) && n.recent(5).size() == 1);                      // not saved, still shown
+    }
+    {   // ---- merging: a record that continues the newest one of its kind (within the gap) replaces it; never into a record already uploaded
+        const std::string d = base + "/m"; put(conf, "url=https://example.invalid/x\ntoken=T\n");
+        auto at = [](Record r, int64_t start, int64_t end) { r.start_wall_s = start; r.end_wall_s = end; return r; };
+        auto rows = [&](const std::string& what) { return q(d + "/trips.db", "SELECT count(*) FROM records" + what); };
+        {
+            TripStore s(d, conf, 40); s.setMergeGap(14400); CHECK(s.init());
+            s.append(at(mkTrip(1, 10), 1700000000, 1700000600));
+            s.append(at(mkTrip(2, 10), 1700001800, 1700002400));                                                                // starts 20 min after the first one ended: one trip
+            auto v = s.recent(10); CHECK(v.size() == 1 && v[0].id == "abcd1234-1" && near(v[0].dist_km, 13.3456 + 14.3456, 1e-9) && v[0].end_wall_s == 1700002400 && v[0].start_wall_s == 1700000000);
+            CHECK(rows("") == "1" && q(d + "/trips.db", "SELECT up FROM records") == "0" && q(d + "/trips.db", "SELECT track_points FROM records") == "20" && q(d + "/trips.db", "SELECT count(*) FROM track") == "20");
+            std::vector<Point> tr; CHECK(s.track("abcd1234-1", tr) && tr.size() == 20 && tr[10].t_s >= 1800);                       // the second part's points are on the first one's timeline
+            s.append(at(mkCharge(1), 1700002500, 1700006100)); s.append(at(mkCharge(2), 1700006200, 1700009800));                 // a charge, then another charge 100 s later: one charge
+            v = s.recent(10); CHECK(v.size() == 2 && v[0].kind == Record::CHARGE && v[0].id == "abcd1234-c1" && near(v[0].kwh_pack, 2 * 31.234, 1e-9) && v[1].kind == Record::TRIP && rows("") == "2");
+            s.append(at(mkTrip(3), 1700010000, 1700010600));                                                                       // the newest record is a charge: a trip does not merge across it
+            CHECK(rows("") == "3" && s.recent(10).size() == 3);
+            s.append(at(mkTrip(4), 1700100000, 1700100600));                                                                       // a day later: a new trip
+            CHECK(rows("") == "4");
+        }
+        {   // after a restart the cache has no tracks: the queued one is read back from the database and carried into the merge
+            TripStore s(d, conf, 40); s.setMergeGap(14400); CHECK(s.init());
+            Record p = at(mkTrip(5, 6), 1700100900, 1700101500); s.append(p);
+            std::vector<Point> tr; CHECK(rows("") == "4" && s.recent(1)[0].id == "abcd1234-4" && near(s.recent(1)[0].dist_km, 16.3456 + 17.3456, 1e-9));   // mkTrip(4) had no points, 5 has 6
+            CHECK(s.track("abcd1234-4", tr) && tr.size() == 6);
+        }
+        {   // a record the uploader already sent is never changed (the server keeps the first copy of an id)
+            run(d + "/trips.db", "UPDATE records SET up = 1 WHERE id = 'abcd1234-4'");
+            TripStore s(d, conf, 40); s.setMergeGap(14400); CHECK(s.init());
+            s.append(at(mkTrip(6), 1700101800, 1700102400));
+            CHECK(rows("") == "5" && s.recent(1)[0].id == "abcd1234-6" && s.recent(2)[1].id == "abcd1234-4");
+        }
+        {   // off (0): nothing merges
+            const std::string d2 = base + "/m2"; TripStore s(d2, conf, 40); CHECK(s.init());
+            s.append(at(mkTrip(1), 1700000000, 1700000600)); s.append(at(mkTrip(2), 1700000700, 1700001300)); CHECK(s.recent(10).size() == 2);
+        }
+        std::remove(conf.c_str());
     }
     if (argc > 1) {   // ---- a database for the uploader test: the real schema, queued rows, one with a track
         const std::string d = argv[1]; system(("rm -rf '" + d + "' && mkdir -p '" + d + "'").c_str()); put(d + "/telemetry.conf", "url=https://example.invalid\ntoken=T\n");

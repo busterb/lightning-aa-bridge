@@ -2,6 +2,8 @@
 // Trip and charge-session statistics computed from the live OBD samples (1 Hz) and the truck's sensor channel. Pure logic: no files, no threads, no clock of
 // its own (time is Snapshot::now_ms, the wall clock is handed in and may be "unknown"). TripStore does the files.
 //
+// Nothing is recorded while the wall clock is unknown (wall_s 0 in tick()): the bridge only passes a time once NTP has synced it, so every record has real start and
+// end times and the gap between two records can be measured, whatever happened in between (restarts, power cycles).
 // Trip: starts after a few seconds of movement while not plugged in, ends after park_s without movement (or the cable going in, or the truck going to sleep).
 // Charge: starts when charging has held for 10 s, ends when unplugged, done or faulted. The two never overlap.
 // Energy is the integral of pack power over NEW samples only (Field::at_ms advances), split into discharge and regen; an OBD dropout is a gap, not a guess.
@@ -94,6 +96,12 @@ private:
     // "<boot>-1" again, the unique id in trips.db refused it and the whole trip was silently lost.
     std::string newId(char kind, int64_t start_mono_ms) { return cfg_.boot_id.substr(0, 8) + "-" + kind + std::to_string(start_mono_ms); }
 };
+
+// Consecutive records of one kind that are close in time are one record ("from start", like a car's trip counter): canMerge says whether `b` (the newer) continues `a`
+// when its start is at most gap_s after the end of `a` on the wall clock (both must be known); mergeRecords sums the energies and distances, keeps a's start and b's end,
+// shifts b's GPS track onto a's timeline, and recomputes the flags that depend on the totals.
+bool canMerge(const Record& a, const Record& b, int gap_s);
+Record mergeRecords(const Record& a, const Record& b);
 
 std::string serializeRecord(const Record& r);                // key=value lines (the checkpoint format)
 bool parseRecord(const std::string& text, Record& r);

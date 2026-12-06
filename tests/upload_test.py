@@ -71,12 +71,12 @@ class Base(unittest.TestCase):
     def conf(self, url=None, extra="", ssids="uno, Guest Net", token=TOKEN):
         open(os.path.join(self.d, "telemetry.conf"), "w").write("url=%s\ntoken=%s\nssids=%s\n%s\n" % (url or self.url, token, ssids, extra))
 
-    def mk(self, *names, points=0, up=0):
+    def mk(self, *names, points=0, up=0, wall_end=None):
         c = sqlite3.connect(self.db)
         for n in names:
             kind = "charge" if n.startswith("c") else "trip"
-            c.execute("INSERT INTO records(id,kind,boot_id,start_mono_ms,end_mono_ms,wall_start,flags,end_reason,track_points,distance_km,soc_start,kwh_pack,up) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (n, kind, "boot1", 5000, 605000, None, 2, "parked", points, 12.5, None, 31.2, up))
+            c.execute("INSERT INTO records(id,kind,boot_id,start_mono_ms,end_mono_ms,wall_start,wall_end,flags,end_reason,track_points,distance_km,soc_start,kwh_pack,up) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (n, kind, "boot1", 5000, 605000, None, wall_end, 2, "parked", points, 12.5, None, 31.2, up))
             seq = c.execute("SELECT seq FROM records WHERE id=?", (n,)).fetchone()[0]
             for i in range(points):
                 c.execute("INSERT INTO track VALUES(?,?,?,?,?,?,?,?)", (seq, i, i * 2, 37.0 + i * 1e-5, -122.0, 12.34, 50.55, 90))
@@ -143,6 +143,18 @@ class Upload(Base):
         self.assertIn("sent 3", log)
         self.run_up()
         self.assertEqual(len(Stub.seen), 3)                      # nothing queued: no request
+
+    def test_the_newest_record_is_held_until_it_cannot_merge_any_more(self):
+        now = 1800000000
+        self.mk("t1", wall_end=now - 3600)                      # ended an hour ago, nothing newer: the next drive may still continue it
+        self.run_up(AA_NOW=str(now)); self.assertEqual(self.pending(), ["t1"]); self.assertEqual(Stub.seen, [])
+        self.mk("t2", wall_end=now - 600)                       # a newer record exists: t1 is final, t2 is the one held
+        self.run_up(AA_NOW=str(now)); self.assertEqual(self.pending(), ["t2"]); self.assertEqual([s[2] for s in Stub.seen], ["t1"])
+        self.run_up(AA_NOW=str(now + 4 * 3600)); self.assertEqual(self.pending(), [])           # more than 4 h after its end: sent
+        self.assertEqual([s[2] for s in Stub.seen], ["t1", "t2"])
+        self.mk("t3", wall_end=now + 4 * 3600 + 10); self.conf(extra="hold_s=60")              # hold_s shortens or (0) removes the hold
+        self.run_up(AA_NOW=str(now + 4 * 3600 + 20)); self.assertEqual(self.pending(), ["t3"])
+        self.run_up(AA_NOW=str(now + 4 * 3600 + 80)); self.assertEqual(self.pending(), [])
 
     def test_answers(self):
         self.mk("a", "b", "c", "d", points=2)

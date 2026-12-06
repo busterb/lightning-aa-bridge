@@ -26,7 +26,7 @@ These are rendered from the UI code on a PC (no phone or camera connected, so th
 | Phone calls through Sync's own phone UI (caller ID on the cluster, steering-wheel answer/hang-up), phone never paired with Sync | Works; stability under long calls still being proven |
 | Battery preconditioning button on the AA screen | Works |
 | Energy page: live power (kW), 30-second mi/kWh, pack temperatures, battery health, 12 V battery, preconditioning state, from the truck's modules over OBD-II | **Beta** (first drives now) |
-| Energy data as a window or split pane (in the camera's place when `camera_enable=0` and `obd_enable=1`) | Beta |
+| Energy and Radio as a window or split pane (in the camera's place when `camera_enable=0`): each right-menu icon turns its panel on or off, both on stack Energy above Radio; tap a panel (or its maximize icon) for the full page, minimize to come back. The split sizes itself (slim bar for one panel, two bars for both) | Beta |
 | HD voice (wideband calls) | **Experimental** (Settings > Experimental); depends on the Bluetooth dongle |
 | Vehicle GPS relayed to the phone, so Android Auto navigates with the truck's GPS (or the phone's own GPS, a setting) | Works |
 | Settings > Connections: paired phones, Forget, Reset Bluetooth | Works |

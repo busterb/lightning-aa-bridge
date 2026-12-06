@@ -561,7 +561,7 @@ Model UiController::modelLocked() const {
                         {"Driving status", truck_driving_ < 0 ? std::string("?") : std::to_string(truck_driving_)}, {"Night", truck_night_ < 0 ? "?" : truck_night_ ? "Yes" : "No"},
                         {"Sent to phone", std::to_string(sent_driving_ < 0 ? 0 : sent_driving_) + (sent_night_ == 1 ? " / night" : " / day")}};
     }
-    m.camera_enabled = cfg_.camera_enable; m.pane_energy = paneEnergy(); m.pane_radio = paneContent() == PaneContent::Radio; m.pane_can_energy = cfg_.obd_enable; m.pane_can_radio = cfg_.radio_enable; m.energy_shown = cfg_.obd_enable; if (m.energy_shown) fillEnergyLocked(m);
+    m.camera_enabled = cfg_.camera_enable; m.pane_energy = paneEnergy(); m.pane_radio = paneRadio(); m.pane_can_energy = cfg_.obd_enable; m.pane_can_radio = cfg_.radio_enable; m.energy_shown = cfg_.obd_enable; if (m.energy_shown) fillEnergyLocked(m);
     m.precond_shown = cfg_.precondition_button; m.precond = precond_; m.base_art = comp_->baseArt(); m.pip_corners = cfg_.pip_corners; m.corner_restore = cfg_.pip_corner_restore && comp_->uiBlender(); m.pip_dragging = pipd_ == PipDrag::Dragging || pinch_ != Pinch::None;   // window moving/resizing: no corner covers (they would trail)
     m.mode = mode_; m.prefs = prefs_; m.phone = phone_; m.camera = camera_; m.moving = moving_; m.layout = layout_;
     Prefs full = prefs_; full.roi = Roi(); full.cam_zoom = 1.0; full.cam_fill = false;
@@ -690,7 +690,8 @@ void UiController::applyLayoutOnlyLocked() {
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
     const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
     const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
-    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture
+    const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each)
+    p.split_panels = panel ? (paneContent() == PaneContent::Both ? 2 : 1) : 0;                // Split sizes itself: slim bar for one panel, two bars for both
     const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_;      // phone_: its first picture is up (the session is ready for control messages)
     layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
     if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, panel);
@@ -919,6 +920,7 @@ void UiController::onTouchLocked(int x, int y, int action, const TouchFrame* fra
         if (woke) renderOverlayLocked();                  // window buttons appear on the first touch
         if (camPaneShown() && !zone_edit_) panLocked(r.ox, r.oy, action);
         else if (mode_ == Mode::Pip && !zone_edit_) dragPipLocked(r.ox, r.oy, action);
+        if ((mode_ == Mode::Pip || mode_ == Mode::Split) && panePanel() && !zone_edit_) paneTapLocked(r.ox, r.oy, action);
         break;
     case Target::Ui:
         handleUiTouchLocked(r);
@@ -985,6 +987,21 @@ bool UiController::pinchLocked(const TouchFrame& f) {
         return true;
     }
     return false;
+}
+
+// A short press on a panel in the window / split opens that panel full screen (the Maximize button does the same). A finger that moves (window drag, pinch) is not a tap.
+void UiController::paneTapLocked(int ox, int oy, int action) {
+    if (action == 0) { ptap_ = true; ptap_x_ = ox; ptap_y_ = oy; return; }
+    if (!ptap_) return;
+    if (action == 2) { if (std::abs(ox - ptap_x_) >= 14 || std::abs(oy - ptap_y_) >= 14) ptap_ = false; return; }
+    ptap_ = false;
+    if (pinch_ != Pinch::None) return;
+    const PaneRects pr = stackPanes(layout_.camera.rect, paneEnergy(), paneRadio());
+    const int id = paneRadio() && pr.radio.contains(ox, oy) ? ID_PANE_MAX_R : paneEnergy() && pr.energy.contains(ox, oy) ? ID_PANE_MAX_E : ID_NONE;
+    if (id == ID_NONE) return;
+    std::cout << "[Ui] pane tap: " << (id == ID_PANE_MAX_R ? "Radio" : "Energy") << " full screen" << std::endl;
+    applyIntentLocked(menu_.activate(id, modelLocked()));
+    applyLocked();
 }
 
 void UiController::dragPipLocked(int ox, int oy, int action) {
@@ -1132,7 +1149,13 @@ bool UiController::wifiTickLocked() {
 void UiController::applyIntentLocked(const Intent& it) {
     bool save = false;
     switch (it.kind) {
-    case Intent::SetMode: mode_ = prev_mode_ = allowedMode((Mode)it.i); break;
+    case Intent::SetMode:
+        if ((mode_ == Mode::Pip || mode_ == Mode::Split) && (Mode)it.i == Mode::Energy) pane_return_ = mode_;   // the Energy page's minimize button goes back here
+        mode_ = prev_mode_ = allowedMode((Mode)it.i); break;
+    case Intent::PaneMin: {   // leave the full Energy page: back to the window / split, with the Energy panel on
+        const PaneContent pc = paneContent(); const bool rd = pc == PaneContent::Radio || pc == PaneContent::Both;
+        if (cfg_.obd_enable) { const int v = rd && cfg_.radio_enable ? 3 : 1; prefs_.pane_content = v; pane_pref_ = v; save = true; }
+        mode_ = prev_mode_ = allowedMode(pane_return_); break; }
     case Intent::SetStart: prefs_.start_mode = (Mode)it.i; prefs_.start_settings = false; prefs_.start_last = false; save = true; break;
     case Intent::SetStartLast: prefs_.start_last = true; prefs_.start_settings = false; save = true; break;
     case Intent::SetStartSettings: prefs_.start_settings = true; prefs_.start_last = false; save = true; break;
@@ -1195,7 +1218,7 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::OpenTrip: { const auto items = tripItemsLocked(); const size_t k = (size_t)trip_page_ * 6 + (size_t)std::max(0, it.i); if (k < items.size()) { trip_sel_ = true; trip_sel_id_ = items[k].id; } break; }
     case Intent::TripBack: trip_sel_ = false; break;
     case Intent::SetEnergyTab: energy_tab_ = std::clamp(it.i, 0, 3); trip_sel_ = false; trip_page_ = 0; if (plug_candidate_ || plugged_state_) auto_switched_ = true; break;   // the user chose while plugged in: never switch behind their back (a tap while unplugged spends nothing)
-    case Intent::SetPane: if (it.i >= 0 && it.i <= 2) { prefs_.pane_content = it.i; pane_pref_ = it.i; save = true; std::cout << "[Ui] second pane: " << (it.i == 0 ? "camera" : it.i == 1 ? "Energy" : "Radio") << std::endl; } break;
+    case Intent::SetPane: if (it.i >= 0 && it.i <= 3) { prefs_.pane_content = it.i; pane_pref_ = it.i; save = true; std::cout << "[Ui] second pane: " << (it.i == 0 ? "camera" : it.i == 1 ? "Energy" : it.i == 2 ? "Radio" : "Energy + Radio") << std::endl; } break;
     case Intent::OpenRadio: radio_page_ = 0; break;
     case Intent::RadioPage: radio_page_ = std::max(0, it.i); break;
     case Intent::RadioNearby: if (radio_) radio_->refreshNearby(); break;
@@ -1495,7 +1518,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "pip_py") p.pip_py = finiteOr(std::stod(v), 0.0, 1.0, p.pip_py);
             else if (k == "pip_size") { parseSize(v, p.pip_size); p.pip_frac = pipWidthFraction(p.pip_size); }
             else if (k == "pip_frac") { p.pip_frac = finiteOr(std::stod(v), kPipMinFrac, kPipMaxFrac, p.pip_frac); p.pip_size = nearestPipSize(p.pip_frac); }
-            else if (k == "split_h") { double x = std::stod(v); p.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.5 : finiteOr(x, kSplitMin, kSplitMax, p.split_ratio); }   // old files used split_ratio (a width): ignored
+            else if (k == "split_h") { double x = std::stod(v); p.split_ratio = (std::isfinite(x) && x <= 0.0) ? 0.0 : finiteOr(x, kSplitMin, kSplitMax, p.split_ratio); }   // 0 = automatic; old files used split_ratio (a width): ignored
             else if (k == "auto_cam_reverse") p.auto_cam_reverse = (v == "1");
             else if (k == "dbg_gear") p.dbg_gear = std::clamp(std::stoi(v), 0, 3);
             else if (k == "dbg_driving") p.dbg_driving = std::clamp(std::stoi(v), 0, 2);
@@ -1517,7 +1540,7 @@ bool UiController::loadPrefs(const std::string& path, Prefs& p) {
             else if (k == "cam_zoom") p.cam_zoom = finiteOr(std::stod(v), 1.0, 4.0, p.cam_zoom);
             else if (k == "cam_center") { std::istringstream r(v); double a = 0.5, b = 0.5; if (r >> a >> b) { p.cam_cx = finiteOr(a, 0, 1, 0.5); p.cam_cy = finiteOr(b, 0, 1, 0.5); } }
             else if (k == "obd_addr") { if (validBtAddr(v)) p.obd_addr = v; }
-            else if (k == "pane_content") { const int n = std::stoi(v); p.pane_content = (n >= 0 && n <= 2) ? n : -1; }   // anything else is "automatic", not the nearest choice
+            else if (k == "pane_content") { const int n = std::stoi(v); p.pane_content = (n >= 0 && n <= 3) ? n : -1; }   // anything else is "automatic", not the nearest choice
             else if (k == "radio_last") { if (radio::validStreamUrl(v)) p.radio_last = v; }
             else if (k == "roi") { std::istringstream r(v); Prefs t = p; if ((r >> t.roi.x >> t.roi.y >> t.roi.w >> t.roi.h) && std::isfinite(t.roi.x) && std::isfinite(t.roi.y) && std::isfinite(t.roi.w) && std::isfinite(t.roi.h)) { p.roi = t.roi; p.roi.clamp(); } }
         } catch (...) {}

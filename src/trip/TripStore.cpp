@@ -117,10 +117,21 @@ bool TripStore::appendPoint(const std::string& boot_id, const LivePoint& p) {
 
 bool TripStore::append(Record r) {
     std::lock_guard<std::mutex> l(m_);
+    int64_t merged_seq = 0;                                    // the row this record continues: replaced by the merged record below
+    if (merge_gap_s_ > 0 && !cache_.empty() && canMerge(cache_.back(), r, merge_gap_s_)) {
+        bool sent = false;
+        if (db_) { Stmt q(db_, "SELECT up FROM records WHERE seq = ?"); if (q) { sqlite3_bind_int64(q, 1, cache_.back().seq); sent = sqlite3_step(q) == SQLITE_ROW && (sqlite3_column_int(q, 0) == 1 || sqlite3_column_int(q, 0) == 2) && sqlite3_column_type(q, 0) != SQLITE_NULL; } }
+        if (!sent) {
+            Record prev = std::move(cache_.back()); cache_.pop_back();
+            if (prev.kind == Record::TRIP && prev.track.empty()) trackLocked(prev.id, prev.track);   // after a restart the cache has no tracks: the queued ones are in the database
+            merged_seq = prev.seq; r = mergeRecords(prev, r);
+        }
+    }
     const TelemetryFlags f = readTelemetryFlags(conf_);
     const bool queue = f.enabled && !f.paused, with_track = queue && f.include_track && r.kind == Record::TRIP && !r.track.empty();
     bool ok = false;
     if (db_ && exec("BEGIN IMMEDIATE")) {
+        if (merged_seq) { exec(("DELETE FROM track WHERE seq = " + std::to_string(merged_seq)).c_str()); exec(("DELETE FROM records WHERE seq = " + std::to_string(merged_seq)).c_str()); }
         const std::string cols = fixedCols() + dcolList() + ",up";
         std::string qs = "?"; for (size_t n = std::count(cols.begin(), cols.end(), ','); n > 0; --n) qs += ",?";
         {
@@ -172,8 +183,9 @@ std::vector<Record> TripStore::recent(size_t n, bool with_tracks) const {
     return v;
 }
 
-bool TripStore::track(const std::string& id, std::vector<Point>& out) const {
-    std::lock_guard<std::mutex> l(m_);
+bool TripStore::track(const std::string& id, std::vector<Point>& out) const { std::lock_guard<std::mutex> l(m_); return trackLocked(id, out); }
+
+bool TripStore::trackLocked(const std::string& id, std::vector<Point>& out) const {
     for (const Record& r : cache_) if (r.id == id && !r.track.empty()) { out = r.track; return true; }
     if (!db_) return false;
     Stmt st(db_, "SELECT t_s,lat,lon,alt_m,kph,heading FROM track WHERE seq = (SELECT seq FROM records WHERE id = ?) ORDER BY i");

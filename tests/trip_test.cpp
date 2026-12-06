@@ -17,7 +17,8 @@ struct In {
     int chg = obd::CHG_NOT_READY, thermal = 0; bool awake = true, pack_fresh = true, new_pack = true, cable = false;   // cable: the charge-port sensor says a cable is in (also true for any plugged charge state)
 };
 struct Sim {
-    TripLog log; int64_t t = 5000000, last_pack = 0; int64_t wall = 0; vehicle::Snapshot veh; bool use_veh = false; std::vector<Record> done;
+    TripLog log; int64_t t = 5000000, last_pack = 0; int64_t wall = 1700000000;   // a synced clock by default (nothing is recorded without one)
+     vehicle::Snapshot veh; bool use_veh = false; std::vector<Record> done;
     explicit Sim(TripLog::Cfg c = TripLog::Cfg()) : log(fix(c)) {}
     static TripLog::Cfg fix(TripLog::Cfg c) { if (c.boot_id.empty()) c.boot_id = "abcdef0123456789"; return c; }
     void step(const In& in) {
@@ -67,13 +68,13 @@ int main() {
             Sim s2; s2.t = 9000000; s2.go(In(), 3); s2.go(d, 1); s2.go(d, 600); s2.go(In(), 125);
             CHECK(s2.done.size() == 1 && s2.done[0].id != r.id && s2.done[0].boot_id == r.boot_id);
         }
-        CHECK(r.id.rfind("abcdef01-t", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s == 0);   // wall clock unknown: stays 0
+        CHECK(r.id.rfind("abcdef01-t", 0) == 0 && r.boot_id == "abcdef0123456789" && r.start_wall_s > 0 && r.end_wall_s > r.start_wall_s);
         CHECK(r.soc_start == 60 && r.odo_start_km == 1000 && r.t_ext_start_c == 15);
     }
     {   // ---- no OBD adapter: the truck's own sensor data (speed, battery energy) is enough for a trip; its energy reading gives the net kWh
         TripLog::Cfg c; c.boot_id = "abcdef0123456789"; TripLog log(c); std::vector<Record> done; int64_t t = 5000000; vehicle::Snapshot v;
         auto step = [&](double mps, double wh) { t += 1000; obd::Snapshot o; o.now_ms = t; v.now_ms = t; v.speed_mps.set(mps, t); v.batt_wh.set(wh, t); v.batt_cap_wh.set(93645, t); v.batt_pct.set(100.0 * wh / 93645, t); v.ext_temp_c.set(13.5, t);
-            log.tick(o, &v, 0); auto d = log.drain(); done.insert(done.end(), d.begin(), d.end()); };
+            log.tick(o, &v, 1700000000 + t / 1000); auto d = log.drain(); done.insert(done.end(), d.begin(), d.end()); };
         for (int i = 0; i < 3; ++i) step(0, 89430);
         for (int i = 0; i < 600; ++i) step(20, 89430 - i * 5.0);                                         // 12 km, 3 kWh out of the battery
         CHECK(log.tripOpen());
@@ -151,12 +152,14 @@ int main() {
         Sim stale(c2); stale.use_veh = true; stale.veh.lat.set(37, stale.t - 60000); stale.veh.lon.set(-122, stale.t - 60000); stale.go(d, 80);
         Sim ns(c2); ns.use_veh = false; ns.go(d, 80); CHECK(ns.log.currentTrip().track.empty());
     }
-    {   // ---- wall clock: unknown stays 0; when known the times are set; one learned only at the end gives an estimated start
+    {   // ---- wall clock: nothing is recorded while it is unknown; once it is known a trip starts, with real times
         Sim s; s.wall = 1700000000; s.go(driving(60, 20.0), 300); s.go(In(), 130);
         CHECK(s.done.size() == 1 && s.done[0].start_wall_s > 1699999990 && s.done[0].end_wall_s > s.done[0].start_wall_s && !s.done[0].wall_est);
-        Sim u; u.go(driving(60, 20.0), 300); u.wall = 1700001000; u.go(In(), 130);
-        CHECK(u.done.size() == 1 && (u.done[0].start_wall_s == 0 || u.done[0].wall_est));              // learned late: either unknown or flagged as estimated, never a made-up exact start
-        CHECK(u.done[0].end_wall_s > 1700000000 - 1);                                                  // the end is known (the clock became valid)
+        Sim u; u.wall = 0; u.go(driving(60, 20.0), 300); CHECK(!u.log.tripOpen() && u.done.empty());           // moving for 5 minutes, clock not synced: no trip
+        u.wall = 1700001000; u.go(driving(60, 20.0), 10); CHECK(u.log.tripOpen());                              // the clock arrives: the trip starts now
+        u.go(driving(60, 20.0), 100); u.go(In(), 130); CHECK(u.done.size() == 1 && u.done[0].start_wall_s >= 1700001000 - 5 && u.done[0].dist_km > 1.5 && u.done[0].dist_km < 2.2);
+        Sim c; c.wall = 0; In chg; chg.chg = obd::CHG_CHARGING; chg.kw = -20; c.go(chg, 100); CHECK(!c.log.chargeOpen());      // a charge needs the clock too
+        c.wall = 1700002000; c.go(chg, 15); CHECK(c.log.chargeOpen());
     }
     {   // ---- checkpoint / restore: serialize round trip, power-loss recovery, the checkpoint of a closed log is empty
         setlocale(LC_ALL, "de_DE.UTF-8");                                                                   // a decimal-comma locale, if the system has one: the format must not care
@@ -181,6 +184,32 @@ int main() {
     }
     {   // ---- flush finishes whatever is open
         Sim s; s.go(driving(60, 20.0), 200); s.log.flush(0); auto d = s.log.drain(); CHECK(d.size() == 1 && d[0].end_reason == "shutdown" && !s.log.tripOpen());
+    }
+    {   // ---- merging consecutive records (canMerge / mergeRecords)
+        TripLog::Cfg c; c.track_interval_s = 2; Sim s(c); s.use_veh = true; In d = driving(72, 18.0), slow = driving(36, 9.0);
+        auto leg = [&](const In& in, int secs, double lat0) { for (int i = 0; i < secs; ++i) { s.veh.lat.set(lat0 + i * 1e-5, s.t); s.veh.lon.set(-122.0, s.t); s.step(in); } };
+        s.go(In(), 3); leg(d, 300, 37.0); s.go(In(), 130); CHECK(s.done.size() == 1);                            // drive 1: 6 km, then parked
+        s.go(In(), 1800); leg(slow, 200, 37.1); s.go(In(), 130); CHECK(s.done.size() == 2);                       // 30 minutes later, drive 2: 2 km
+        const Record a = s.done[0], b = s.done[1];
+        CHECK(canMerge(a, b, 14400) && !canMerge(a, b, 600) && !canMerge(a, b, 0) && !canMerge(b, a, 14400));      // within 4 h yes; a shorter window or off, no; never backwards
+        const Record m = mergeRecords(a, b);
+        CHECK(m.id == a.id && m.start_wall_s == a.start_wall_s && m.end_wall_s == b.end_wall_s && m.end_reason == "parked");
+        CHECK(near(m.dist_km, a.dist_km + b.dist_km, 1e-9) && near(m.kwh_out, a.kwh_out + b.kwh_out, 1e-9) && near(m.max_kph, std::max(a.max_kph, b.max_kph), 1e-9));
+        CHECK(near(m.duration_s(), (b.end_wall_s - a.start_wall_s), 3));                                          // one timeline, the 30 minutes parked included
+        CHECK(m.soc_start == a.soc_start && m.soc_end == b.soc_end && m.odo_start_km == a.odo_start_km && m.odo_end_km == b.odo_end_km);
+        CHECK(m.track.size() == a.track.size() + b.track.size() && m.track[a.track.size()].t_s >= (int)(b.start_wall_s - a.start_wall_s) - 1);   // b's points sit on a's timeline
+        CHECK(m.coverage > 0.9 && !(m.flags & F_LOW_COVERAGE));                                                    // coverage is of the driving, not the wait
+        s.go(In(), 20000); leg(d, 300, 37.2); s.go(In(), 130); CHECK(s.done.size() == 3);
+        CHECK(!canMerge(s.done[1], s.done[2], 14400) && canMerge(s.done[1], s.done[2], 86400));                    // 5+ hours later: a new trip
+        Record unknown = a; unknown.end_wall_s = 0; CHECK(!canMerge(unknown, b, 14400));                          // an unknown time never merges
+        Record ch = a; ch.kind = Record::CHARGE; CHECK(!canMerge(ch, b, 14400));                                   // different kinds never merge
+        // charge sessions split by a restart: the numbers add up
+        Sim cs; In chg; chg.chg = obd::CHG_CHARGING; chg.kw = -30; chg.soc = 50; chg.kwh = 70; In off; cs.go(chg, 400); cs.log.flush(cs.wall); { auto d1 = cs.log.drain(); cs.done.insert(cs.done.end(), d1.begin(), d1.end()); }
+        cs.go(In(), 20); chg.soc = 55; chg.kwh = 74; cs.go(chg, 400); cs.log.flush(cs.wall); { auto d2 = cs.log.drain(); cs.done.insert(cs.done.end(), d2.begin(), d2.end()); }
+        CHECK(cs.done.size() == 2 && canMerge(cs.done[0], cs.done[1], 14400));
+        const Record cm = mergeRecords(cs.done[0], cs.done[1]);
+        CHECK(near(cm.kwh_pack, cs.done[0].kwh_pack + cs.done[1].kwh_pack, 1e-9) && near(cm.charge_s, cs.done[0].charge_s + cs.done[1].charge_s, 1e-9) && cm.soc_start == 50 && cm.soc_end == cs.done[1].soc_end);
+        CHECK(near(cm.avg_kw, cm.kwh_pack / (cm.charge_s / 3600.0), 1e-9) && near(cm.peak_kw, 30, 0.01) && cm.flags == (cs.done[0].flags | cs.done[1].flags));
     }
     std::printf(fails ? "TRIP TEST FAILED (%d)\n" : "TRIP TEST PASSED (ALL PASSED)\n", fails);
     return fails ? 1 : 0;

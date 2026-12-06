@@ -51,6 +51,7 @@ public:
 
     void setTouchCallback(Device::TouchCallback cb) { touch_cb_ = std::move(cb); }
     void setTouchFrameCallback(Device::TouchFrameCallback cb) { touch_frame_cb_ = std::move(cb); }
+    void setTruckLinkCallback(Device::TruckLinkCallback cb) { link_cb_ = std::move(cb); }
     void setKeyCallback(Device::KeyCallback cb) { key_cb_ = std::move(cb); }
     void setGeometryCallback(Device::GeometryCallback cb) { geom_cb_ = std::move(cb); }
     void setVisibleWindowCallback(Device::WindowCallback cb) { win_cb_ = std::move(cb); }
@@ -221,6 +222,7 @@ private:
         session->onVehicle = veh_cb_;
         session->onVehicleSnapshot = veh_snap_cb_;
         session->btAddress = bt_addr_fn_; session->onCarAddress = car_addr_cb_; session->onSensorCaps = sensor_caps_cb_; session->onSensorTypes = sensor_types_cb_; session->onSensorRaw = sensor_raw_cb_;
+        session->onTruckHeard = [this]() { if (link_cb_) link_cb_(true); };
         session->onDead = [this]() { std::cout << "[Device] truck declared dead: unbinding the USB gadget to wake the blocked endpoint I/O" << std::endl; UsbGadget::unbindUdc(config_); };
         if (nav_) {
             std::weak_ptr<MdSession> ws = session; auto r = nav_;
@@ -249,6 +251,7 @@ private:
         { std::lock_guard<std::mutex> lk(session_m_); session_ = session; }
         session->onVideoLive = attach_cb_;                  // attached = the truck is showing our picture, not merely enumerating the USB gadget
         session->run();
+        if (link_cb_) link_cb_(false);
         if (attach_cb_) attach_cb_(false);
         if (nav_) { nav_->setTruckSend({}); nav_->setTruckFocusSend({}); }
         if (media_) media_->setTruckSend({});
@@ -273,6 +276,7 @@ private:
     Device::TouchCallback touch_cb_;
     Device::TouchFrameCallback touch_frame_cb_;
     Device::KeyCallback key_cb_;
+    Device::TruckLinkCallback link_cb_;
     Device::GeometryCallback geom_cb_;
     Device::WindowCallback win_cb_;
     Device::VideoParamsCallback vp_cb_;
@@ -297,6 +301,7 @@ void Device::start() { impl_->start(); }
 void Device::stop()  { impl_->stop(); }
 void Device::setTouchCallback(TouchCallback cb) { impl_->setTouchCallback(std::move(cb)); }
 void Device::setTouchFrameCallback(TouchFrameCallback cb) { impl_->setTouchFrameCallback(std::move(cb)); }
+void Device::setTruckLinkCallback(TruckLinkCallback cb) { impl_->setTruckLinkCallback(std::move(cb)); }
 void Device::setKeyCallback(KeyCallback cb) { impl_->setKeyCallback(std::move(cb)); }
 void Device::setGeometryCallback(GeometryCallback cb) { impl_->setGeometryCallback(std::move(cb)); }
 void Device::setVisibleWindowCallback(WindowCallback cb) { impl_->setVisibleWindowCallback(std::move(cb)); }

@@ -44,6 +44,7 @@ public:
     void setAaCall(std::shared_ptr<btcall::AaCall> a);   // bt_call_aa: where the phone's call audio goes (set before start())
     std::string pairAddress();      // the Bluetooth address to announce to the vehicle (dongle if present, else onboard); empty if unknown
     void forgetPhones(std::function<void(int)> done);   // Settings > Phone Bluetooth: unpair every phone (not an OBD-II adapter); done(count, or -1) is called from a worker thread
+    void setAaAvailable(bool on);   // aa_requires_truck: the truck link is up (true) / gone (false, after a short grace): the AA Wireless profile is registered / withdrawn. Thread-safe
     void setPhoneActive(bool on);   // AA session with the phone is up (suppresses the reconnect kick)
     // Settings > Connections. The callback gets a fresh snapshot on every nudge tick and right after forget()/reset() (never under a lock of ours);
     // set it before start(). forget/reset run in the background (sync D-Bus calls on their own thread) and log every removal.

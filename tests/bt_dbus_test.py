@@ -9,7 +9,7 @@ Scenarios:
 """
 import os, re, subprocess, sys, time, tempfile, signal
 HERE = os.path.dirname(os.path.abspath(__file__))
-QEMU = 'qemu-aarch64-static'
+QEMU = os.environ.get('AA_QEMU', 'qemu-aarch64-static')                  # AA_QEMU='' on an aarch64 host: run the binary directly
 
 def run(scn, binpath, sysroot):
     cfg = {
@@ -22,6 +22,7 @@ def run(scn, binpath, sysroot):
         'hfpfallback': dict(fake=['--connect-profile', 'unavailable'], secs=12, env={'AA_BT_NUDGE_S': '1', 'AA_TEST_PHONE_PROFILE': 'hfp'}),
         'hfkeeper': dict(fake=['--connect-profile', 'ok', '--device-connected'], secs=14, env={'AA_BT_NUDGE_S': '1', 'AA_TEST_PHONE_PROFILE': 'hfp', 'AA_TEST_PHONE_ACTIVE': '1', 'AA_TEST_HF_MISSING': '1', 'AA_TEST_HF_KEEP_S': '3'}),
         'hsp':      dict(fake=['--connect-profile', 'ok'], secs=8, env={'AA_BT_NUDGE_S': '1'}),
+        'gate':     dict(fake=['--connect-profile', 'already', '--device-connected'], secs=22, env={'AA_BT_NUDGE_S': '1', 'AA_TEST_REQUIRE_TRUCK': '1', 'AA_TEST_TRUCK_UP_AT': '8', 'AA_TEST_TRUCK_DOWN_AT': '14', 'AA_BT_AA_GRACE_S': '2'}),
     }[scn]
     d = tempfile.mkdtemp(prefix='btt-')
     bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address'], stdout=subprocess.PIPE, text=True)
@@ -30,7 +31,7 @@ def run(scn, binpath, sysroot):
     fake = subprocess.Popen([sys.executable, os.path.join(HERE, 'fake_bluez.py'), '--run-secs', str(cfg['secs'] + 8)] + cfg['fake'], env=env, stdout=open(d + '/fake.log', 'w'), stderr=subprocess.STDOUT)
     time.sleep(1.5)
     out = open(d + '/bt.log', 'w')
-    app = subprocess.Popen([QEMU, '-L', sysroot, binpath, str(cfg['secs'])], env=env, stdout=out, stderr=subprocess.STDOUT)
+    app = subprocess.Popen(([QEMU, '-L', sysroot] if QEMU else []) + [binpath, str(cfg['secs'])], env=env, stdout=out, stderr=subprocess.STDOUT)
     try: app.wait(timeout=cfg['secs'] + 60)
     except subprocess.TimeoutExpired: app.kill()
     time.sleep(0.5)
@@ -45,7 +46,7 @@ def check(name, cond, detail=''):
 
 def main():
     which, binpath, sysroot = sys.argv[1], sys.argv[2], sys.argv[3]
-    scns = ['hang', 'normal', 'bounce', 'release', 'norelease', 'hfp', 'hfpfallback', 'hfkeeper', 'hsp'] if which == 'all' else [which]
+    scns = ['hang', 'normal', 'bounce', 'release', 'norelease', 'hfp', 'hfpfallback', 'hfkeeper', 'hsp', 'gate'] if which == 'all' else [which]
     bad = 0
     for s in scns:
         print('== scenario', s)
@@ -81,6 +82,15 @@ def main():
             n = len(re.findall(r'hands-free link missing while the session runs', bt))
             ok &= check('session up without a hands-free link -> the keeper connects hands-free (repeats)', n >= 2 and 'ConnectProfile(0000111f' in fake, 'keeper=%d' % n)
             ok &= check('no headset nudges while the session runs', 'ConnectProfile(00001112' not in fake)
+        if s == 'gate':
+            def at(pat):
+                m = re.search(r'\[fake t=\s*([\d.]+)\] ' + pat, fake); return float(m.group(1)) if m else None
+            t_reg, t_unreg = at(r'RegisterProfile /aabridge/aaw'), at(r'UnregisterProfile /aabridge/aaw')
+            ok &= check('AA Wireless is not registered before the truck link comes up (first registration only at ~8 s)', t_reg is not None and t_reg > 7.0, 'registered at %s' % t_reg)
+            ok &= check('...and the log says AA is not offered yet', 'wireless Android Auto is not offered to the phone until the truck link is up' in bt)
+            first_nudge = at(r'ConnectProfile\(|Disconnect called')
+            ok &= check('no wake-up or bounce of the phone while AA is not offered (none before the profile is registered)', first_nudge is None or (t_reg is not None and first_nudge >= t_reg - 0.5), 'first nudge at %s, registered at %s' % (first_nudge, t_reg))
+            ok &= check('the profile is withdrawn after the link goes away (a grace later, at ~16 s)', t_unreg is not None and t_unreg > 14.5 and 'wireless Android Auto is no longer offered' in bt, 'unregistered at %s' % t_unreg)
         if s == 'hsp':
             ok &= check('default (no call path): headset wake-up as before', 'ConnectProfile(00001112' in fake and 'ConnectProfile(0000111f' not in fake)
         if not ok: bad += 1; print('---- fake log tail:\n' + fake[-1500:] + '\n---- client log tail:\n' + bt[-1800:])

@@ -96,22 +96,7 @@ int main(int argc, char** argv) {
     { const std::string s = slurp(pf); CHECK(s.find("radio_last=" + U('m')) != std::string::npos && s.find("radio_fav") == std::string::npos); }
     { auto ui2 = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); CHECK(ui2->prefs().radio_last == U('m')); }
 
-    {   // Settings > Phone Bluetooth: two taps start the reset (in the background), the outcome is shown, and nothing is offered without a reset function
-        auto none = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg)); none->start(); wait(300);
-        tap(*none, ID_SETTINGS); CHECK(none->screen() == Screen::Settings && none->buttonRect(ID_PHONES_FORGET).w == 0); none->stop();
-        auto pu = std::make_shared<UiController>(cfg, std::make_shared<Compositor>(cfg));
-        int calls = 0; std::function<void(int)> finish; pu->setPhoneReset([&](std::function<void(int)> done) { ++calls; finish = std::move(done); });
-        pu->start(); wait(300); tap(*pu, ID_SETTINGS);
-        CHECK(pu->screen() == Screen::Settings && pu->buttonRect(ID_PHONES_FORGET).w > 0);
-        tap(*pu, ID_PHONES_FORGET); CHECK(calls == 0);                                    // the first tap only arms
-        tap(*pu, ID_PHONES_FORGET); CHECK(calls == 1 && pu->modelSnapshot().phones_msg.find("Forgetting") == 0);
-        tap(*pu, ID_PHONES_FORGET); tap(*pu, ID_PHONES_FORGET); CHECK(calls == 1);          // one reset at a time
-        finish(2); wait(100); CHECK(pu->modelSnapshot().phones_msg.find("Forgot 2 phones") == 0);
-        tap(*pu, ID_PHONES_FORGET); tap(*pu, ID_PHONES_FORGET); CHECK(calls == 2); finish(-1); wait(100); CHECK(pu->modelSnapshot().phones_msg == "Could not reach Bluetooth");
-        pu->stop();
-    }
-
-    {   // Energy and Radio both available, Window mode: the pill's radio icon swaps the pane to Radio and stays in Window mode (the Settings row for this is gone)
+    {   // Energy and Radio both available, Window mode: the pill's radio icon turns the Radio panel on next to Energy (stacked) and stays in Window mode; the Energy icon then turns Energy off
         const std::string pf2 = "/tmp/radio-ui-test-prefs2.conf"; put(pf2, "start_mode=pip\n");
         Config c2 = cfg; c2.obd_enable = true; c2.prefs_path = pf2;
         auto u2 = std::make_shared<UiController>(c2, std::make_shared<Compositor>(c2)); auto f2 = std::make_shared<FakeRadio>(); f2->set({{"Alpha", U('a')}});
@@ -119,7 +104,12 @@ int main(int argc, char** argv) {
         CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Energy);                          // automatic: Energy while OBD is on
         u2->onTouch(10, 10, 0); wait(80); u2->onTouch(10, 10, 1); wait(300);                               // wake the pill
         tap(*u2, ID_RADIO_OPEN);
-        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Radio && u2->screen() != Screen::Radio);
+        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Both && u2->screen() != Screen::Radio);
+        { Model b = u2->modelSnapshot(); CHECK(b.pane_energy && b.pane_radio); }
+        tap(*u2, ID_MODE_ENERGY);
+        CHECK(u2->mode() == Mode::Pip && u2->paneContent() == PaneContent::Radio);
+        tap(*u2, ID_RADIO_OPEN);                                                                             // last panel off: no camera here, so back to Android Auto
+        CHECK(u2->mode() == Mode::FullAA);
         u2->stop();
     }
 

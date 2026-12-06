@@ -28,6 +28,9 @@ public:
     ~TripStore();
     bool init();                                            // create the directory and database, read the newest records back; false if unusable (a corrupt file is set aside as trips.db.bad)
     bool ready() const { return db_ != nullptr; }
+    // A record that continues the newest one (same kind, starts within `s` seconds of its end: canMerge) is merged into it instead of being added: one trip for a day of
+    // short stops, one charge for a session that a restart split. Never into a record the uploader already sent (the server keeps the first copy of an id). 0 = off.
+    void setMergeGap(int s) { std::lock_guard<std::mutex> l(m_); merge_gap_s_ = s; }
     bool append(Record r);                                  // assigns r.seq; false on a write error (the record stays in the cache)
     std::vector<Record> recent(size_t n, bool with_tracks = false) const;   // newest first, trips and charges together
     bool track(const std::string& id, std::vector<Point>& out) const;       // the GPS track of a record: from memory, else from the queue in the database
@@ -38,10 +41,11 @@ public:
     std::string dbPath() const { return dir_ + "/trips.db"; }
 
 private:
-    std::string dir_, conf_; size_t cache_n_;
+    std::string dir_, conf_; size_t cache_n_; int merge_gap_s_ = 0;
     sqlite3* db_ = nullptr;
     mutable std::mutex m_; std::vector<Record> cache_; int64_t seq_ = 0;
     bool open();
+    bool trackLocked(const std::string& id, std::vector<Point>& out) const;   // track(): the caller holds m_
     bool exec(const char* sql);
 };
 

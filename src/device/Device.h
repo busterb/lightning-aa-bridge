@@ -30,6 +30,8 @@ public:
     void setTouchFrameCallback(TouchFrameCallback cb);
     using KeyCallback = std::function<void(int keycode, bool down, bool longpress, int meta)>;
     void setKeyCallback(KeyCallback cb);
+    using TruckLinkCallback = std::function<void(bool up)>;   // true: the truck spoke on USB (a session is live); false: that session ended. From the session's threads
+    void setTruckLinkCallback(TruckLinkCallback cb);
     using GeometryCallback = std::function<void(int w, int h)>;
     void setGeometryCallback(GeometryCallback cb);
     using VideoParamsCallback = std::function<void(const VideoParams&)>;

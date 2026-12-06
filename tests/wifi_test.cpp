@@ -69,14 +69,14 @@ int main(int argc, char** argv) {
     Config c = Config::load(cf); c.prefs_path = pf;
     {   // ---- no connector: no row
         UiController ui(c, std::make_shared<Compositor>(c)); ui.start();
-        ui.command("menu settings"); wait(300);
+        ui.command("menu settings"); wait(300); tap(ui, ID_CONNECTIONS); wait(150);
         CHECK(ui.buttonRect(ID_WIFI_OPEN).w == 0);
         ui.stop();
     }
     auto ui = std::make_shared<UiController>(c, std::make_shared<Compositor>(c));
     auto fake = std::make_shared<FakeWifi>();
     ui->setWifi(fake); ui->start();
-    ui->command("menu settings"); wait(300);
+    ui->command("menu settings"); wait(300); tap(*ui, ID_CONNECTIONS); wait(150);
     CHECK(ui->buttonRect(ID_WIFI_OPEN).w > 0);                                  // the row is there even without the OBD adapter or a camera
     tap(*ui, ID_WIFI_OPEN);
     CHECK(ui->screen() == Screen::Wifi && fake->scans == 1);
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     CHECK(ui->screen() == Screen::Wifi); tap(*ui, ID_WIFI_NET0);
     CHECK(ui->screen() == Screen::WifiKey && ui->modelSnapshot().wifi_pw_text.empty() && fake->connects.size() == 3);
     type(*ui, "secret12"); ui->command("menu close"); wait(300);
-    CHECK(ui->screen() == Screen::Hidden); ui->command("menu settings"); wait(300);
+    CHECK(ui->screen() == Screen::Hidden); ui->command("menu settings"); wait(300); tap(*ui, ID_CONNECTIONS); wait(150);
     tap(*ui, ID_WIFI_OPEN); fake->nets({{"Truck Hotspot", 55, true, false, false}}, ""); wait(300); tap(*ui, ID_WIFI_NET0);
     CHECK(ui->screen() == Screen::WifiKey && ui->modelSnapshot().wifi_pw_text.empty());
     type(*ui, std::string(70, 'x'));

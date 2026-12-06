@@ -21,3 +21,7 @@ pause=0
 #upload_during_session=1
 # A private CA certificate for a self-signed server (TLS verification is never turned off)
 #cacert=/etc/aa-bridge/server-ca.pem
+# The bridge folds consecutive trips (or charge sessions) that start within trip_merge_gap_s (aa-bridge.conf, default 14400 = 4 h) of the previous one's end into ONE record,
+# so the newest record is held back here until it can no longer be merged: it is sent once a newer record exists, or hold_s seconds after it ended. Keep hold_s at least
+# trip_merge_gap_s (the server keeps the first copy of an id and never sees a later merge).
+#hold_s=14400

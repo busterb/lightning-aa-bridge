@@ -27,10 +27,11 @@ enum Id : int {
     ID_START_AA, ID_START_CAM, ID_START_SPLIT, ID_START_PIP, ID_START_SETTINGS, ID_START_LAST,
     ID_CORNER_TL, ID_CORNER_TR, ID_CORNER_BL, ID_CORNER_BR,
     ID_SIZE_S, ID_SIZE_M, ID_SIZE_L,
-    ID_SPLIT_169, ID_SPLIT_33, ID_SPLIT_50, ID_SPLIT_67,
     ID_REV_OFF, ID_REV_ON,
+    ID_SPLIT_169, ID_SPLIT_33, ID_SPLIT_50, ID_SPLIT_67,
     ID_ZONE_EDIT, ID_ZONE_RESET, ID_ZONE_CANCEL, ID_ZONE_SAVE, ID_ZONE_CANVAS,
-    ID_PANE_MAX, ID_PANE_CLOSE, ID_PANE_PIP,                     // window buttons inside the camera pane
+    ID_PANE_MAX, ID_PANE_CLOSE, ID_PANE_PIP,
+    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane                     // window buttons inside the camera pane
     ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE,   // full-screen camera bar
     ID_DBG_GEAR_T = 100, ID_DBG_GEAR_P, ID_DBG_GEAR_R, ID_DBG_GEAR_D,    // Debug page (bench/test builds only): simulated gear
     ID_DBG_DRV_T = 110, ID_DBG_DRV_PARKED, ID_DBG_DRV_MOVING,           // bench/test builds only: simulated driving status
@@ -69,7 +70,7 @@ struct Model {
     Prefs prefs;
     bool camera_enabled = true;           // config camera_enable: false hides every camera-related control
     bool pane_energy = false;             // the window / split pane shows a compact Energy panel instead of the camera (chosen, or no camera and OBD on)
-    bool pane_radio = false;              // ... or a compact Radio panel
+    bool pane_radio = false;              // ... and / or a compact Radio panel (both: Energy above Radio, stacked)
     bool pane_can_energy = false, pane_can_radio = false;   // what the Settings "Second pane" row may offer (the camera is camera_enabled)
     bool phone = false, camera = false;   // a LIVE video source feeds the phone / camera pane
     Layout layout;                        // pane rectangles in window coordinates (panes without a live source are placeholders)
@@ -162,7 +163,7 @@ struct Intent {
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SysApplyUpdate, SetTheme, SetSplitDrag,
                 SetExpHdCalling, SetExpHwDecode, SetExpHomeWifi, SetGpsSource, SetExpWakeZone, SetExpSplitCover,
                 BtForget, BtReset,
-                ForgetPhones, SetPane, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage,
+                ForgetPhones, SetPane, PaneMin, OpenRadio, RadioToggle, RadioNearby, RadioPlayRow, RadioPage,
                 SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; BtForget: index into Model::bt_phones
@@ -208,12 +209,12 @@ public:
     void drawEnergyPage(Canvas& c, const Model& m);
     Rect barRect() const { return bar_; }                        // the control bar panel from the last render (empty = not shown)
     int pageBottom() const { return page_bottom_; }              // Settings / Experimental / Debug: lowest content y of the last render (above the footer band)
-    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius);   // compact Energy panel in a window / split pane
+    void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)   // compact Energy panel in a window / split pane
     void drawEnergyMain(Canvas& c, const Model& m);                     // the Energy tab (the single-page design)
     void energyHeader(Canvas& c, const Model& m, int hdr, int charging = -1);   // icon, title, state, rule
     int energyTop(const Model& m) const;                                // top of the content under the header / tab strip
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)
-    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius);
+    void drawRadioPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0);
     struct RadioWin { Rect tile, text, btns; };                         // the floating window with the radio: logo tile at the left, name / title / buttons in a column beside it
     RadioWin radioWinGeom(const Rect& r) const;
     void drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank);

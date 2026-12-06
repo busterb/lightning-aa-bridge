@@ -26,6 +26,22 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+  # The trip / charge receiver (tools/telemetry-receiver/receiver.py, copied next to this file): the Pi's store-and-forward upload posts here, under /aa-bridge/ (see
+  # Caddyfile). Needs ./receiver.token (a random secret, mode 600) and a ./receiver-data directory owned by uid 1000; runs unprivileged on a read-only filesystem.
+  receiver:
+    image: python:3.13-slim
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python", "/app/receiver.py", "--data", "/data", "--host", "0.0.0.0", "--port", "8099", "--token-file", "/run/receiver.token"]
+    expose:
+      - "8099"
+    volumes:
+      - ./receiver.py:/app/receiver.py:ro
+      - ./receiver.token:/run/receiver.token:ro
+      - ./receiver-data:/data
 volumes:
   traccar-data:
   traccar-logs:
