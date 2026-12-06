@@ -35,6 +35,7 @@
 #include "MediaControl.h"
 #include "AudioLevels.h"
 #include "viz/Hud.h"
+#include "viz/ArtPlayer.h"
 #include "viz/VizPlayer.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
@@ -158,7 +159,9 @@ public:
     bool radioStep(int dir);
     bool radioStepLocked(int dir);
     void setTempo(std::function<float()> f) { std::lock_guard<std::mutex> l(m_); tempo_ = std::move(f); }   // tempo of what the truck plays (AvRelay), shown on the Debug page; 0 = no steady beat
-    void setVizMain(bool on) { std::lock_guard<std::mutex> l(m_); viz_main_ = on && viz_ok_; applyLocked(); }   // the visualiser takes the place of Android Auto in the full / window / split views
+    void setVizMain(bool on) { std::lock_guard<std::mutex> l(m_); viz_main_ = on && viz_ok_; if (viz_main_) art_main_ = false; applyLocked(); }   // the visualiser takes the place of Android Auto in the full / window / split views
+    void setArtMain(bool on) { std::lock_guard<std::mutex> l(m_); art_main_ = on && art_ok_; if (art_main_) viz_main_ = false; applyLocked(); }   // the art gallery takes the place of Android Auto
+    bool galleryRunning() const { std::lock_guard<std::mutex> l(m_); return (bool)art_; }
     bool vizRunning() const { std::lock_guard<std::mutex> l(m_); return (bool)viz_; }   // the clip player is up (the visualiser is the main picture and shown)
     void setStreamInfo(std::function<std::string()> f) { std::lock_guard<std::mutex> l(m_); stream_ = std::move(f); }   // one-line description of the audio streaming to the truck, shown on the Debug page
     void setAudioLevels(std::shared_ptr<AudioLevels> a) { std::lock_guard<std::mutex> l(m_); audio_ = std::move(a); }   // the spectrum of what the truck plays (AvRelay), for the pane visualiser
@@ -192,6 +195,7 @@ private:
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     struct RadioRow { std::string name, url; };
     std::shared_ptr<MediaControl> media_; unsigned media_serial_ = 0;
+    bool art_ok_ = false, art_main_ = false; std::string art_caption_;   // the art gallery: pictures installed; it is the main picture; the caption last given to the badge
     bool viz_ok_ = false, viz_main_ = false; Rect viz_rect_; std::vector<uint8_t> viz_frame_; std::array<int, 4> viz_win_{}; int64_t viz_rate_ms_ = 0;   // the visualiser: clips installed; the full output frame the clip is placed into; the window it fills
     void vizSyncLocked();                                  // start / stop / resize the clip player to match the mode and the window
     std::function<float()> tempo_; int tempo_shown_ = -1; int64_t tempo_ms_ = 0; std::function<std::string()> stream_; std::string stream_text_;      // Debug page tempo readout and when it was last sampled
@@ -318,6 +322,7 @@ private:
     std::atomic<bool> run_{false};
     std::thread thread_;
     viz::Hud hud_; viz::VizPlayer::Mood viz_mood_ = viz::VizPlayer::Mood::Sleep; float viz_bpm_ = 0; long hud_frames_ = 0; int64_t hud_ms_ = 0;   // the visualiser's corner badge and what it shows
+    std::unique_ptr<viz::ArtPlayer> art_;
     std::unique_ptr<viz::VizPlayer> viz_;                  // declared last: destroyed (thread joined) before the frame buffer and compositor it writes to
 };
 

@@ -44,6 +44,7 @@ UiController::UiController(const Config& cfg, std::shared_ptr<Compositor> comp)
     : cfg_(cfg), comp_(std::move(comp)), menu_(cfg.video_width, cfg.video_height), canvas_(cfg.video_width, cfg.video_height) {
     camCropAlign() = cfg_.cam_crop_align;
     viz_ok_ = viz::VizPlayer::hasClips(cfg_.viz_dir);
+    art_ok_ = viz::ArtPlayer::hasImages(cfg_.gallery_dir);
     { std::ifstream b("/etc/aa-bridge-build"); std::getline(b, build_tag_); while (!build_tag_.empty() && (build_tag_.back() == '\n' || build_tag_.back() == '\r' || build_tag_.back() == ' ')) build_tag_.pop_back(); }
     loadPrefs(cfg_.prefs_path, prefs_);
     if (!prefs_.split_drag) prefs_.split_ratio = 0.0;     // the phone share used to be a Settings choice: old files keep their value, but the pane now sizes itself (Debug divider drag excepted)
@@ -613,7 +614,7 @@ Model UiController::modelLocked() const {
         if (!pairer_) m.obd_msg = "Bluetooth is not available";
         for (const auto& d : obd_shown_.devices) m.obd_devs.push_back({d.name, d.addr, d.rssi, d.obd_like});
     }
-    m.viz_available = viz_ok_; m.viz_main = viz_main_; m.radio_available = (bool)radio_; m.media_available = (bool)media_;
+    m.viz_available = viz_ok_; m.viz_main = viz_main_; m.art_available = art_ok_; m.art_main = art_main_; m.radio_available = (bool)radio_; m.media_available = (bool)media_;
     if ((m.viz_pane = vizPaneLocked())) { std::copy(viz_lvl_, viz_lvl_ + kBands, m.viz); std::copy(viz_peak_, viz_peak_ + kBands, m.viz_peak); }
     if (radioShownLocked()) {
         const RadioState rs = radio_->state();
@@ -666,7 +667,7 @@ Model UiController::modelLocked() const {
 // The Android Auto splash as the video base layer: black everywhere, the art "covered" into the phone pane when that pane is wanted but has no live picture. It only
 // changes with the phone pane (mode / presence / window), never while the PiP is dragged, so dragging costs nothing here and the camera pad simply sits above it.
 void UiController::updateBaseLocked() {
-    if (!comp_->baseArt() || viz_) return;                  // (the visualiser owns the base layer while it runs)
+    if (!comp_->baseArt() || viz_ || art_) return;                  // (the visualiser and the gallery own the base layer while it runs)
     const Pane& p = layout_.phone;
     const bool art = p.visible && !p.live && !p.rect.empty() && !(split_drag_ && mode_ == Mode::Split);   // during a divider drag the overlay draws flat boxes; the base stays a plain frame (no per-step work)
     const std::array<int, 7> key = {art ? 1 : 0, art ? p.rect.x : 0, art ? p.rect.y : 0, art ? p.rect.w : 0, art ? p.rect.h : 0, vx_, vy_};
@@ -719,7 +720,7 @@ void UiController::applyLayoutOnlyLocked() {
     const bool radioWin = panel && m == Mode::Pip && paneContent() == PaneContent::Radio;     // the radio in the floating window needs only half the height of a 16:9 picture
     const int paneW = panel ? 640 : cfg_.camera_width, paneH = panel ? (radioWin ? 180 : (m == Mode::Pip && paneContent() == PaneContent::Both && cfg_.door_widget && door_have_) ? 450 : 360) : cfg_.camera_height;   // a panel is laid out like a 16:9 picture (Energy + Radio stacked: 180 each)
     p.split_panels = panel ? (paneContent() == PaneContent::Both ? 2 : 1) : 0;                // Split sizes itself: slim bar for one panel, two bars for both
-    const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_ && !(viz_main_ && viz_ok_);      // phone_: its first picture is up (the session is ready for control messages)
+    const bool want = cfg_.split_reshape && m == Mode::Split && phone_ && ui_config_cb_ && !((viz_main_ && viz_ok_) || (art_main_ && art_ok_));      // phone_: its first picture is up (the session is ready for control messages)
     layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, !want || reshape_ == Reshape::Accepted ? true : false, panel);
     if (m == Mode::Split && !want) layout_ = compute(m, p, vw_, vh_, paneW, paneH, ph, cam, true, panel);
     // phone re-layout bookkeeping (margins are in the codec frame: window offset + what is left of it)
@@ -743,7 +744,7 @@ void UiController::applyLayoutOnlyLocked() {
         router_.setPhoneSpace(vw_, (pane_crop && cfg_.split_touch_region == 1) ? (m == Mode::Split ? pane_h : reshape_h_) : vh_);
     }
     viz_rect_ = {};
-    if (viz_main_ && viz_ok_ && !zone_edit_ && (m == Mode::FullAA || m == Mode::Pip || m == Mode::Split)) {      // the visualiser fills the pane Android Auto would have (the whole window, or Split's top pane)
+    if (((viz_main_ && viz_ok_) || (art_main_ && art_ok_)) && !zone_edit_ && (m == Mode::FullAA || m == Mode::Pip || m == Mode::Split)) {      // the visualiser fills the pane Android Auto would have (the whole window, or Split's top pane)
         viz_rect_ = m == Mode::Split ? layout_.phone_pane : layout_.phone.rect;
         layout_.phone = {};                                                  // no phone picture, no phone placeholder, no touches to the phone
     }
@@ -778,25 +779,36 @@ static viz::VizPlayer::Mood vizMood(float bpm) {
     return tm.tm_hour >= 21 || tm.tm_hour < 6 ? viz::VizPlayer::Mood::Night : viz::VizPlayer::Mood::Dance;
 }
 
-// The visualiser: while it is the main picture, a VizPlayer decodes dance clips into viz_rect_ (the pane Android Auto would have) on the base layer, black around it; when it
-// is not shown any more it stops and the splash / black base comes back. A different pane size restarts it at the new size (not while a divider is being dragged: once, at the end).
+// The visualiser and the art gallery: while one of them is the main picture, its player (a VizPlayer decoding dance clips, or an ArtPlayer showing the slideshow) fills viz_rect_
+// (the pane Android Auto would have) on the base layer, black around it; when it is not shown any more it stops and the splash / black base comes back. A different pane size restarts
+// it at the new size (not while a divider is being dragged: once, at the end).
 void UiController::vizSyncLocked() {
     const int W = cfg_.video_width, H = cfg_.video_height;
     const int x = std::clamp(vx_ + viz_rect_.x, 0, W) & ~1, y = std::clamp(vy_ + viz_rect_.y, 0, H) & ~1, w = std::min(viz_rect_.w, W - x) & ~1, h = std::min(viz_rect_.h, H - y) & ~1;
-    const bool want = viz_ok_ && w > 0 && h > 0;
-    if (viz_ && want && split_drag_) return;
-    if (viz_ && (!want || viz_win_ != std::array<int, 4>{x, y, w, h})) { viz_.reset(); base_key_valid_ = false; std::cout << "[Viz] stopped" << std::endl; }
-    if (!want || viz_) return;
+    const bool room = w > 0 && h > 0, want_viz = viz_main_ && viz_ok_ && room, want_art = art_main_ && art_ok_ && !viz_main_ && room;
+    if ((viz_ || art_) && room && split_drag_) return;
+    const bool moved = viz_win_ != std::array<int, 4>{x, y, w, h};
+    if (viz_ && (!want_viz || moved)) { viz_.reset(); base_key_valid_ = false; std::cout << "[Viz] stopped" << std::endl; }
+    if (art_ && (!want_art || moved)) { art_.reset(); base_key_valid_ = false; std::cout << "[Gallery] stopped" << std::endl; }
+    if (viz_ || art_ || !(want_viz || want_art)) return;
     viz_win_ = {x, y, w, h};
     viz_frame_.assign((size_t)W * H * 3 / 2, 128); std::fill(viz_frame_.begin(), viz_frame_.begin() + (size_t)W * H, 16);       // black, limited range
-    viz_ = std::make_unique<viz::VizPlayer>(cfg_.viz_dir, w, h, [this, W, H, x, y, w, h](const uint8_t* f) {       // runs on the player's thread: touches only the frame buffer and the compositor
+    const bool art = want_art;
+    auto place = [this, W, H, x, y, w, h, art](const uint8_t* f) {                  // runs on the player's thread: touches only the frame buffer and the compositor
         uint8_t* Y = viz_frame_.data(); uint8_t* U = Y + (size_t)W * H; uint8_t* V = U + (size_t)W * H / 4;
         for (int r = 0; r < h; ++r) std::memcpy(Y + (size_t)(y + r) * W + x, f + (size_t)r * w, w);
         const uint8_t* fu = f + (size_t)w * h; const uint8_t* fv = fu + (size_t)w * h / 4;
         for (int r = 0; r < h / 2; ++r) { std::memcpy(U + (size_t)(y / 2 + r) * (W / 2) + x / 2, fu + (size_t)r * (w / 2), w / 2); std::memcpy(V + (size_t)(y / 2 + r) * (W / 2) + x / 2, fv + (size_t)r * (w / 2), w / 2); }
-        if (cfg_.viz_hud) hud_.blend(viz_frame_.data(), W, H, (x + 16) & ~1, (y + 16) & ~1);         // the badge, top-left of the picture (the pill is on the right)
-        comp_->setBaseI420(viz_frame_.data()); });
-    hud_.set("", 0); hud_ms_ = 0; hud_frames_ = 0;
+        if (cfg_.viz_hud) hud_.blend(viz_frame_.data(), W, H, (x + 16) & ~1, art ? (y + h - 16 - hud_.height()) & ~1 : (y + 16) & ~1);      // the badge: top-left of a clip (the pill is on the right), bottom-left of a picture
+        comp_->setBaseI420(viz_frame_.data()); };
+    hud_.set("", 0); hud_ms_ = 0; hud_frames_ = 0; art_caption_.clear();
+    if (art) {
+        art_ = std::make_unique<viz::ArtPlayer>(cfg_.gallery_dir, w, h, place, cfg_.gallery_seconds);
+        art_->start(); comp_->setBaseI420(viz_frame_.data());
+        std::cout << "[Gallery] started: " << w << "x" << h << " at " << x << "," << y << " from " << cfg_.gallery_dir << std::endl;
+        return;
+    }
+    viz_ = std::make_unique<viz::VizPlayer>(cfg_.viz_dir, w, h, place);
     viz_bpm_ = tempo_ ? tempo_() : 0.0f; viz_mood_ = vizMood(viz_bpm_); viz_->setMood(viz_mood_); viz_->setRate(1.0f);
     viz_->start(); comp_->setBaseI420(viz_frame_.data());
     std::cout << "[Viz] started: " << w << "x" << h << " at " << x << "," << y << " from " << cfg_.viz_dir << std::endl;
@@ -1229,10 +1241,10 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::SetMode:
         if ((mode_ == Mode::Pip || mode_ == Mode::Split) && (Mode)it.i == Mode::Energy) pane_return_ = mode_;   // the Energy page's minimize button goes back here
         mode_ = prev_mode_ = allowedMode((Mode)it.i); break;
-    case Intent::SetMain:                       // 0 = Android Auto, 1 = the visualiser: it takes Android Auto's place in the full / window / split views
-        viz_main_ = it.i == 1 && viz_ok_;                                     // only the source of the main picture changes: Full / Window / Split and the second pane stay as they are
+    case Intent::SetMain:                       // 0 = Android Auto, 1 = the visualiser, 2 = the art gallery: either takes Android Auto's place in the full / window / split views
+        viz_main_ = it.i == 1 && viz_ok_; art_main_ = it.i == 2 && art_ok_;                                     // only the source of the main picture changes: Full / Window / Split and the second pane stay as they are
         if (mode_ == Mode::FullCam || mode_ == Mode::Energy) mode_ = prev_mode_ = allowedMode(Mode::FullAA);       // (those two do not show it: go to the full-screen main picture)
-        std::cout << "[Ui] USER SET: main picture " << (viz_main_ ? "visualiser" : "Android Auto") << std::endl; break;
+        std::cout << "[Ui] USER SET: main picture " << (viz_main_ ? "visualiser" : art_main_ ? "art gallery" : "Android Auto") << std::endl; break;
     case Intent::DoorSkip:
         if (door_have_ && !door_near_auto_.empty()) {
             const bool undo = door_near_auto_ == "skipped";
@@ -1556,6 +1568,10 @@ void UiController::loop() {
         if (radioTickLocked()) changed = true;
         if (mediaTickLocked()) changed = true;
         if (vizTickLocked(now)) changed = true;
+        if (art_ && cfg_.viz_hud) {                                                  // the gallery's badge: the picture's title (set once per picture)
+            const std::string cap = art_->caption();
+            if (cap != art_caption_) { art_caption_ = cap; hud_.set(cap, std::clamp(viz_win_[3] / 32, 16, 28)); }
+        }
         if (viz_ && cfg_.viz_hud && now - hud_ms_ >= 1000) {                         // the badge: mood, tempo, measured frame rate; redrawn once a second
             const long n = viz_->framesShown(); const int fps = hud_ms_ ? (int)std::lround((n - hud_frames_) * 1000.0 / (now - hud_ms_)) : -1; hud_ms_ = now; hud_frames_ = n;
             const int sp = viz_->specialHour();

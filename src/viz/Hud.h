@@ -12,6 +12,7 @@ class Hud {
 public:
     void set(const std::string& text, int px);                        // px = text height; "" removes the badge
     void blend(uint8_t* i420, int W, int H, int x, int y) const;       // top-left at (x,y) in a W*H frame (x,y even); clipped to the frame
+    int height() const { std::lock_guard<std::mutex> l(m_); return h_; }
     bool empty() const { std::lock_guard<std::mutex> l(m_); return w_ == 0; }
 private:
     mutable std::mutex m_;

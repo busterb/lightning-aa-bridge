@@ -68,6 +68,8 @@ struct Config {
     bool precondition_button   = false;
     std::string viz_dir        = "/opt/aa-bridge/viz";   // H.264 .mp4 dance clips for the visualiser, which can replace Android Auto as the main picture; the button shows only when the folder holds clips
     std::string uniqlock_dir   = "/opt/aa-bridge/music";   // Uniqlock's music as .mp3 files (tools/uniqlock-music-convert.sh); when it holds some, "Uniqlock" is a radio station
+    std::string gallery_dir    = "/opt/aa-bridge/gallery";   // pictures (JPEG / PNG) for the art gallery, which can replace Android Auto as the main picture like the visualiser; the button shows only when the folder holds some
+    int gallery_seconds        = 20;     // how long each picture stays up (cross-fade of about a second between them)
     bool viz_hud               = true;   // a small badge in the visualiser's top-left corner: mood, tempo, frame rate
     bool obd_enable            = false;   // OBD-II poller (vLinker FS on USB serial) + the Energy page in the strip (beta)
     std::string obd_port;                 // serial device, or "bt:AA:BB:CC:DD:EE:FF[/channel]" for a paired Bluetooth Classic ELM327; empty = first /dev/serial/by-id/*
@@ -272,6 +274,8 @@ struct Config {
             else if (key == "precondition_button") c.precondition_button = (val == "1" || val == "true");
             else if (key == "viz_dir") c.viz_dir = val;
             else if (key == "uniqlock_dir") c.uniqlock_dir = val;
+            else if (key == "gallery_dir") c.gallery_dir = val;
+            else if (key == "gallery_seconds") c.gallery_seconds = std::clamp(std::atoi(val.c_str()), 3, 600);
             else if (key == "viz_hud") c.viz_hud = (val == "1" || val == "true");
             else if (key == "obd_enable") c.obd_enable = (val == "1" || val == "true");
             else if (key == "obd_port") c.obd_port = val;

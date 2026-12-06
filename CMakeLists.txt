@@ -66,6 +66,7 @@ set(AA_UI_SOURCES
     src/compositor/Compositor.cpp
     src/viz/VizPlayer.cpp
     src/viz/Hud.cpp
+    src/viz/ArtPlayer.cpp
     src/ui/UiController.cpp
     src/obd/Obd.cpp
     src/ui/Menu.cpp
@@ -230,6 +231,10 @@ target_link_libraries(spectrum-test pthread)
 add_executable(viz-test tests/viz_test.cpp src/viz/VizPlayer.cpp)
 target_include_directories(viz-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(viz-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
+# The art gallery's slideshow player: folder listing, captions, letterboxing, cross-fade, order
+add_executable(art-player-test tests/art_player_test.cpp src/viz/ArtPlayer.cpp src/ui/Image.cpp)
+target_link_libraries(art-player-test pthread)
 
 # The visualiser's corner badge: renders text once, blends it into I420 frames
 add_executable(viz-hud-test tests/viz_hud_test.cpp src/viz/Hud.cpp src/ui/Gfx.cpp src/ui/FontData.cpp)
