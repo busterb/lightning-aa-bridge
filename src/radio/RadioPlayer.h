@@ -64,6 +64,9 @@ private:
     std::string url_, title_;
     unsigned gen_ = 0;                                                      // bumps on every play() / stop(): the worker abandons a pipeline built for an older one
     bool want_ = false, running_ = false;
+    std::chrono::steady_clock::time_point fill_t_{};                                             // when the silence that bridges a switch is next due
+    bool held_stop_ = false;                                                 // a station switch skipped hooks.stop (worker thread; stop() after its join)
+    void releaseHeld();
     std::atomic<State> state_{State::Idle};
 };
 

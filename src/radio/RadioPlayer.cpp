@@ -57,10 +57,13 @@ void RadioPlayer::play(const std::string& url) {
     cv_.notify_all();
 }
 
+void RadioPlayer::releaseHeld() { if (held_stop_) { held_stop_ = false; if (hooks.stop) hooks.stop(); } }
+
 void RadioPlayer::stop() {
     std::thread t;
     { std::lock_guard<std::mutex> l(m_); want_ = false; ++gen_; t = std::move(th_); cv_.notify_all(); }
     if (t.joinable()) t.join();
+    releaseHeld();
     { std::lock_guard<std::mutex> l(m_); title_.clear(); }
     setState(State::Idle);
 }
@@ -73,6 +76,7 @@ void RadioPlayer::loop() {
         setState(State::Connecting);
         setTitle("");
         const bool played = runOnce(url, gen);
+        if (held_stop_ && !played) releaseHeld();                              // the next station never started: let the truck stream go
         if (!wanted(gen)) {                                                     // stop() or another station: go round (or leave) with no delay
             std::lock_guard<std::mutex> l(m_); if (!want_) { running_ = false; return; } backoff = retry_min_ms; continue;
         }
@@ -102,13 +106,18 @@ bool RadioPlayer::runOnce(const std::string& url, unsigned gen) {
 
     if (gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) say("radio: could not start the pipeline");
     else while (wanted(gen)) {
-        GstSample* s = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 100 * GST_MSECOND);
+        const bool filling = held_stop_ && !started;                            // a station switch: the truck's stream is still open, so keep it fed with silence (paced, timestamps unbroken) until the new station
+        GstSample* s = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), (filling ? 20 : 100) * GST_MSECOND);   // sounds - a gap with no audio and no new Start made the truck play the next audio badly
+        if (filling && hooks.pcm) {
+            static const std::vector<uint8_t> kSilence(kChunkBytes, 0);
+            for (const auto now = Clock::now(); fill_t_ + std::chrono::milliseconds(20) <= now; fill_t_ += std::chrono::milliseconds(20)) hooks.pcm(kSilence.data(), kChunkBytes);
+        }
         if (s) {
             GstBuffer* b = gst_sample_get_buffer(s); GstMapInfo mi;
             if (b && gst_buffer_map(b, &mi, GST_MAP_READ)) { buf.insert(buf.end(), mi.data, mi.data + mi.size); gst_buffer_unmap(b, &mi); }
             gst_sample_unref(s);
             while (buf.size() - off >= kChunkBytes) {
-                if (!started) { started = played = true; setState(State::Playing); if (hooks.start) hooks.start(); }
+                if (!started) { started = played = true; held_stop_ = false; setState(State::Playing); if (hooks.start) hooks.start(); }   // (a held stop is taken over by this stream's own)
                 if (hooks.pcm) hooks.pcm(buf.data() + off, kChunkBytes);
                 off += kChunkBytes;
             }
@@ -129,7 +138,11 @@ bool RadioPlayer::runOnce(const std::string& url, unsigned gen) {
         if (!started && Clock::now() - t0 > std::chrono::milliseconds(stall_ms)) { say("radio: no audio from the stream, giving up on this connection"); break; }
     }
     gst_element_set_state(pipe, GST_STATE_NULL);
-    if (started && hooks.stop) hooks.stop();
+    if (started && hooks.stop) {
+        bool switching; { std::lock_guard<std::mutex> l(m_); switching = want_ && gen_ != gen; }
+        if (switching) { held_stop_ = true; fill_t_ = Clock::now(); }                                       // another station follows at once: the truck's stream stays open (closing and reopening it stalled the truck)
+        else hooks.stop();
+    }
     gst_object_unref(bus);
     if (sink) gst_object_unref(sink);
     gst_object_unref(pipe);

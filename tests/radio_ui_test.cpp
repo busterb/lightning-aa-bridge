@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     {   // the pane: nothing selected yet; the controls are there (there is no Fav any more)
         Model m = ui->modelSnapshot();
         CHECK(m.radio_available && m.pane_radio && m.radio_phase == 0 && m.radio_name.empty() && m.radio_has_station && m.radio_pages == 1);
-        CHECK(ui->buttonRect(ID_MEDIA_PLAY).w > 0 && ui->buttonRect(ID_MEDIA_SWITCH).w > 0 && ui->buttonRect(ID_MEDIA_PREV).w == 0 && ui->buttonRect(ID_MEDIA_NEXT).w == 0 && ui->buttonRect(ID_RADIO_LIST).w == 0);   // the window: Play / Pause and Switch only, no List button
+        CHECK(ui->buttonRect(ID_MEDIA_PLAY).w > 0 && ui->buttonRect(ID_MEDIA_SWITCH).w > 0 && ui->buttonRect(ID_MEDIA_PREV).w > 0 && ui->buttonRect(ID_MEDIA_NEXT).w > 0 && ui->buttonRect(ID_RADIO_LIST).w == 0);   // the window has room for all four, no List button
         { const Rect r = m.layout.camera.rect; CHECK(r.w > 0 && r.w * 2 >= r.h * 7); }                       // the window with the radio is short: at least 3.5 : 1 (half the height of a 16:9 window)
     }
     // Play with nothing selected starts the first station, and remembers it
@@ -242,7 +242,9 @@ int main(int argc, char** argv) {
             Model sm = u6->modelSnapshot(); sm.pm_art = cover; sm.pm_song = "Tsunami \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E \xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4 \xF0\x9F\x8E\xB5 Long Track"; sm.build = "aa-bridge test";
             { Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, sm, 5000); dump(std::string(shots) + "/media-pane.ppm", c, 1280, 720); }
             { Model rm = sm; rm.phone_media = false; rm.radio_phase = 2; rm.radio_name = "KUT 90.5"; rm.radio_title = "Morning Edition"; rm.media_available = true;
+              rm.viz_pane = true; for (int i = 0; i < 16; ++i) { rm.viz[i] = i < 12 ? 0.15f + 0.8f * std::abs(std::sin(i * 0.7f)) : 0.0f; rm.viz_peak[i] = std::min(1.0f, rm.viz[i] + 0.2f); }
               { Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, rm, 5000); dump(std::string(shots) + "/radio-pane.ppm", c, 1280, 720); }
+              { Model w = rm; w.mode = Mode::Pip; w.layout.camera.rect = {600, 30, 660, 190}; Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, w, 5000); dump(std::string(shots) + "/radio-win.ppm", c, 1280, 720); }
               Model e = rm; e.mode = Mode::Energy; e.energy_shown = true; e.camera_enabled = false; e.energy_tabs = {"Drive", "Charging", "Trips"}; e.energy_tab = 0; e.energy_big_a_label = "Power"; e.energy_big_a = "12.3 kW"; e.energy_big_b_label = "Wh/mi (30 s)"; e.energy_big_b = "412";
               Menu mn(1280, 720); Canvas c(1280, 720); mn.render(c, e, 5000); dump(std::string(shots) + "/radio-drive.ppm", c, 1280, 720); }
             for (int W : {1280, 700}) { const int H = W == 700 ? 720 : 720; Model e = sm; e.mode = Mode::Energy; e.energy_shown = true; e.camera_enabled = false; e.energy_tabs = {"Drive", "Charging", "Trips"}; e.energy_tab = 0;

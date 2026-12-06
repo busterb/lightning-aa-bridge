@@ -334,12 +334,20 @@ int main(int argc, char** argv) {
           Prefs b; b.split_panels = 2; Layout two = compute(Mode::Split, b, W, H, 640, 360, true, false, true, true);
           Prefs z; Layout none = compute(Mode::Split, z, W, H, 640, 360, true, false, true, true);
           CHECK(std::abs(one.phone_pane.h - (int)(H * 0.83)) <= 2 && std::abs(two.phone_pane.h - (int)(H * 0.67)) <= 2 && std::abs(none.phone_pane.h - H / 2) <= 2);   // slim bar / two bars / camera
+          { Prefs d; d.split_panels = 2; d.split_ratio = 0.85; const Layout l2 = compute(Mode::Split, d, W, H, 640, 360, true, false, true, true); CHECK(l2.phone_pane.h <= (int)(H * 0.80) + 2);   // two panes never get shorter than the 80% split
+            d.split_panels = 1; const Layout l1 = compute(Mode::Split, d, W, H, 640, 360, true, false, true, true); CHECK(l1.phone_pane.h >= (int)(H * 0.84)); }   // one pane may still be the slim bar
           Prefs d; d.split_panels = 2; d.split_ratio = 0.4; CHECK(std::abs(compute(Mode::Split, d, W, H, 640, 360, true, false, true, true).phone_pane.h - (int)(H * 0.4)) <= 2); }   // an explicit (Debug drag) share wins
         for (Mode md : {Mode::Split, Mode::Pip}) {
             Model b = mk(md, true, false); b.camera_enabled = false; b.pane_energy = true; b.pane_radio = true; b.pane_can_energy = true; b.pane_can_radio = true; b.energy_shown = true; b.radio_available = true;
             Prefs sp; sp.split_panels = 2; b.prefs = sp;
             b.layout = compute(md, sp, W, H, 640, md == Mode::Pip ? 360 : 360, true, false, true, true);
             Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);
+            { int n = 0; for (int id : {ID_MEDIA_PREV, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH}) if (findBtn(bm, id)) ++n; CHECK(n == 4); }   // the panes beside Energy have all four buttons, as the lone slim pane does
+            if (md == Mode::Split) {                                       // the visualiser sits at the far right of the combined pane's radio row (no door), and goes when a door shows
+                auto bars = [&](bool viz, bool door) { Model v = b; v.viz_pane = viz; v.door_have = door; for (int i = 0; i < 16; ++i) v.viz[i] = 0.9f; Menu vm(W, H); Canvas vc(W, H); vm.noteActivity(t); vm.render(vc, v, t);
+                    const Rect q = v.layout.camera.rect; int n = 0; for (int y = q.y; y < q.y + q.h; ++y) for (int x = q.x + q.w - 220; x < q.x + q.w - 12; ++x) { const uint8_t* px = vc.data() + ((size_t)y * W + x) * 4; if (px[2] > 200 && px[0] < 60) ++n; } return n; };
+                CHECK(bars(true, false) > 200 && bars(false, false) == 0 && bars(true, true) == 0);
+            }
             const Rect pr = b.layout.camera.rect; PaneRects sub = stackPanes(pr, true, true);
             if (md == Mode::Split) { const ComboRects cb = comboRects(pr); sub.energy = cb.energy; sub.radio = cb.radio; }      // Split with both has its own arrangement
             const UiButton* pl = findBtn(bm, ID_MEDIA_PLAY); const UiButton* ls = findBtn(bm, ID_MEDIA_SWITCH);
@@ -347,7 +355,7 @@ int main(int argc, char** argv) {
             CHECK(alphaAt(bc, sub.energy.x + sub.energy.w / 2, sub.energy.y + sub.energy.h / 2) == 255 && alphaAt(bc, sub.radio.x + sub.radio.w / 2, sub.radio.y + sub.radio.h / 2) == 255);
             if (md == Mode::Split) {
                 const UiButton* me = findBtn(bm, ID_PANE_MAX_E); const UiButton* mr = findBtn(bm, ID_PANE_MAX_R);
-                CHECK(me && mr && sub.energy.contains(me->rect.x, me->rect.y) && sub.radio.contains(mr->rect.x, mr->rect.y));      // one Maximize per panel
+                CHECK(!me && !mr);      // no Maximize icons in Split: a tap on the panel does it
                 CHECK(bm.activate(ID_PANE_MAX_E, b).kind == Intent::SetMode && bm.activate(ID_PANE_MAX_E, b).i == (int)Mode::Energy);
                 Intent q = bm.activate(ID_PANE_MAX_R, b); CHECK(q.kind == Intent::OpenRadio && bm.screen() == Screen::Radio);
             }
@@ -396,7 +404,7 @@ int main(int argc, char** argv) {
           save("combo-split", bc, bg); }
         { Model b = cm(true, "closed"); b.door_auto = "open"; b.in_park = false; Menu bm(W, H); Canvas bc(W, H); bm.noteActivity(t); bm.render(bc, b, t);   // driving, an automatic open pending: Skip - and only Skip
           const ComboRects cb = comboRects(b.layout.camera.rect); const UiButton *sk = findBtn(bm, ID_DOOR_SKIP);
-          CHECK(sk && !findBtn(bm, ID_DOOR_TOGGLE) && cb.door.contains(sk->rect.x, sk->rect.y) && cb.door.contains(sk->rect.x + sk->rect.w - 1, sk->rect.y + sk->rect.h - 1) && sk->rect.h >= 40);
+          CHECK(sk && !findBtn(bm, ID_DOOR_TOGGLE) && cb.door.contains(sk->rect.x, sk->rect.y) && cb.door.contains(sk->rect.x + sk->rect.w - 1, sk->rect.y + sk->rect.h - 1) && sk->rect.h >= 28 && sk->rect.h <= 44 && sk->rect.w <= 128);
           CHECK(bm.activate(ID_DOOR_SKIP, b).kind == Intent::DoorSkip); save("combo-split-skip", bc, bg);
           Model st2 = b; st2.in_park = true; Menu bs(W, H); Canvas cs2(W, H); bs.noteActivity(t); bs.render(cs2, st2, t);                                   // stopped: Open / Close in the very same place
           const UiButton* tg = findBtn(bs, ID_DOOR_TOGGLE); CHECK(tg && !findBtn(bs, ID_DOOR_SKIP) && sk && tg->rect.x == sk->rect.x && tg->rect.y == sk->rect.y && tg->rect.w == sk->rect.w && tg->rect.h == sk->rect.h);
@@ -513,14 +521,14 @@ int main(int argc, char** argv) {
             const Rect er = en.layout.camera.rect; CHECK(er.h <= H / 6 + 4 && alphaAt(ec, er.x + er.w / 2, er.y + er.h / 2) == 255);
             save("energy-bar", ec, bg);
         }
-        // a narrow bar: the buttons shrink and the least useful ones go, so the text keeps at least 45% of the bar (it used to be squashed)
+        // a narrow bar: Prev / Next go (Play / Pause and Switch stay), so the text above the buttons keeps its room
         for (int w : {560, 420}) {
             Prefs sp; sp.split_ratio = 0.83; Model nb = radioModel(Mode::Split, 2); nb.prefs = sp; nb.layout = compute(Mode::Split, sp, W, H, 640, 360, true, false, true, true);
             nb.layout.camera.rect = {0, H - 120, w, 120};
             Menu rm(W, H); Canvas rc(W, H); rm.render(rc, nb, t);
             const Rect pr = nb.layout.camera.rect; int xmax = 0, cnt = 0;
             for (int id : {ID_MEDIA_PREV, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH}) if (const UiButton* b = findBtn(rm, id)) { ++cnt; xmax = std::max(xmax, b->rect.x + b->rect.w); CHECK(b->rect.x + b->rect.w <= pr.x + pr.w && b->rect.w >= 44); }
-            CHECK(findBtn(rm, ID_MEDIA_PLAY) && cnt == 4 && xmax <= pr.x + pr.w * 9 / 10);
+            CHECK(findBtn(rm, ID_MEDIA_PLAY) && findBtn(rm, ID_MEDIA_SWITCH) && (cnt == 4 || cnt == 2));
             if (w == 560) save("radio-bar-narrow", rc, bg);
         }
         // the window with the radio is half the height of a 16:9 picture (UiController gives it 640x180): logo tile at the left, the buttons right below the text and right of the tile

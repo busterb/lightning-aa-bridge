@@ -14,6 +14,8 @@ enum class Mode { FullAA, FullCam, Split, Pip, Energy };   // Energy: full-scree
 enum class Corner { TL, TR, BL, BR };
 // Split: the phone's share of the height. 0.85 leaves the second pane a slim 1/6 bar, enough for the Energy / Radio panels drawn as one dense strip.
 constexpr double kSplitMin = 0.25, kSplitMax = 0.85;
+constexpr double kSplitMaxBoth = 0.80;   // Energy + Radio below the phone: a pane shorter than this (the phone taking more than 80% of the height) makes the two rows overlap
+inline double splitMaxFor(int panels) { return panels >= 2 ? kSplitMaxBoth : kSplitMax; }
 
 // What the second pane of Window and Split shows. Camera is the picture, Energy and Radio are compact panels drawn by the UI (opaque, laid out like a 16:9 picture).
 enum class PaneContent { None, Camera, Energy, Radio, Both };   // Both: Energy above Radio, stacked
@@ -111,7 +113,7 @@ inline PaneRects stackPanes(const Rect& r, bool energy, bool radio) {
 // whether or not a door is shown (its buttons never move); without a door the right-hand part is just empty.
 struct ComboRects { Rect energy, radio, door; };
 inline ComboRects comboRects(const Rect& r) {
-    ComboRects o; const int eh = even(r.h * 38 / 100), by = r.y + eh, bh = r.h - eh, rw = even(r.w * 62 / 100);
+    ComboRects o; const int eh = even(r.h * 38 / 100), by = r.y + eh, bh = r.h - eh, dw = std::min(r.w * 38 / 100, std::max(r.w * 30 / 100, 300)), rw = even(r.w - dw);   // the door card is as wide as its longest text (a name, "closed  999 ft", the button) needs: about 30% of the width, the radio gets the rest
     o.energy = {r.x, r.y, r.w, eh}; o.radio = {r.x, by, rw, bh}; o.door = {r.x + rw, by, r.w - rw, bh};
     return o;
 }
@@ -212,8 +214,9 @@ inline Layout compute(Mode mode, const Prefs& p, int W, int H, int cam_w, int ca
     case Mode::Split: {
         // Stacked: the phone on top in a 16:9 pane (like the Ottocast), the camera in what is left below.
         const double autoRatio = p.split_panels >= 2 ? 0.67 : p.split_panels == 1 ? 0.83 : 0.5;
-        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : autoRatio, kSplitMin, kSplitMax));
-        ph = std::clamp(even(ph), even((int)(H * kSplitMin)), even((int)(H * kSplitMax)));
+        const double hi = splitMaxFor(p.split_panels);
+        int ph = (int)(H * std::clamp(p.split_ratio > 0.0 ? p.split_ratio : autoRatio, kSplitMin, hi));
+        ph = std::clamp(even(ph), even((int)(H * kSplitMin)), even((int)(H * hi)));
         const Rect top{0, 0, W, ph}, bottom{0, ph, W, H - ph};
         L.phone_pane = top;
         L.phone = {true, phone_reshaped ? top : fit(top, W, H)};   // reshaped: the phone's UI fills the pane. Otherwise the whole window picture is scaled down into it

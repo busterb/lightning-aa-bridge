@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
         CHECK(pr.stops == pr.starts);
     }
 
-    // Switching station: the old stream is closed (stop) and the new one opened (start), without waiting out any backoff
+    // Switching station: the new stream starts at once (no backoff) and the truck's stream is NOT closed between the two (one stop, when the radio stops: reopening it stalled the truck)
     {
         RadioPlayer p; Probe pr; pr.wire(p); p.test_head = kLive;
         p.play("test");
@@ -87,10 +87,10 @@ int main(int argc, char** argv) {
         CHECK(pr.starts == 1);
         p.play("test2");
         sleepMs(1200);
-        CHECK(pr.starts == 2 && pr.stops == 1 && p.state() == RadioPlayer::State::Playing);
+        CHECK(pr.starts == 2 && pr.stops == 0 && p.state() == RadioPlayer::State::Playing);
         CHECK(p.url() == "test2");
         p.stop();
-        CHECK(pr.stops == 2);
+        CHECK(pr.stops == 1);
     }
 
     // The stream title from the tags reaches the title hook, and is cleared by stop()

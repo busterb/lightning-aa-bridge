@@ -33,6 +33,7 @@
 #include "WifiConnector.h"
 #include "RadioControl.h"
 #include "MediaControl.h"
+#include "AudioLevels.h"
 #include "../vehicle/VehicleSnapshot.h"
 #include "../trip/TripView.h"
 #include "../trip/Consumption.h"
@@ -153,6 +154,7 @@ public:
     // Steering-wheel Next / Previous while the radio is on: the next / previous station in list order, wrapping. False (nothing done) when the radio is off: the key is the phone's then.
     bool radioStep(int dir);
     bool radioStepLocked(int dir);
+    void setAudioLevels(std::shared_ptr<AudioLevels> a) { std::lock_guard<std::mutex> l(m_); audio_ = std::move(a); }   // the spectrum of what the truck plays (AvRelay), for the pane visualiser
     void setMedia(std::shared_ptr<MediaControl> r) { std::lock_guard<std::mutex> l(m_); media_ = std::move(r); }   // the phone player's now-playing and keys (RawRelay); without it the panes keep showing the station
     void setRadio(std::shared_ptr<RadioControl> r) { std::lock_guard<std::mutex> l(m_); radio_ = std::move(r); }   // internet radio (config radio_enable); without it the pane and page stay out of the way
 
@@ -183,6 +185,10 @@ private:
     std::string wifi_target_, wifi_pw_; int wifi_layer_ = 0; bool wifi_show_ = false;
     struct RadioRow { std::string name, url; };
     std::shared_ptr<MediaControl> media_; unsigned media_serial_ = 0;
+    std::shared_ptr<AudioLevels> audio_; bool viz_active_ = false; std::atomic<bool> viz_fast_{false}; int64_t viz_ms_ = 0; float viz_lvl_[kBands] = {}, viz_peak_[kBands] = {};      // the pane visualiser: the truck audio's spectrum, redrawn at 30 Hz while it moves
+    bool vizPaneLocked() const { return audio_ && paneRadio() && (mode_ == Mode::Pip || mode_ == Mode::Split) && menu_.screen() != Screen::Radio; }
+    bool vizTickLocked(int64_t now);
+    double splitMaxLocked() const { return splitMaxFor(panePanel() ? (paneContent() == PaneContent::Both ? 2 : 1) : 0); }   // how much of the height the phone may take (the panes below keep their minimum)
     mutable std::shared_ptr<const std::string> art_src_; mutable std::shared_ptr<const Bitmap> art_bmp_;       // the cover as sent, and its decoded + scaled copy (decoded once per cover)
     bool mediaTickLocked();
     std::shared_ptr<RadioControl> radio_; unsigned radio_serial_ = 0; int radio_page_ = 0;

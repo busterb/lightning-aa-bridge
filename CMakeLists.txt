@@ -212,6 +212,10 @@ add_executable(radio-ui-test tests/radio_ui_test.cpp ${AA_UI_SOURCES})
 target_include_directories(radio-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(radio-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
+# Audio spectrum for the pane visualiser: header-only
+add_executable(spectrum-test tests/spectrum_test.cpp)
+target_link_libraries(spectrum-test pthread)
+
 # Second-pane content resolver (camera / Energy / Radio): header-only
 add_executable(pane-content-test tests/pane_content_test.cpp)
 

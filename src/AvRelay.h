@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 #include <cmath>
+#include "ui/AudioLevels.h"
 
 class AvRelay {
 public:
@@ -54,10 +55,12 @@ public:
     // ---- phone -> vehicle
     // While the radio plays (radioStart..radioStop) the phone's MEDIA stream is held: its start / stop / data are tracked but not sent, so the truck hears only the radio.
     // GUIDANCE (navigation voice, calls) is never held. When the radio ends, a phone stream that is still active is handed back (see radioStop).
+    ui::Spectrum& spectrum() { return spec_; }                                  // what the MEDIA stream sounds like (phone or radio), for the pane visualiser
     void phoneAudioStart(int s, int session) { Start f; MediaCb mcb; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_start_; if (s == MEDIA) mcb = phone_media_cb_; if (s >= 0 && s < kStreams) { active_[s] = true; session_[s] = session; held = s == MEDIA && radio_active_; } } log("phone audio START stream " + std::to_string(s) + (held ? " (held: the radio is playing)" : f ? "" : " (no vehicle session: dropped)")); if (mcb) mcb(); if (f && !held) f(s, session); }
     void phoneAudioStop(int s) { Stop f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_stop_; if (s >= 0 && s < kStreams) { active_[s] = false; held = s == MEDIA && radio_active_; } } log("phone audio STOP stream " + std::to_string(s) + (held ? " (held: the radio is playing)" : "")); if (f && !held) f(s); }
     void phoneAudioData(int s, uint64_t ts, const uint8_t* p, size_t n) {
         Data f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; held = s == MEDIA && radio_active_; if (held) radio_muted_ += n; else if (!f) ++no_truck_[s]; } }
+        if (s == MEDIA && !held) spec_.feed(p, n);
         if (f && !held) f(s, ts, p, n); }
     void phoneMicRequest(bool open) { MicOpen f; bool want; { std::lock_guard<std::mutex> l(m_); f = t_mic_; mic_active_ = open; want = open || call_mic_; } log(std::string("phone microphone ") + (open ? "OPEN" : "CLOSE") + (f ? "" : " (no vehicle session: dropped)")); if (f) f(want); }
     // a phone call carried over this link (bt_call_aa): the call bridge needs the vehicle microphone too; while it does, the microphone goes to the call, not to the phone
@@ -110,6 +113,7 @@ public:
         Data f; float g, tgt; bool changed = false;
         { std::lock_guard<std::mutex> l(m_); if (!radio_active_) return; f = t_data_; g = duck_gain_; tgt = (voice_ || mic_active_) ? duck_pct_ / 100.0f : 1.0f;
           if ((tgt < 1.0f) != duck_on_) { duck_on_ = tgt < 1.0f; changed = true; } }
+        spec_.feed(p, n);
         if (changed) log(tgt < 1.0f ? "radio ducked for the voice session" : "radio back to full volume");
         if (!f) return;
         if (g == tgt && tgt == 1.0f) { f(MEDIA, ts, p, n); return; }
@@ -175,6 +179,7 @@ public:
     long micBytes() const { std::lock_guard<std::mutex> l(m_); return mic_bytes_; }
 private:
     void log(const std::string& s) { std::lock_guard<std::mutex> l(lm_); if (++logged_ <= 600) std::cout << "[Av] " << s << std::endl; }
+    ui::Spectrum spec_;
     mutable std::mutex m_, lm_;
     std::string focus_req_;                      // the phone's current audio focus request (empty = none / released)
     MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;

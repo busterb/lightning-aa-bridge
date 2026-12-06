@@ -134,6 +134,7 @@ struct Model {
     bool radio_has_station = false, radio_searching = false;
     // The phone's player, shown instead of an idle station (UiController: the radio is off and the phone says it is playing or paused).
     bool media_available = false;                             // the phone player can be reached (the Switch button has somewhere to go)
+    bool viz_pane = false; float viz[16] = {}, viz_peak[16] = {};                 // the pane shows the audio visualiser at its far right (UiController: a pane with the radio / phone player, audio levels known); viz = bar levels 0..1 (all 0 when silent), viz_peak = the falling caps
     bool phone_media = false; int pm_state = 0;               // pm_state: 2 playing, 3 paused
     std::string pm_song, pm_artist, pm_album;
     std::shared_ptr<const Bitmap> pm_art;                     // the cover, decoded (null = none)
@@ -201,6 +202,9 @@ public:
     static bool combo(const Model& m) { return m.mode == Mode::Split && m.pane_energy && m.pane_radio; }
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0, bool four = false);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)
     void drawRadioPane(Canvas& c, const Model& m0, const Rect& r, int radius, int flat = 0);
+    bool winButtons(const Rect& cr, Rect b[4]) const;                          // the window / slim-bar layout's four button rects (the first and third unused when it has two); true = four
+    int vizWidth(const Model& m, int areaW) const;                              // the visualiser's width at the far right of a pane area areaW wide (0 = none: not enabled or too narrow)
+    void drawViz(Canvas& c, const Rect& r, const Model& m) const;
     void addTransport(const Model& m, const Rect b[4], bool prev_next);                                 // Prev | Play-Pause | Next | Switch (the other source), the same for the phone and the radio; the small window leaves Prev / Next out
     void drawCover(Canvas& c, const Model& m, const Rect& t, int pad);                 // the phone player's cover on a tile (or a placeholder)
     Rect mediaStripRect() const;                                                       // Drive tab: the now-playing strip under the tiles (build() places its buttons in it, drawEnergyPage draws it)
@@ -212,7 +216,6 @@ public:
     void drawRadioTile(Canvas& c, const Model& m, const Rect& t);       // the station logo (or a radio icon) with the status badge over it: the same width whatever the status says
     bool radioIsBar(const Rect& r) const { return r.h < S(220) && r.w >= 3 * r.h; }   // a wide, short strip (Split at 5/6): text beside the controls. A small window is not one: it stacks
     int radioBtnH(int paneH) const;               // control height in the split pane
-    int radioBarBtnW(int paneW, int n = 2) const;                          // the slim bar: width of each of its two buttons, so the text keeps 45%
     Rect doorCard() const; Rect doorCancelBtn() const;                  // the gate / garage countdown prompt: top centre, Cancel at its right end
     void drawDoorPrompt(Canvas& c, const Model& m);
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)   // compact Energy panel in a window / split pane

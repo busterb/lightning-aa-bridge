@@ -218,9 +218,11 @@ void UiController::fillEnergyLocked(Model& m) const {
     if (tab == 1) {                                                        // plugged in: the charging screen (mi/kWh is meaningless parked)
         const bool chg = s.charging();
         m.energy_big_a_label = chg ? "Charging" : "Charger";
-        m.energy_big_a = s.pack_kw.fresh(now, 3000) ? f1(std::max(0.0, -s.pack_kw.v)) + " kW" : "\xe2\x80\x94";
-        m.energy_big_b_label = s.soc_target.fresh(now, 30000) ? "Battery / target" : "Battery";
-        m.energy_big_b = !s.soc.fresh(now, 5000) ? "\xe2\x80\x94" : f0(s.soc.v) + "%" + (s.soc_target.fresh(now, 30000) ? " to " + f0(s.soc_target.v) + "%" : "");
+        // While plugged in the OBD queue is long (about 25 charger DIDs on top of the 1 s ones, one request at a time over Bluetooth), so a "1 s" value can be several seconds old: hold the
+        // last reading for 20 s instead of flipping to a dash between polls (charge power and state of charge change slowly).
+        m.energy_big_a = s.pack_kw.fresh(now, 20000) ? f1(std::max(0.0, -s.pack_kw.v)) + " kW" : "\xe2\x80\x94";
+        m.energy_big_b_label = s.soc_target.fresh(now, 60000) ? "Battery / target" : "Battery";
+        m.energy_big_b = !s.soc.fresh(now, 20000) ? "\xe2\x80\x94" : f0(s.soc.v) + "%" + (s.soc_target.fresh(now, 60000) ? " to " + f0(s.soc_target.v) + "%" : "");
         const bool dc = s.dc_status.fresh(now, 30000) && s.dc_status.v != 0;
         row("Charge state", s.chg_state, 30000, obd::chargingStateName((int)s.chg_state.v), "", chg ? 1 : 0);
         if (dc) row("DC fast charge", s.dc_status, 30000, "status " + f0(s.dc_status.v), "", 1);
@@ -557,6 +559,7 @@ Model UiController::modelLocked() const {
         for (const auto& d : obd_shown_.devices) m.obd_devs.push_back({d.name, d.addr, d.rssi, d.obd_like});
     }
     m.radio_available = (bool)radio_; m.media_available = (bool)media_;
+    if ((m.viz_pane = vizPaneLocked())) { std::copy(viz_lvl_, viz_lvl_ + kBands, m.viz); std::copy(viz_peak_, viz_peak_ + kBands, m.viz_peak); }
     if (radioShownLocked()) {
         const RadioState rs = radio_->state();
         radio_rows_ = radioList(rs);
@@ -653,7 +656,7 @@ void UiController::reshapeTickLocked(int64_t now) {      // the phone never answ
 }
 void UiController::applyLayoutOnlyLocked() {
     Mode m = mode_; Prefs p = prefs_; bool ph = phone_ && !(m == Mode::Split && (split_drag_ || split_hold_)), cam = camera_ && !(m == Mode::Split && split_drag_);   // Split drag: both panes are placeholders while the finger is down (the camera is resized ONCE, on release); the phone pane stays a placeholder until the phone has laid out for the final size
-    if (split_drag_ && m == Mode::Split) p.split_ratio = std::clamp(split_frac_, kSplitMin, kSplitMax);
+    if (split_drag_ && m == Mode::Split) p.split_ratio = std::clamp(split_frac_, kSplitMin, splitMaxLocked());
     if (panePanel() && (m == Mode::Pip || m == Mode::Split)) cam = false;          // the second pane is a drawn panel (Energy / Radio): the camera picture is not shown there
     if (zone_edit_) { m = Mode::FullCam; p.roi = Roi(); p.cam_zoom = 1.0; p.cam_fill = false; ph = false; cam = true; }   // show the whole camera frame while drawing the zone
     const bool panel = panePanel() && (m == Mode::Pip || m == Mode::Split);       // (after the zone editor's override: it lays out the real camera frame)
@@ -1070,6 +1073,21 @@ bool UiController::mediaTickLocked() {                                          
     return radioShownLocked() || (mode_ == Mode::Energy && energy_tab_ == 0);
 }
 
+bool UiController::vizTickLocked(int64_t now) {
+    if (!vizPaneLocked()) { viz_active_ = viz_fast_ = false; return false; }
+    if (now - viz_ms_ < 60) return false;
+    float v[kBands] = {}; const bool on = audio_->levels(v);
+    const float fall = std::min(1.0f, (now - viz_ms_) * 0.0006f);                            // caps drop about 0.6 per second
+    bool moving = on;
+    for (int i = 0; i < kBands; ++i) {
+        viz_lvl_[i] = on ? v[i] : 0.0f;
+        viz_peak_[i] = std::max(viz_lvl_[i], viz_peak_[i] - fall);
+        if (viz_peak_[i] > 0.01f) moving = true;
+    }
+    if (!moving && !viz_active_) { viz_fast_ = false; return false; }                       // silent and already drawn flat: nothing to redraw
+    viz_active_ = viz_fast_ = moving; viz_ms_ = now; return true;
+}
+
 bool UiController::radioTickLocked() {
     if (!radio_) return false;
     const unsigned sn = radio_->serial();
@@ -1274,7 +1292,7 @@ void UiController::splitDragLocked(int ox, int oy, Action a) {
     const double raw = vh_ > 0 ? (double)oy / vh_ : 0.5;
     if (a == Action::Down) {
         if (mode_ != Mode::Split || !splitDragOn()) return;
-        split_drag_ = true; split_pending_ = false; split_hold_ = true; split_frac_ = std::clamp(raw, kSplitMin, kSplitMax); split_edge_ = 0;
+        split_drag_ = true; split_pending_ = false; split_hold_ = true; split_frac_ = std::clamp(raw, kSplitMin, splitMaxLocked()); split_edge_ = 0;
         std::cout << "[Ui] split drag start (phone share " << (int)(prefs_.split_ratio * 100 + 0.5) << "%)" << std::endl;
         applyLocked();
         return;
@@ -1282,7 +1300,7 @@ void UiController::splitDragLocked(int ox, int oy, Action a) {
     if (!split_drag_) return;
     if (a == Action::Move) {
         const int edge = raw < 0.10 ? -1 : raw > 0.90 ? 1 : 0;
-        const double f = std::clamp(raw, kSplitMin, kSplitMax);
+        const double f = std::clamp(raw, kSplitMin, splitMaxLocked());
         if (std::fabs(f - split_frac_) < 0.004 && edge == split_edge_) return;
         split_frac_ = f; split_edge_ = edge;
         if (now - split_render_ms_ >= 80) { split_render_ms_ = now; applyLayoutOnlyLocked(); renderOverlayLocked(); } else zoom_dirty_ = true;   // the loop flushes the last step; 80 ms: an overlay redraw costs ~30 ms on the Pi
@@ -1410,7 +1428,7 @@ void UiController::loop() {
     while (run_) {
         if (fd >= 0) {
             pollfd pfd{fd, POLLIN, 0};
-            if (::poll(&pfd, 1, 50) > 0) {
+            if (::poll(&pfd, 1, viz_fast_ ? 20 : 50) > 0) {
                 char tmp[256]; ssize_t n = ::read(fd, tmp, sizeof tmp);
                 if (n > 0) {
                     buf.append(tmp, (size_t)n);
@@ -1421,7 +1439,7 @@ void UiController::loop() {
                     }
                 }
             }
-        } else usleep(50000);
+        } else usleep(viz_fast_ ? 20000 : 50000);                                // (a moving visualiser: wake often enough for ~15 redraws a second)
         flushPrefs(false);
         std::lock_guard<std::mutex> l(m_);
         int64_t now = nowMs();
@@ -1434,6 +1452,7 @@ void UiController::loop() {
         if (wifiTickLocked()) changed = true;
         if (radioTickLocked()) changed = true;
         if (mediaTickLocked()) changed = true;
+        if (vizTickLocked(now)) changed = true;
         if (phones_dirty_) { phones_dirty_ = false; if (menu_.screen() == Screen::Settings) changed = true; }
         if (energyTabTickLocked(now)) changed = true;
         if (toastTickLocked(now)) changed = true;
