@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <set>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <sys/stat.h>
@@ -70,12 +71,23 @@ int main(int argc, char** argv) {
         ui.start(); std::this_thread::sleep_for(std::chrono::milliseconds(300));
         const int idle = renders(ui, sp, 2500);                                      // no OBD data yet: nothing to refresh
         obd::Snapshot snap; ui.setEnergy(snap);
+        renders(ui, sp, 2600);                                                       // the first data redraws the page and the link-rate text settles after 2 s
+        const int still = renders(ui, sp, 3500);                                     // data that never changes: the page is not redrawn (the 1 Hz refresh skips identical content)
+        std::atomic<bool> feed{true};                                                // data that keeps changing: redrawn about once a second
+        std::thread feeder([&] {
+            for (int i = 1; feed; ++i) {
+                obd::Snapshot s; s.now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                s.pack_kw.ok = true; s.pack_kw.at_ms = s.now_ms; s.pack_kw.v = 0.5 * i; ui.setEnergy(s);
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+        });
         const int live = renders(ui, sp, 10200);
+        feed = false; feeder.join();
         ui.command("mode aa"); std::this_thread::sleep_for(std::chrono::milliseconds(300));
         const int aa = renders(ui, sp, 2500);                                        // Android Auto full screen: the panel is not shown, no refresh
         ui.stop();
-        std::printf("energy pane refresh: window idle %d, window with data %d, Android Auto %d status writes\n", idle, live, aa);
-        CHECK(live >= 8 && live <= 14); CHECK(idle <= 2); CHECK(aa <= 2);
+        std::printf("energy pane refresh: window idle %d, unchanged data %d, changing data %d, Android Auto %d status writes\n", idle, still, live, aa);
+        CHECK(live >= 8 && live <= 14); CHECK(idle <= 2); CHECK(still <= 2); CHECK(aa <= 2);
     }
 
     // Second pane content, every camera / OBD / radio combination. Default (no saved choice): what the bridge always did - the camera, else Energy with OBD - and the

@@ -78,6 +78,11 @@ set(AA_UI_SOURCES
     src/trip/TripLog.cpp
 )
 
+# Compiled once, linked by aa-bridge and every test that needs the UI / compositor / OBD / trip code (each used to recompile the whole list).
+add_library(aa_ui STATIC ${AA_UI_SOURCES})
+target_include_directories(aa_ui PUBLIC ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
+target_link_libraries(aa_ui PUBLIC ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
+
 add_executable(aa-bridge
     src/main.cpp
     src/headunit/HeadUnit.cpp
@@ -96,10 +101,9 @@ add_executable(aa-bridge
     src/trip/EventDetector.cpp
     src/trip/TripStore.cpp
     src/compositor/CameraSource.cpp
-    ${AA_UI_SOURCES}
 )
 
-target_link_libraries(aa-bridge
+target_link_libraries(aa-bridge aa_ui
     AASDK::aasdk
     SQLite::SQLite3
     OpenSSL::SSL
@@ -120,15 +124,18 @@ install(FILES systemd/aa-bridge.service DESTINATION /etc/systemd/system)
 install(FILES config/aa-bridge.conf DESTINATION /etc/aa-bridge)
 
 # Layout/compositor harness (runs with test patterns; no USB/AA needed)
-add_executable(aa-compositor-test tests/compositor_test.cpp ${AA_UI_SOURCES})
+add_executable(aa-compositor-test tests/compositor_test.cpp)
+target_link_libraries(aa-compositor-test aa_ui)
 target_include_directories(aa-compositor-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(aa-compositor-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(prefs-test tests/prefs_test.cpp ${AA_UI_SOURCES})
+add_executable(prefs-test tests/prefs_test.cpp)
+target_link_libraries(prefs-test aa_ui)
 target_include_directories(prefs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(prefs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
-add_executable(camera-enable-test tests/camera_enable_test.cpp ${AA_UI_SOURCES})
+add_executable(camera-enable-test tests/camera_enable_test.cpp)
+target_link_libraries(camera-enable-test aa_ui)
 target_include_directories(camera-enable-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(camera-enable-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
@@ -210,7 +217,8 @@ target_link_libraries(radio-controller-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIB
 add_executable(radio-stations-test tests/radio_stations_test.cpp)
 
 # Radio pane and page through UiController with a fake radio
-add_executable(radio-ui-test tests/radio_ui_test.cpp ${AA_UI_SOURCES})
+add_executable(radio-ui-test tests/radio_ui_test.cpp)
+target_link_libraries(radio-ui-test aa_ui)
 target_include_directories(radio-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(radio-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
@@ -228,7 +236,8 @@ add_executable(viz-hud-test tests/viz_hud_test.cpp src/viz/Hud.cpp src/ui/Gfx.cp
 target_link_libraries(viz-hud-test pthread)
 
 # The visualiser mode through UiController: offered only with clips installed, starts / stops with the mode
-add_executable(viz-ui-test tests/viz_ui_test.cpp ${AA_UI_SOURCES})
+add_executable(viz-ui-test tests/viz_ui_test.cpp)
+target_link_libraries(viz-ui-test aa_ui)
 target_include_directories(viz-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(viz-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 
@@ -244,7 +253,8 @@ target_include_directories(sdreq-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(sdreq-test AAPProto::aap_protobuf AASDK::aasdk OpenSSL::SSL OpenSSL::Crypto ${Protobuf_LIBRARIES} pthread)
 
 # OBD-II poller: ELM327 driver + decode() unit tests against a fake adapter on a pty (no real hardware)
-add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp ${AA_UI_SOURCES})
+add_executable(obd-pair-test tests/obd_pair_test.cpp src/headunit/BtObdPairer.cpp)
+target_link_libraries(obd-pair-test aa_ui)
 target_include_directories(obd-pair-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(obd-pair-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
 add_executable(gfx-fill-test tests/gfx_fill_test.cpp src/ui/Gfx.cpp src/ui/FontData.cpp)
@@ -253,27 +263,65 @@ add_executable(cluster-text-test tests/cluster_text_test.cpp)
 add_executable(rawrelay-test tests/rawrelay_test.cpp)
 add_executable(stall-watch-test tests/stall_watch_test.cpp)
 target_link_libraries(rawrelay-test pthread)
-add_executable(wifi-test tests/wifi_test.cpp src/headunit/NmWifi.cpp ${AA_UI_SOURCES})
+add_executable(wifi-test tests/wifi_test.cpp src/headunit/NmWifi.cpp)
+target_link_libraries(wifi-test aa_ui)
 target_include_directories(wifi-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS} ${GIOUNIX_INCLUDE_DIRS})
 target_link_libraries(wifi-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} ${GIOUNIX_LIBRARIES} pthread)
 add_executable(vehicle-test tests/vehicle_test.cpp src/vehicle/Decode.cpp)
 target_include_directories(vehicle-test PRIVATE ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(vehicle-test AAPProto::aap_protobuf ${Protobuf_LIBRARIES} pthread)
-add_executable(energy-tabs-test tests/energy_tabs_test.cpp ${AA_UI_SOURCES})
+add_executable(energy-tabs-test tests/energy_tabs_test.cpp)
+target_link_libraries(energy-tabs-test aa_ui)
 target_include_directories(energy-tabs-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(energy-tabs-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(event-test tests/event_test.cpp src/trip/EventDetector.cpp src/obd/Obd.cpp)
 target_link_libraries(event-test pthread util)
-add_executable(toast-test tests/toast_test.cpp ${AA_UI_SOURCES})
+add_executable(toast-test tests/toast_test.cpp)
+target_link_libraries(toast-test aa_ui)
 target_include_directories(toast-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(toast-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(trip-test tests/trip_test.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
 target_link_libraries(trip-test pthread util)
 add_executable(tripstore-test tests/tripstore_test.cpp src/trip/TripStore.cpp src/trip/TripLog.cpp src/obd/Obd.cpp)
 target_link_libraries(tripstore-test SQLite::SQLite3 pthread util)
-add_executable(trips-ui-test tests/trips_ui_test.cpp ${AA_UI_SOURCES})
+add_executable(trips-ui-test tests/trips_ui_test.cpp)
+target_link_libraries(trips-ui-test aa_ui)
 target_include_directories(trips-ui-test PRIVATE ${GSTREAMER_INCLUDE_DIRS} ${GST_APP_INCLUDE_DIRS} ${GST_VIDEO_INCLUDE_DIRS})
 target_link_libraries(trips-ui-test ${GSTREAMER_LIBRARIES} ${GST_APP_LIBRARIES} ${GST_VIDEO_LIBRARIES} pthread)
 add_executable(energy-config-test tests/energy_config_test.cpp)
 add_executable(obd-test tests/obd_test.cpp src/obd/Obd.cpp)
 target_link_libraries(obd-test pthread util)
+
+# ---- Tests: `ctest -j8` runs them in parallel (tools/regress.sh is the serial run on the qemu host). A test passes when it prints ALL PASSED (they report through their output).
+# The handshake tests need the phone/head-unit certificates; they are registered only when -DAA_CERTS=<dir with md_cert.pem, md_key.pem> and -DAA_HU_KEYS=<dir with hu_cert.pem, hu_key.pem> are given.
+enable_testing()
+set(AA_CERTS "" CACHE PATH "directory holding md_cert.pem and md_key.pem")
+set(AA_HU_KEYS "" CACHE PATH "directory holding hu_cert.pem and hu_key.pem")
+set(AA_CERT_TESTS hu-loopback-test nav-e2e-test tls-order-test av-e2e-test btproxy-test sdreq-test key-e2e-test focus-e2e-test media-e2e-test sensor-e2e-test silence-test)
+set(AA_NO_AUTO_TESTS aa-compositor-test tripstore-test bt-dbus-test)     # need their own arguments, set below or run by hand
+function(aa_add_test name target)                 # the rest of the arguments are the test's own
+    add_test(NAME ${name} COMMAND $<TARGET_FILE:${target}> ${ARGN})
+    set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "ALL PASSED|image_test ok" TIMEOUT 400 ENVIRONMENT "AA_NO_LAGGUARD=1;GST_REGISTRY_FORK=no")
+endfunction()
+get_directory_property(AA_ALL_TARGETS BUILDSYSTEM_TARGETS)
+foreach(t ${AA_ALL_TARGETS})
+    if(t MATCHES "-test$" AND NOT t IN_LIST AA_NO_AUTO_TESTS)
+        if(t IN_LIST AA_CERT_TESTS)
+            if(AA_CERTS AND AA_HU_KEYS)
+                aa_add_test(${t} ${t} ${AA_CERTS}/md_cert.pem ${AA_CERTS}/md_key.pem ${AA_HU_KEYS}/hu_cert.pem ${AA_HU_KEYS}/hu_key.pem)
+            endif()
+        else()
+            aa_add_test(${t} ${t})
+        endif()
+    endif()
+endforeach()
+foreach(m "gest" "pipdrag" "basecheck;6" "idleskip" "precond" "cornerlive" "reshape" "winchange" "splitdrag")
+    list(GET m 0 mode)
+    if(mode STREQUAL "idleskip")
+        aa_add_test(compositor-${mode} aa-compositor-test 640 360 60 ${m})
+    else()
+        aa_add_test(compositor-${mode} aa-compositor-test 1280 720 60 ${m})
+    endif()
+endforeach()
+aa_add_test(compositor-fuzz7 aa-compositor-test 1042 1080 60 fuzz 7 500)
+aa_add_test(compositor-fuzz9 aa-compositor-test 1042 1080 60 fuzz 9 500)
