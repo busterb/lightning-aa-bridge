@@ -6,8 +6,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "../src/ui/Menu.h"
+#include "../src/ui/Image.h"
+#include "png_fixture.h"
+#include <unistd.h>
 using namespace ui;
 
 static int fails = 0;
@@ -516,7 +520,7 @@ int main(int argc, char** argv) {
             { auto r = pillWith(md, false, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetMode && e.i == (int)Mode::FullAA); }   // the last panel off, no camera: Android Auto
             { auto r = pillWith(md, true, true, true, true, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 0); }               // ... with a camera: the camera
             { auto r = pillWith(md, true, true, true, false, false); Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetPane && e.i == 1); }              // camera showing: Energy replaces it
-            { auto r = pillWith(md, true, true, true, true, false); Intent k = r.first.activate(ID_MODE_CAM, r.second); CHECK(k.kind == Intent::SetPane && k.i == 0); }
+            { auto r = pillWith(md, true, true, true, true, false); Intent k = r.first.activate(ID_MODE_CAM, r.second); CHECK(k.kind == Intent::SetCamInset && k.i == 0); }      // both panels on, the camera picture showing: its icon turns that picture off
         }
         { auto r = pillWith(Mode::FullAA, false, true, true, false, false);                                   // full-screen Android Auto: the icons open the full pages
           Intent e = r.first.activate(ID_MODE_ENERGY, r.second); CHECK(e.kind == Intent::SetMode && e.i == (int)Mode::Energy);
@@ -568,11 +572,30 @@ int main(int argc, char** argv) {
             }
             save(md == Mode::Split ? "stack-split" : "stack-window", bc, bg);
         }
+        for (Mode md : {Mode::Split, Mode::Pip}) {                    // a tap on the camera inset puts the camera on the main picture; the panels stay, the inset is empty
+            Prefs sp; sp.split_panels = 1; Model cm = mk(md, true, true, sp); cm.camera_enabled = true; cm.pane_radio = true; cm.pane_can_radio = true; cm.radio_available = true;
+            cm.layout = compute(md, sp, W, H, 640, 360, true, false, true, true);
+            const WinParts wp = md == Mode::Pip ? windowParts(cm.layout.camera.rect, 360, 216, false) : splitInsetParts(cm.layout.camera.rect);
+            cm.layout.body = wp.body; cm.layout.cam_zone = wp.zone;
+            { Menu m0(W, H); Canvas c0(W, H); m0.noteActivity(t); cm.layout.cam_inset = insetFit(wp.zone, 16, 9); m0.render(c0, cm, t); CHECK(findBtn(m0, ID_CAM_MIN) == nullptr); }      // on its inset: no X
+            Rect area = md == Mode::Split ? cm.layout.phone_pane : cm.layout.phone.rect; cm.layout.main_area = area; cm.layout.main_cam = fit(area, 16, 9); cm.layout.main_cam_live = true; cm.layout.cam_inset = {}; cm.layout.phone = {};
+            Menu mm(W, H); Canvas cc(W, H); mm.noteActivity(t); mm.render(cc, cm, t);
+            const UiButton* x = findBtn(mm, ID_CAM_MIN);
+            CHECK(x != nullptr && x->rect.x < area.x + area.w / 4 && x->rect.y < area.y + area.h / 4);                          // the X is in the upper left of the camera view
+            CHECK(mm.activate(ID_CAM_MIN, cm).kind == Intent::CamMain && mm.activate(ID_CAM_MIN, cm).i == 0);                   // it (and a tap anywhere on the view) puts the camera back
+            CHECK(mm.activate(ID_PANE_MAX_C, cm).kind == Intent::CamMain && mm.activate(ID_PANE_MAX_C, cm).i == 1);
+            const Rect q = cm.layout.main_cam; CHECK(alphaAt(cc, q.x + q.w / 10, q.y + q.h / 2) == 0);                       // the live camera shows through the overlay (left of the floating window)
+            if (md == Mode::Split) { const Rect mc = cm.layout.main_cam; CHECK(alphaAt(cc, mc.x > area.x ? area.x + 3 : area.x + area.w / 2, mc.x > area.x ? area.y + area.h / 2 : area.y + 3) == 255); }   // black bars at the sides or above (16:9 in another aspect): nothing of the phone shows
+            const Rect pr = cm.layout.camera.rect; CHECK(alphaAt(cc, pr.x + pr.w / 4, pr.y + pr.h / 8) == 255);                 // the panel is still drawn
+            int hits = 0; for (const auto& bt : mm.buttons()) if (bt.id == ID_CAM_MIN) { ++hits; if (md == Mode::Pip) CHECK(!bt.rect.intersects(cm.layout.camera.rect) || bt.rect.w <= 64); }
+            CHECK(hits >= 2);                                                                                                   // the X and the tap area (Window: the strips round the floating window)
+            save(md == Mode::Split ? "cam-main-split" : "cam-main-window", cc, bg);
+        }
         { Model en = mk(Mode::Energy, true, false); en.energy_shown = true; en.energy_tabs = {"Energy", "Charging", "Trips", "Settings"};
           Menu em(W, H); Canvas ec(W, H); em.noteActivity(t); em.render(ec, en, t);
           const UiButton* mn = findBtn(em, ID_PANE_MIN); CHECK(mn != nullptr && em.activate(ID_PANE_MIN, en).kind == Intent::PaneMin);        // the full Energy page can go back to the window / pane
           const UiButton* t0 = findBtn(em, ID_ETAB0); const UiButton* t3 = findBtn(em, ID_ETAB0 + 3);
-          CHECK(mn && t0 && t3 && t3->rect.x + t3->rect.w <= mn->rect.x && mn->rect.x + mn->rect.w <= W);               // the tabs do not run under it
+          CHECK(mn && t0 && t3 && mn->rect.x + mn->rect.w <= W / 4 && mn->rect.y + mn->rect.h <= t0->rect.y && t3->rect.x + t3->rect.w <= W);   // the X is at the left of the header, above the tabs
           save("energy-page-min", ec, bg); }
     }
     // ---- the gate countdown prompt ----
@@ -642,8 +665,9 @@ int main(int argc, char** argv) {
             if (!rb) continue;
             const int top = rb->rect.y + (int)std::lround(10.0 * H / 720);                         // each row draws a small coloured bar at its left, 10 px below its top
             auto px = [&](int x, int y, int k) { return c_at(tc, x, y, k); };
-            const bool barHere = std::abs(px(mg + 3, top + 4, 0) - px(mg - 8, top + 4, 0)) + std::abs(px(mg + 3, top + 4, 1) - px(mg - 8, top + 4, 1)) + std::abs(px(mg + 3, top + 4, 2) - px(mg - 8, top + 4, 2)) > 30;
-            const bool barNotAbove = std::abs(px(mg + 3, top - 8, 0) - px(mg - 8, top - 8, 0)) + std::abs(px(mg + 3, top - 8, 1) - px(mg - 8, top - 8, 1)) + std::abs(px(mg + 3, top - 8, 2) - px(mg - 8, top - 8, 2)) < 12;
+            const int bx = mg + (int)std::lround(8.0 * H / 720);                                       // (the bar sits inside the row's card)
+            const bool barHere = std::abs(px(bx + 2, top + 4, 0) - px(bx - 4, top + 4, 0)) + std::abs(px(bx + 2, top + 4, 1) - px(bx - 4, top + 4, 1)) + std::abs(px(bx + 2, top + 4, 2) - px(bx - 4, top + 4, 2)) > 30;
+            const bool barNotAbove = std::abs(px(bx + 2, top - 8, 0) - px(bx - 4, top - 8, 0)) + std::abs(px(bx + 2, top - 8, 1) - px(bx - 4, top - 8, 1)) + std::abs(px(bx + 2, top - 8, 2) - px(bx - 4, top - 8, 2)) < 12;
             CHECK(barHere && barNotAbove);
         }
     }
@@ -764,7 +788,7 @@ int main(int argc, char** argv) {
           CHECK(!findBtn(rm, ID_MEDIA_PLAY) && !findBtn(rm, ID_MEDIA_PREV)); }
         // the Radio quick link in the pill opens the page (like the Energy bolt); the page shows the stations as two columns of buttons, pages, and a Nearby button; everything fits the window
         {
-            Menu rm(W, H); Canvas rc(W, H); Model s = radioModel(Mode::Pip, 2); s.radio_pages = 3; s.radio_page = 1;
+            Menu rm(W, H); Canvas rc(W, H); Model s = radioModel(Mode::Pip, 2); s.radio_page = 1; for (int i = 3; i < 100; ++i) s.radio_rows.push_back({"Filler " + std::to_string(i), false});
             rm.hide(); rm.open(); rm.render(rc, s, t);
             CHECK(findBtn(rm, ID_RADIO_OPEN)); Intent o = rm.activate(ID_RADIO_OPEN, s); CHECK(o.kind == Intent::OpenRadio && rm.screen() == Screen::Radio);
             rm.render(rc, s, t + 2); save("radio-page", rc, bg);
@@ -772,21 +796,42 @@ int main(int argc, char** argv) {
                 const UiButton* b = findBtn(rm, id); CHECK(b != nullptr);
                 if (b) CHECK(b->rect.x >= 0 && b->rect.y >= 0 && b->rect.x + b->rect.w <= W && b->rect.y + b->rect.h <= H);
             }
-            CHECK(!findBtn(rm, ID_RADIO_ROW0 + 3));                                                                  // only the three stations given
-            Intent p0 = rm.activate(ID_RADIO_ROW0 + 1, s); CHECK(p0.kind == Intent::RadioPlayRow && p0.i == 1);
+            int per = 0; while (findBtn(rm, ID_RADIO_ROW0 + per)) ++per;
+            CHECK(per >= 6 && per % 2 == 0 && per < 100);                                                            // as many as fit the page, in pairs, the rest on other pages
+            Intent p0 = rm.activate(ID_RADIO_ROW0 + 1, s); CHECK(p0.kind == Intent::RadioPlayRow && p0.i == per + 1);   // page 2: an index into the whole list
             Intent pp = rm.activate(ID_RADIO_PAGE_PREV, s); CHECK(pp.kind == Intent::RadioPage && pp.i == 0);
             Intent pn = rm.activate(ID_RADIO_PAGE_NEXT, s); CHECK(pn.kind == Intent::RadioPage && pn.i == 2);
             Intent nb = rm.activate(ID_RADIO_NEARBY, s); CHECK(nb.kind == Intent::RadioNearby);
             Intent tg = rm.activate(ID_MEDIA_PLAY, s); CHECK(tg.kind == Intent::RadioToggle);
             Intent bk = rm.activate(ID_BACK, s); CHECK(rm.screen() == Screen::Hidden);                             // back leaves the page
-            // a full page of twelve stations (two columns of six) still fits, in two columns, with the names inside the buttons; an empty list says what to do instead of showing nothing
-            Model five = s; five.radio_pages = 1; five.radio_page = 0; five.radio_rows.clear(); for (int i = 0; i < kRadioPerPage; ++i) five.radio_rows.push_back({"Station " + std::to_string(i) + (i == 3 ? " with a rather long name that must be cut" : ""), i == 0});
+            // a short list of eight stations fits, in two columns, with the names inside the buttons; an empty list says what to do instead of showing nothing
+            Model five = s; five.radio_page = 0; five.radio_rows.clear(); for (int i = 0; i < 8; ++i) five.radio_rows.push_back({"Station " + std::to_string(i) + (i == 3 ? " with a rather long name that must be cut" : ""), i == 0});
             Menu m5(W, H); Canvas c5(W, H); m5.hide(); m5.open(); m5.render(c5, five, t); m5.activate(ID_RADIO_OPEN, five); m5.render(c5, five, t + 3);
-            for (int i = 0; i < kRadioPerPage; ++i) { const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + i); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H - 40 && b->rect.x >= 0 && b->rect.x + b->rect.w <= W); }
+            for (int i = 0; i < 8; ++i) { const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + i); CHECK(b != nullptr); if (b) CHECK(b->rect.y + b->rect.h <= H - 40 && b->rect.x >= 0 && b->rect.x + b->rect.w <= W); }
             { const UiButton* a = findBtn(m5, ID_RADIO_ROW0); const UiButton* b = findBtn(m5, ID_RADIO_ROW0 + 1); const UiButton* c2 = findBtn(m5, ID_RADIO_ROW0 + 2);
               CHECK(a && b && c2 && a->rect.y == b->rect.y && b->rect.x > a->rect.x + a->rect.w - 1 && c2->rect.x == a->rect.x && c2->rect.y > a->rect.y); }              // two columns, filled row by row
             CHECK(!findBtn(m5, ID_RADIO_PAGE_NEXT)); save("radio-page-five", c5, bg);
-            Model none = s; none.radio_rows.clear(); none.radio_pages = 1; none.radio_has_station = false; none.radio_name.clear();
+            {   // a station button shows its logo (station-<slug>.png in the art dir) in the tile at its left
+                char tmpl[] = "/tmp/menu-art-XXXXXX"; const std::string dir = mkdtemp(tmpl);
+                CHECK(writePng(dir + "/" + stationArtName("Station 1") + ".png", 64, 64, 255, 0, 0));
+                setArtDir(dir); Canvas ca(W, H); m5.render(ca, five, t + 6); setArtDir("");
+                const UiButton* b1 = findBtn(m5, ID_RADIO_ROW0 + 1); const UiButton* b2 = findBtn(m5, ID_RADIO_ROW0 + 2);
+                auto px = [&](const UiButton* b) { const uint8_t* q = ca.data() + ((size_t)(b->rect.y + b->rect.h / 2) * W + b->rect.x + b->rect.h * 3 / 4) * 4; return q[0] > 200 && q[1] < 80 && q[2] < 80; };
+                CHECK(b1 && b2 && px(b1) && !px(b2));
+                (void)!system(("rm -rf " + dir).c_str());
+            }
+            {   // Split: the station list sits in the main picture's area, the bar and the other panes stay; the bar's tiles close it, Back closes it
+                Model ra = five; ra.radio_area = {0, 0, W, H * 2 / 3};
+                Menu mr(W, H); Canvas cr(W, H); mr.setScreen(Screen::Radio); mr.noteActivity(t); mr.render(cr, ra, t);
+                bool in = true; for (int i = 0; i < 8; ++i) { const UiButton* b = findBtn(mr, ID_RADIO_ROW0 + i); in = in && b && b->rect.y >= 0 && b->rect.y + b->rect.h <= ra.radio_area.h && b->rect.x >= 0 && b->rect.x + b->rect.w <= W; }
+                save("radio-split-list", cr, bg);
+                CHECK(in && findBtn(mr, ID_BACK) && findBtn(mr, ID_MODE_AA) && mr.barRect().w > 0 && alphaAt(cr, W / 2, ra.radio_area.h / 2) == 255);
+                Intent q = mr.activate(ID_RADIO_ROW0 + 1, ra); CHECK(q.kind == Intent::RadioPlayRow && mr.screen() == Screen::Radio);
+                q = mr.activate(ID_MODE_AA, ra); CHECK(q.kind == Intent::SetMode && mr.screen() != Screen::Radio);
+                mr.setScreen(Screen::Radio); mr.render(cr, ra, t + 1); mr.activate(ID_BACK, ra); CHECK(mr.screen() == Screen::Hidden);
+                mr.setScreen(Screen::Radio); mr.render(cr, ra, t + 2); mr.activate(ID_RADIO_OPEN, ra); CHECK(mr.screen() == Screen::Home);
+            }
+            Model none = s; none.radio_rows.clear(); none.radio_has_station = false; none.radio_name.clear();
             Menu m0(W, H); Canvas c0(W, H); m0.hide(); m0.open(); m0.render(c0, none, t); m0.activate(ID_RADIO_OPEN, none); m0.render(c0, none, t + 4);
             CHECK(!findBtn(m0, ID_RADIO_ROW0) && findBtn(m0, ID_RADIO_NEARBY)); (void)bk;
         }

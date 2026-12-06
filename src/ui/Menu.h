@@ -21,7 +21,6 @@
 
 namespace ui {
 
-constexpr int kRadioPerPage = 12;         // the Radio page: two columns of six station buttons
 
 enum Id : int {
     ID_NONE = 0, ID_HANDLE, ID_PRECOND,
@@ -33,8 +32,8 @@ enum Id : int {
     ID_SPLIT_169, ID_SPLIT_33, ID_SPLIT_50, ID_SPLIT_67,
     ID_ZONE_EDIT, ID_ZONE_RESET, ID_ZONE_CANCEL, ID_ZONE_SAVE, ID_ZONE_CANVAS,
     ID_PANE_MAX, ID_PANE_CLOSE, ID_PANE_PIP,
-    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane                     // window buttons inside the camera pane
-    ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE,   // full-screen camera bar
+    ID_PANE_MAX_E, ID_PANE_MAX_R, ID_PANE_MAX_C, ID_PANE_MIN,                   // maximize one panel of the pane (a tap on it does the same) / back from the full Energy page to the window or pane                     // window buttons inside the camera pane
+    ID_CAM_FIT, ID_CAM_MIRROR, ID_CAM_FLIP, ID_CAM_RESET, ID_CAM_ZONE, ID_CAM_MIN,   // full-screen camera bar
     ID_DBG_GEAR_T = 100, ID_DBG_GEAR_P, ID_DBG_GEAR_R, ID_DBG_GEAR_D,    // Debug page (bench/test builds only): simulated gear
     ID_DBG_DRV_T = 110, ID_DBG_DRV_PARKED, ID_DBG_DRV_MOVING,           // bench/test builds only: simulated driving status
     ID_DBG_NIGHT_T = 120, ID_DBG_NIGHT_DAY, ID_DBG_NIGHT_NIGHT,         // night mode sent to the phone
@@ -51,7 +50,7 @@ enum Id : int {
     ID_EXP_SPLITCOVER_OFF = 174, ID_EXP_SPLITCOVER_ON,                  // Experimental: the camera fills its Split pane (no letterbox)                      // Experimental: bar wakes only from the top-centre band                                 // Settings: GPS source                      // Experimental: home Wi-Fi link kept up while driving                            // Experimental: hardware video decode
     ID_CONNECTIONS = 178,                                               // Settings header: open Screen::Connections
     ID_BT_FORGET0 = 180,                                                // Connections: "Forget" on bonded phone row 0..3 (two taps within 3 s)
-    ID_TRIP_ROW0 = 210, ID_TRIP_ROW5 = 215, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
+    ID_TRIP_ROW0 = 1100, ID_TRIP_ROWMAX = 1163, ID_TRIP_PREV = 217, ID_TRIP_NEXT = 218, ID_TRIP_BACK = 219,   // Energy page > Trips tab: six list rows, paging, back from a detail
     ID_ETAB0 = 200,                                                     // Energy page tabs: ID_ETAB0 .. ID_ETAB0+3
     ID_OBD_OPEN = 190, ID_OBD_SCAN, ID_OBD_FORGET,                      // Settings: OBD adapter page (Bluetooth pairing)
     ID_OBD_DEV0 = 195,                                                  // ... ID_OBD_DEV0+4: the devices found by the scan
@@ -64,8 +63,8 @@ enum Id : int {
     ID_RADIO_OPEN = 450, ID_RADIO_NEARBY, ID_RADIO_PAGE_PREV, ID_RADIO_PAGE_NEXT,   // internet radio: pane controls and page
     ID_RADIO_LIST = 458,  /* no visible button: a hit area over the station tile opens the Radio page */ ID_PHONES_FORGET = 460, ID_SPLIT_83 = 459,
     ID_MEDIA_PREV = 462, ID_MEDIA_PLAY, ID_MEDIA_NEXT, ID_MEDIA_SWITCH,   // the transport of whichever source plays (pane, Radio page, Drive tab); Switch = to the other source: a radio icon while the phone plays, a phone icon while the radio does                        // the pane's "List" button (opens the Radio page), Settings: forget paired phones
-    ID_DOOR_CANCEL = 490, ID_DOOR_TOGGLE = 491, ID_DOOR_SKIP = 492,                                              // the gate / garage countdown prompt: Cancel
-    ID_RADIO_ROW0 = 470, ID_RADIO_ROW11 = 481,                          // Radio page: one button per station of the page (ID_RADIO_ROW0 + i)
+    ID_DOOR_CANCEL = 490, ID_DOOR_TOGGLE = 491, ID_DOOR_SKIP = 492, ID_DOOR_DISMISS = 493,                                              // the gate / garage countdown prompt: Cancel
+    ID_RADIO_ROW0 = 1000, ID_RADIO_ROWMAX = 1063,                       // Radio page: one button per station of the page (ID_RADIO_ROW0 + i; up to 64 fit)
     ID_BT_RESET = 184,                                                  // Connections: Reset Bluetooth (two taps within 3 s)
 };
 
@@ -101,9 +100,9 @@ struct Model {
     double wh_avg = 0;                    // the graph's average line (Wh/mi), 0 = none
     // Energy page > Trips tab. List mode: trip_rows (this page of the list, newest first, the live trip/charge on top) + paging. Detail mode: trip_detail with the stats
     // in energy_rows and, if the record has a GPS track, trip_track (lat, lon pairs, at most ~300) for the mini-map.
-    struct TripRow { std::string title, summary; int kind = 0; int level = 0; };   // kind 0 trip, 1 charge; level 0 normal, 1 live (accent), 2 flagged (warm)
+    struct TripRow { std::string title, summary; int kind = 0; int level = 0; std::vector<std::string> cols; };   // cols: the same record as aligned columns (type, when, distance / energy, efficiency / peak, battery)   // kind 0 trip, 1 charge; level 0 normal, 1 live (accent), 2 flagged (warm)
     std::vector<TripRow> trip_rows;
-    int trip_page = 0, trip_pages = 1;
+    int trip_page = 0;                    // the page asked for: trip_rows is the whole list, the page lays itself out (rows that fit) and clamps this
     bool trip_detail = false;
     std::string trip_map_note;            // a trip's detail has no map: why ("No GPS track for this trip", "Map appears when the trip ends"); the map's place is kept so the layout never jumps
     std::vector<std::pair<double, double>> trip_track;
@@ -141,6 +140,7 @@ struct Model {
     bool wifi_show = false;
     // Internet radio (config radio_enable): the pane controls, and the Radio page (Settings > Radio, or Max on the Radio pane)
     struct RadioRow { std::string name; bool playing = false; };
+    Rect radio_area;                      // Split: the station list takes the main picture's place in this rectangle (the other panes stay); empty = the Radio page is full screen
     bool viz_main = false;                // the visualiser is the main picture (instead of Android Auto)
     bool art_main = false;                // the art gallery is the main picture
     bool art_available = false;           // pictures are installed (gallery_dir): the gallery button shows
@@ -155,8 +155,8 @@ struct Model {
     bool phone_media = false; int pm_state = 0;               // pm_state: 2 playing, 3 paused
     std::string pm_song, pm_artist, pm_album;
     std::shared_ptr<const Bitmap> pm_art;                     // the cover, decoded (null = none)
-    std::vector<RadioRow> radio_rows;     // this page of the station list (at most kRadioPerPage)
-    int radio_page = 0, radio_pages = 1;
+    std::vector<RadioRow> radio_rows;     // the whole station list: the Radio page shows as many as fit (two columns), the pager walks the rest
+    int radio_page = 0;                   // the page asked for (the page lays itself out, so it clamps this)
     std::string status;                   // one-line status (debug page)
     std::string truck_line1, truck_line2; // what the truck reports right now (debug page readout)
     std::string stream_line;              // Debug readout, fourth line (audio streaming to the truck)
@@ -186,7 +186,7 @@ struct Intent {
                 SetCamFill, SetCamMirror, SetCamFlip, ResetCamView, OpenDebug, SetDbgGear, SetDbgDriving, SetDbgNight, SetPrecond, SysRestart, SysReboot, SysApplyUpdate, SetTheme, SetSplitDrag,
                 SetExpHdCalling, SetExpHwDecode, SetExpHomeWifi, SetGpsSource, SetExpWakeZone, SetExpSplitCover,
                 BtForget, BtReset,
-                ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, OpenRadio, MediaKey, RadioStep, PhoneSwitch, RadioToggle, RadioNearby, RadioPlayRow, RadioPage,
+                ForgetPhones, SetPane, PaneMin, DoorCancel, DoorToggle, DoorSkip, DoorDismiss, SetCamInset, CamMain, OpenRadio, MediaKey, RadioStep, PhoneSwitch, RadioToggle, RadioNearby, RadioPlayRow, RadioPage,
                 SetEnergyTab, SetTripPage, OpenTrip, TripBack, OpenObdPair, CloseObdPair, ObdScan, ObdPick, ObdForget,
                 OpenWifi, CloseWifi, WifiScan, WifiPick, WifiForget, WifiKeyCancel, WifiType, WifiBksp, WifiShift, WifiSym, WifiShow, WifiGo } kind = None;
     int i = 0;                            // mode / corner / size enum value, or bool; BtForget: index into Model::bt_phones
@@ -229,16 +229,22 @@ public:
     void openSettings() { screen_ = Screen::Settings; }
     void hide() { screen_ = Screen::Hidden; pressed_ = ID_NONE; }
     void setScreen(Screen s) { screen_ = s; }
-    bool barOpen(const Model& m) const { return screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
+    bool radioArea(const Model& m) const { return !is_sub_ && screen_ == Screen::Radio && !m.radio_area.empty(); }   // the Radio page shown inside the main picture's area
+    bool barOpen(const Model& m) const { return radioArea(m) || screen_ == Screen::Home || (screen_ == Screen::Hidden && (fullPage(m.mode) || awakeAt(now_))); }
     void drawEnergyPage(Canvas& c, const Model& m);
     Rect barRect() const { return bar_; }                        // the control bar panel from the last render (empty = not shown)
     int pageBottom() const { return page_bottom_; }              // Settings / Experimental / Debug: lowest content y of the last render (above the footer band)
     void drawEnergyPane(Canvas& c, const Model& m, const Rect& r, int radius, int flat = 0, bool four = false);   // flat: 1 = square bottom corners, 2 = square top corners (the inner edge of a stacked pane)   // compact Energy panel in a window / split pane
     void drawEnergyMain(Canvas& c, const Model& m);                     // the Energy tab (the single-page design)
     void energyHeader(Canvas& c, const Model& m, int hdr, int charging = -1);   // icon, title, state, rule
-    int energyTop(const Model& m) const;                                // top of the content under the header / tab strip
+    int energyTop(const Model& m) const;                         // top of the content under the header / tab strip
+    int tripRowH() const { return G(46, 38); }
+    void layoutTrips(const Model& m);                            // how many trips fit the list (tp_*), with the now-playing strip below it when music plays
+    bool stripShownOn(const Model& m) const { return (m.phone_media || m.radio_phase != 0) && !m.trip_detail; }   // the now-playing strip above the footer (Drive, Charging, Trips, Radio)
+    int tp_first_ = 0, tp_page_ = 0, tp_pages_ = 1, tp_per_ = 6;              // the Trips list as laid out last: its first record, page, page count
     void drawToast(Canvas& c, const Model& m);                          // event toast (non-interactive)
     void drawDoorWidget(Canvas& c, const Model& m, const Rect& r);
+    void drawCameraZone(Canvas& c, const Model& m, int radius, int flat);
     void drawDoorStrip(Canvas& c, const Model& m, const Rect& r, int radius);   // the window's thin version: name and state at the left, the button (see build()) at the right
     static bool combo(const Model& m) { return m.mode == Mode::Split && m.pane_energy && m.pane_radio; }
     void drawRadioPane(Canvas& c, const Model& m0, const Rect& r, int radius, int flat = 0);
@@ -251,7 +257,7 @@ public:
     Bitmap cover_; const Bitmap* cover_src_ = nullptr; int cover_w_ = 0, cover_h_ = 0;   // the cover scaled for the last tile drawn
 
     struct RadioWin { Rect tile, text, btns; };                         // the floating window with the radio: logo tile at the left, name / title / buttons in a column beside it
-    RadioWin radioWinGeom(const Rect& r) const;
+    RadioWin radioWinGeom(const Rect& r, bool group = false) const;
     void drawStationTile(Canvas& c, const std::string& key, const Rect& t, int pad, Color blank);
     int stationTileW(int buttonH) const { return (buttonH - S(12)) * 3 / 2; }                 // every station button's tile is this wide, logo or not
     void drawRadioTile(Canvas& c, const Model& m, const Rect& t);       // the station logo (or a radio icon) with the status badge over it: the same width whatever the status says
@@ -293,6 +299,9 @@ private:
     std::vector<std::pair<Rect, std::string>> labels_;
     std::vector<UiButton> buttons_;
     // zone editor draft (output px)
+    int rp_first_ = 0, rp_page_ = 0, rp_pages_ = 1;               // the Radio page as laid out last: its first station, its page, the page count
+    bool is_sub_ = false;                                       // the Menu inside rsub_: a full page of its own size, never an area again
+    std::shared_ptr<Menu> rsub_;                                // renders the Radio page at the size of Model::radio_area
     bool zone_from_settings_ = true;                            // where Cancel/Save return to (Settings page, or the camera bar)
     bool zone_has_ = false; int zx0_ = 0, zy0_ = 0, zx1_ = 0, zy1_ = 0, ax_ = 0, ay_ = 0;
 };

@@ -62,29 +62,32 @@ int main(int argc, char** argv) {
             return true; });
         ui->setTripView(tv); wait(1200);
     }
+    int per = 0;
     {   // page 1: the live trip and charge first, accented; six rows; paging forward only
         Model m = ui->modelSnapshot();
-        CHECK(m.trip_rows.size() == 6 && m.trip_page == 0 && m.trip_pages == 3 && !m.trip_detail);
+        per = (int)m.trip_rows.size(); CHECK(per >= 6 && m.trip_page == 0 && m.trip_pages == (14 + per - 1) / per && !m.trip_detail && m.trip_rows[0].cols.size() == 5);
         CHECK(m.trip_rows[0].level == 1 && m.trip_rows[0].title == "Trip  Now" && m.trip_rows[0].kind == 0);
         CHECK(m.trip_rows[1].level == 1 && m.trip_rows[1].title == "Charge  Now" && m.trip_rows[1].kind == 1 && m.trip_rows[1].summary.find("+31.2 kWh") == 0);
         CHECK(m.trip_rows[2].title.rfind("Trip  ", 0) == 0 && m.trip_rows[2].title.find("Now") == std::string::npos && m.trip_rows[2].summary.find("mi") != std::string::npos);
         CHECK(m.trip_rows[2].summary.find("mi/kWh") != std::string::npos && m.trip_rows[2].summary.find("\xe2\x86\x92") != std::string::npos);        // distance, efficiency, battery change
         CHECK(m.energy_big_a_label == "Distance  (this trip)" && m.energy_big_a == "2.0 mi" && m.energy_big_b_label == "Efficiency" && m.energy_big_b.find(" mi/kWh") != std::string::npos);
         CHECK(m.energy_link == "14 records");
-        CHECK(ui->buttonRect(ID_TRIP_ROW0).w > 0 && ui->buttonRect(ID_TRIP_ROW5).w > 0 && ui->buttonRect(ID_TRIP_NEXT).w > 0 && ui->buttonRect(ID_TRIP_PREV).w > 0);
+        CHECK(ui->buttonRect(ID_TRIP_ROW0).w > 0 && ui->buttonRect(ID_TRIP_ROW0 + per - 1).w > 0 && ui->buttonRect(ID_TRIP_NEXT).w > 0 && ui->buttonRect(ID_TRIP_PREV).w > 0);
         const Rect r0 = ui->buttonRect(ID_TRIP_ROW0), r1 = ui->buttonRect(ID_TRIP_ROW0 + 1), nx = ui->buttonRect(ID_TRIP_NEXT); const int strip = 0;
         CHECK(r1.y >= r0.y + r0.h && r0.x + r0.w <= 1280 - strip && nx.y + nx.h <= 720);                  // rows stack, stay left of the pill, buttons are on screen
     }
     {   // paging
         tap(*ui, ID_TRIP_PREV); CHECK(ui->modelSnapshot().trip_page == 0);                                // disabled at the start
-        tap(*ui, ID_TRIP_NEXT); Model m = ui->modelSnapshot(); CHECK(m.trip_page == 1 && m.trip_rows.size() == 6);
-        tap(*ui, ID_TRIP_NEXT); m = ui->modelSnapshot(); CHECK(m.trip_page == 2 && m.trip_rows.size() == 2);   // 14 = 6 + 6 + 2
-        tap(*ui, ID_TRIP_NEXT); CHECK(ui->modelSnapshot().trip_page == 2);                                // disabled at the end
-        CHECK(ui->buttonRect(ID_TRIP_ROW0 + 2).w == 0);                                                    // only two rows on the last page
-        tap(*ui, ID_TRIP_PREV); tap(*ui, ID_TRIP_PREV); CHECK(ui->modelSnapshot().trip_page == 0);
+        const int pages = (14 + per - 1) / per, last = 14 - (pages - 1) * per;                              // the rows per page depend on the window; 14 records
+        for (int p = 1; p < pages; ++p) tap(*ui, ID_TRIP_NEXT);
+        Model m = ui->modelSnapshot(); CHECK(m.trip_page == pages - 1 && (int)m.trip_rows.size() == last);
+        tap(*ui, ID_TRIP_NEXT); CHECK(ui->modelSnapshot().trip_page == pages - 1);                          // disabled at the end
+        CHECK(ui->buttonRect(ID_TRIP_ROW0 + last).w == 0);                                                  // only `last` rows on the last page
+        for (int p = 1; p < pages; ++p) tap(*ui, ID_TRIP_PREV);
+        CHECK(ui->modelSnapshot().trip_page == 0);
     }
     {   // detail of a finished trip with a GPS track
-        tap(*ui, ID_TRIP_NEXT); tap(*ui, ID_TRIP_ROW0);                                                    // page 2, first row: 2 live + 4 finished are above it -> item 6 = recent[4]
+        tap(*ui, ID_TRIP_NEXT); tap(*ui, ID_TRIP_ROW0);                                                    // page 2, first row
         Model m = ui->modelSnapshot(); CHECK(m.trip_detail && m.trip_rows.empty());
         CHECK(ui->buttonRect(ID_TRIP_BACK).w > 0 && ui->buttonRect(ID_TRIP_ROW0).w == 0 && ui->buttonRect(ID_TRIP_NEXT).w == 0);
         tap(*ui, ID_TRIP_BACK); m = ui->modelSnapshot(); CHECK(!m.trip_detail && m.trip_page == 1);     // back keeps the page
@@ -129,10 +132,10 @@ int main(int argc, char** argv) {
         tap(*ui, ID_TRIP_ROW0 + 2); CHECK(ui->modelSnapshot().trip_detail);
         for (int i = 0; i < 3; ++i) { ui->setTripView(tv); wait(400); }
         CHECK(ui->modelSnapshot().trip_detail);
-        tap(*ui, ID_ETAB0); tap(*ui, ID_ETAB0 + 2); Model m = ui->modelSnapshot(); CHECK(!m.trip_detail && m.trip_page == 0 && m.trip_rows.size() == 6);
+        tap(*ui, ID_ETAB0); tap(*ui, ID_ETAB0 + 2); Model m = ui->modelSnapshot(); CHECK(!m.trip_detail && m.trip_page == 0 && m.trip_rows.size() == (size_t)std::min(per, 13));
         // the live trip ends: its record moves into the finished list and the live rows disappear
         trip::TripView done = tv; done.trip_open = done.charge_open = false; trip::Record fin = tv.cur_trip; fin.end_reason = "parked"; fin.seq = 13; done.recent.insert(done.recent.begin(), fin);
-        ui->setTripView(done); wait(1100); m = ui->modelSnapshot(); CHECK(m.trip_rows.size() == 6 && m.trip_rows[0].level == 0 && m.energy_big_a_label == "Distance  (last trip)" && m.energy_link == "13 records");
+        ui->setTripView(done); wait(1100); m = ui->modelSnapshot(); CHECK(m.trip_rows.size() == (size_t)std::min(per, 13) && m.trip_rows[0].level == 0 && m.energy_big_a_label == "Distance  (last trip)" && m.energy_link == "13 records");
         if (shots) for (int W : {1920, 1280}) for (int light = 0; light < 2; ++light) { ui->setTripView(tv); wait(1100); Model sm = ui->modelSnapshot(); sm.light = light; sm.build = "aa-bridge test"; const int H = W * 9 / 16; Menu mn(W, H); Canvas c(W, H); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-list-" + std::to_string(W) + (light ? "-light" : "-dark") + ".ppm", c); }
     }
     ui->stop();

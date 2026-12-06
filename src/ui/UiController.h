@@ -213,7 +213,7 @@ private:
     struct RadioRow { std::string name, url; };
     std::shared_ptr<MediaControl> media_; unsigned media_serial_ = 0;
     bool art_ok_ = false, art_main_ = false; std::string art_caption_;   // the art gallery: pictures installed; it is the main picture; the caption last given to the badge
-    bool viz_ok_ = false, viz_main_ = false; Rect viz_rect_; std::vector<uint8_t> viz_frame_; std::array<int, 4> viz_win_{}; int64_t viz_rate_ms_ = 0;   // the visualiser: clips installed; the full output frame the clip is placed into; the window it fills
+    bool viz_ok_ = false, viz_main_ = false; Rect viz_rect_, radio_area_; std::vector<uint8_t> viz_frame_; std::array<int, 4> viz_win_{}; int64_t viz_rate_ms_ = 0;   // the visualiser: clips installed; the full output frame the clip is placed into; the window it fills
     void vizSyncLocked();                                  // start / stop / resize the clip player to match the mode and the window
     std::function<float()> tempo_; int tempo_shown_ = -1; int64_t tempo_ms_ = 0; std::function<std::string()> stream_; std::string stream_text_;      // Debug page tempo readout and when it was last sampled
     std::shared_ptr<AudioLevels> audio_; bool viz_active_ = false; std::atomic<bool> viz_fast_{false}; int64_t viz_ms_ = 0; float viz_lvl_[kBands] = {}, viz_peak_[kBands] = {};      // the pane visualiser: the truck audio's spectrum, redrawn at 30 Hz while it moves
@@ -250,6 +250,7 @@ private:
     Prefs prefs_;
     std::atomic<int> pane_pref_{-1};      // prefs_.pane_content, mirrored so paneContent() needs no lock (it is read from const helpers on any thread)
     Mode mode_ = Mode::FullCam, prev_mode_ = Mode::FullCam;
+    bool cam_main_ = false; Mode cam_main_mode_ = Mode::Split;   // the camera shows on the main picture of the window / split (a tap on its inset); it ends when the mode changes or the panel goes
     Mode pane_return_ = Mode::Split;     // where the Energy page's minimize button goes back to: the window / split it was opened from
     bool ptap_ = false; int ptap_x_ = 0, ptap_y_ = 0;   // a press on a panel pane that has not moved yet: lifting the finger there maximizes the panel
     void paneTapLocked(int ox, int oy, int action);
@@ -295,6 +296,8 @@ private:
     void parkSyncTickLocked(int64_t now);
     bool door_have_ = false; std::string door_near_name_, door_near_state_; int door_near_ft_ = 0; std::string door_near_auto_, door_near_label_; int64_t door_auto_hold_until_ms_ = 0; int64_t door_busy_until_ms_ = 0; bool door_busy_shown_ = false;
     // The door service's link (see doorSocketOpen): the bridge listens, aa-bridge-door connects and stays connected. Loop thread owns the descriptors; all of it is under m_.
+    std::string door_hidden_name_;                         // Split: the door whose card was dismissed to show the camera (cleared when no door is near)
+    CropPx camera_view_crop_;                              // the camera frame's crop for the full picture (safe zone and zoom), for the inset
     int door_listen_fd_ = -1, door_fd_ = -1; std::string door_rx_; bool door_in_have_ = false; std::string door_in_name_, door_in_label_, door_in_state_, door_in_auto_; int door_in_ft_ = 0; int64_t door_in_ms_ = 0;
     int64_t door_fix_ms_ = 0;                               // when the truck's position was last pushed to the door service
     void doorFixTickLocked(int64_t now);
