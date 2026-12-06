@@ -252,18 +252,6 @@ public:
         if (mine) { log("control vehicle->phone id=19: the answer to our own focus request (state " + std::to_string(focusType(b)) + "), not forwarded"); return; }
         log("control vehicle->phone id=" + std::to_string(id) + " len=" + std::to_string(b.size()) + (f ? "" : " (no phone session: dropped)")); if (f) f(id, b); }
 
-    // One line for the Debug page: what is streaming to the truck and how fast. Keeps the previous sample for the rate, so call it from one place (about once a second).
-    std::string streamLine() {
-        long m, g, r; bool am, ag, radio, mic;
-        { std::lock_guard<std::mutex> l(m_); m = bytes_in_[MEDIA]; g = bytes_in_[GUIDANCE]; r = radio_bytes_; am = active_[MEDIA]; ag = active_[GUIDANCE]; radio = radio_active_; mic = mic_active_; }
-        const auto now = std::chrono::steady_clock::now(); const double dt = std::chrono::duration<double>(now - rate_t_).count(); double km = 0, kg = 0;
-        if (rate_t_.time_since_epoch().count() != 0 && dt > 0.2) { km = ((radio ? r - rate_r_ : m - rate_m_)) / dt / 1000.0; kg = (g - rate_g_) / dt / 1000.0; }
-        rate_t_ = now; rate_m_ = m; rate_g_ = g; rate_r_ = r;
-        std::ostringstream o; o << std::fixed << std::setprecision(0);
-        o << "Audio " << (radio ? "radio" : am ? "phone" : "none");
-        if (radio || am) o << " 48 kHz stereo " << km << " kB/s"; if (radio && am) o << " (phone held)";
-        o << "   Guidance " << (ag ? std::to_string((int)std::lround(kg)) + " kB/s" : std::string("idle")) << "   Mic " << (mic ? "open" : "off");
-        return o.str(); }
     long bytesIn(int s) const { std::lock_guard<std::mutex> l(m_); return bytes_in_[s]; }
     long micBytes() const { std::lock_guard<std::mutex> l(m_); return mic_bytes_; }
     long phoneGoneCount() const { std::lock_guard<std::mutex> l(m_); return phone_gone_; }

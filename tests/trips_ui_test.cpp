@@ -17,7 +17,7 @@ static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 static void wait(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 static void put(const std::string& p, const std::string& s) { std::ofstream f(p, std::ios::binary); f << s; }
-static void tap(UiController& ui, int id) { const Rect r = ui.buttonRect(id); if (r.w <= 0) return; const int x = r.x + r.w / 2, y = r.y + r.h / 2; ui.onTouch(x, y, 0); wait(120); ui.onTouch(x, y, 1); wait(350); }
+static void tap(UiController& ui, int id) { const Rect r = ui.buttonRect(id); if (r.w <= 0) return; const int x = r.x + r.w / 2, y = r.y + r.h / 2; ui.onTouch(x, y, 0); wait(20); ui.onTouch(x, y, 1); wait(40); }
 static void dump(const std::string& path, Canvas& c) { FILE* f = fopen(path.c_str(), "wb"); if (!f) return; fprintf(f, "P6\n%d %d\n255\n", c.w(), c.h()); for (int i = 0; i < c.w() * c.h(); ++i) fwrite(c.data() + i * 4, 1, 3, f); fclose(f); }
 static const Model::EnergyRow* row(const Model& m, const std::string& label) { for (const auto& r : m.energy_rows) if (r.label == label) return &r; return nullptr; }
 
