@@ -149,7 +149,7 @@ inline Layout shifted(Layout L, int dx, int dy) {
 
 // Top-centre control bar (design "combined", identical at every geometry: 52 px tiles are a touch-target size, not a layout size).
 // Panel: 1 px border + 6 px padding, tiles 52x52 with 4 px gaps, group separators 1 px wide with 6 px margins. Top edge 12 px below the window top.
-constexpr int kBarTile = 52, kBarPad = 6, kBarGap = 4, kBarSepMargin = 6, kBarTop = 12, kBarMaxTiles = 8, kBarMaxSeps = 2;
+constexpr int kBarTile = 52, kBarPad = 6, kBarGap = 4, kBarSepMargin = 6, kBarTop = 12, kBarMaxTiles = 9, kBarMaxSeps = 2;
 inline int barWidth(int tiles, int seps) { return 2 + 2 * kBarPad + kBarTile * tiles + (1 + 2 * kBarSepMargin) * seps + kBarGap * (tiles + seps - 1); }
 inline int barHeight() { return kBarTile + 2 * kBarPad + 2; }
 // Fixed region (output px) the control bar always lies in, so the small overlay layer that carries it over live Android Auto never needs renegotiation.

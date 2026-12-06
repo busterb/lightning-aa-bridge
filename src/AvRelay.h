@@ -23,13 +23,16 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 #include <cmath>
 #include "ui/AudioLevels.h"
+#include "ui/Bpm.h"
 
 class AvRelay {
 public:
@@ -80,6 +83,7 @@ public:
         log("phone gone: the vehicle keeps its audio streams, microphone and focus for " + std::to_string(grace / 1000) + " s (reconcile then)"); cv_.notify_all(); }
 
     // ---- phone -> vehicle
+    ui::BpmTracker& tempo() { return bpm_; }                                    // tempo of the same stream, folded into 60..120 (0 = no steady beat)
     ui::Spectrum& spectrum() { return spec_; }                                  // what the MEDIA stream sounds like (phone or radio), for the pane visualiser
     void phoneAudioStart(int s, int session) {
         // ORDER RULE: the vehicle must hold the phone's focus BEFORE a stream starts. A START that reaches Sync ahead of a deferred/held GAIN leaves
@@ -114,7 +118,7 @@ public:
         log("phone audio STOP stream " + std::to_string(s)); if (f) f(s); }
     void phoneAudioData(int s, uint64_t ts, const uint8_t* p, size_t n) {
         Data f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; held = s == MEDIA && radio_active_; if (held) radio_muted_ += n; else if (!f) ++no_truck_[s]; } }
-        if (s == MEDIA && !held) spec_.feed(p, n);
+        if (s == MEDIA && !held) { spec_.feed(p, n); bpm_.feed(p, n); }
         if (f && !held) f(s, ts, p, n); }
     void phoneMicRequest(bool open) {
         MicOpen f; bool want, same; { std::lock_guard<std::mutex> l(m_); f = t_mic_; wish_mic_ = open; want = open || call_mic_; same = (want == veh_mic_); if (f) veh_mic_ = want; }
@@ -167,11 +171,23 @@ public:
     // so it does not click. 100 = off. radioData is 48 kHz stereo s16le; it is the only thing here that touches the samples.
     void setRadioDuckPct(int pct) { std::lock_guard<std::mutex> l(m_); duck_pct_ = std::clamp(pct, 0, 100); }
     bool radioDucked() const { std::lock_guard<std::mutex> l(m_); return (voice_ || wish_mic_ || call_mic_) && duck_pct_ < 100; }
+    // One line for the Debug page: what is streaming to the truck and how fast. Keeps the previous sample for the rate, so call it from one place (about once a second).
+    std::string streamLine() {
+        long m, g, r; bool am, ag, radio, mic;
+        { std::lock_guard<std::mutex> l(m_); m = bytes_in_[MEDIA]; g = bytes_in_[GUIDANCE]; r = radio_bytes_; am = wish_active_[MEDIA]; ag = wish_active_[GUIDANCE]; radio = radio_active_; mic = wish_mic_ || call_mic_; }
+        const auto now = std::chrono::steady_clock::now(); const double dt = std::chrono::duration<double>(now - rate_t_).count(); double km = 0, kg = 0;
+        if (rate_t_.time_since_epoch().count() != 0 && dt > 0.2) { km = ((radio ? r - rate_r_ : m - rate_m_)) / dt / 1000.0; kg = (g - rate_g_) / dt / 1000.0; }
+        rate_t_ = now; rate_m_ = m; rate_g_ = g; rate_r_ = r;
+        std::ostringstream o; o << std::fixed << std::setprecision(0);
+        o << "Audio " << (radio ? "radio" : am ? "phone" : "none");
+        if (radio || am) o << " 48 kHz stereo " << km << " kB/s"; if (radio && am) o << " (phone held)";
+        o << "   Guidance " << (ag ? std::to_string((int)std::lround(kg)) + " kB/s" : std::string("idle")) << "   Mic " << (mic ? "open" : "off");
+        return o.str(); }
     void radioData(uint64_t ts, const uint8_t* p, size_t n) {
         Data f; float g, tgt; bool changed = false;
-        { std::lock_guard<std::mutex> l(m_); if (!radio_active_ || !veh_active_[MEDIA]) return; f = t_data_; g = duck_gain_; tgt = (voice_ || wish_mic_ || call_mic_) ? duck_pct_ / 100.0f : 1.0f;
+        { std::lock_guard<std::mutex> l(m_); if (!radio_active_ || !veh_active_[MEDIA]) return; radio_bytes_ += n; f = t_data_; g = duck_gain_; tgt = (voice_ || wish_mic_ || call_mic_) ? duck_pct_ / 100.0f : 1.0f;
           if ((tgt < 1.0f) != duck_on_) { duck_on_ = tgt < 1.0f; changed = true; } }
-        spec_.feed(p, n);
+        spec_.feed(p, n); bpm_.feed(p, n);
         if (changed) log(tgt < 1.0f ? "radio ducked for the voice session" : "radio back to full volume");
         if (!f) return;
         if (g == tgt && tgt == 1.0f) { f(MEDIA, ts, p, n); return; }
@@ -236,6 +252,18 @@ public:
         if (mine) { log("control vehicle->phone id=19: the answer to our own focus request (state " + std::to_string(focusType(b)) + "), not forwarded"); return; }
         log("control vehicle->phone id=" + std::to_string(id) + " len=" + std::to_string(b.size()) + (f ? "" : " (no phone session: dropped)")); if (f) f(id, b); }
 
+    // One line for the Debug page: what is streaming to the truck and how fast. Keeps the previous sample for the rate, so call it from one place (about once a second).
+    std::string streamLine() {
+        long m, g, r; bool am, ag, radio, mic;
+        { std::lock_guard<std::mutex> l(m_); m = bytes_in_[MEDIA]; g = bytes_in_[GUIDANCE]; r = radio_bytes_; am = active_[MEDIA]; ag = active_[GUIDANCE]; radio = radio_active_; mic = mic_active_; }
+        const auto now = std::chrono::steady_clock::now(); const double dt = std::chrono::duration<double>(now - rate_t_).count(); double km = 0, kg = 0;
+        if (rate_t_.time_since_epoch().count() != 0 && dt > 0.2) { km = ((radio ? r - rate_r_ : m - rate_m_)) / dt / 1000.0; kg = (g - rate_g_) / dt / 1000.0; }
+        rate_t_ = now; rate_m_ = m; rate_g_ = g; rate_r_ = r;
+        std::ostringstream o; o << std::fixed << std::setprecision(0);
+        o << "Audio " << (radio ? "radio" : am ? "phone" : "none");
+        if (radio || am) o << " 48 kHz stereo " << km << " kB/s"; if (radio && am) o << " (phone held)";
+        o << "   Guidance " << (ag ? std::to_string((int)std::lround(kg)) + " kB/s" : std::string("idle")) << "   Mic " << (mic ? "open" : "off");
+        return o.str(); }
     long bytesIn(int s) const { std::lock_guard<std::mutex> l(m_); return bytes_in_[s]; }
     long micBytes() const { std::lock_guard<std::mutex> l(m_); return mic_bytes_; }
     long phoneGoneCount() const { std::lock_guard<std::mutex> l(m_); return phone_gone_; }
@@ -303,7 +331,8 @@ private:
     }
     MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;
     bool radio_active_ = false, radio_started_truck_ = false, radio_focus_wait_ = false;   // radio_*: see radioStart/radioStop
-    ui::Spectrum spec_;
+    ui::Spectrum spec_; ui::BpmTracker bpm_;
+    std::chrono::steady_clock::time_point rate_t_{}; long rate_m_ = 0, rate_g_ = 0, rate_r_ = 0, radio_bytes_ = 0;   // streamLine(): the previous sample
     mutable std::mutex m_, lm_; std::condition_variable cv_; std::thread worker_; bool quit_ = false;
     int grace_ms_ = 45000, focus_hold_ms_ = 1500, focus_gap_ms_ = 1000, step_ms_ = 500;
     int64_t release_due_ms_ = 0, reconcile_due_ms_ = 0, last_focus_sent_ms_ = 0; std::string deferred_focus_;
