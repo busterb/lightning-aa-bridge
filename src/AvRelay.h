@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 #include <cmath>
+#include "ui/AudioLevels.h"
 
 class AvRelay {
 public:
@@ -79,6 +80,7 @@ public:
         log("phone gone: the vehicle keeps its audio streams, microphone and focus for " + std::to_string(grace / 1000) + " s (reconcile then)"); cv_.notify_all(); }
 
     // ---- phone -> vehicle
+    ui::Spectrum& spectrum() { return spec_; }                                  // what the MEDIA stream sounds like (phone or radio), for the pane visualiser
     void phoneAudioStart(int s, int session) {
         // ORDER RULE: the vehicle must hold the phone's focus BEFORE a stream starts. A START that reaches Sync ahead of a deferred/held GAIN leaves
         // a started stream it never plays (observed: silence after every lag-guard restart until Sync was rebooted). So any pending focus
@@ -112,6 +114,7 @@ public:
         log("phone audio STOP stream " + std::to_string(s)); if (f) f(s); }
     void phoneAudioData(int s, uint64_t ts, const uint8_t* p, size_t n) {
         Data f; bool held = false; { std::lock_guard<std::mutex> l(m_); f = t_data_; if (s >= 0 && s < kStreams) { bytes_in_[s] += n; held = s == MEDIA && radio_active_; if (held) radio_muted_ += n; else if (!f) ++no_truck_[s]; } }
+        if (s == MEDIA && !held) spec_.feed(p, n);
         if (f && !held) f(s, ts, p, n); }
     void phoneMicRequest(bool open) {
         MicOpen f; bool want, same; { std::lock_guard<std::mutex> l(m_); f = t_mic_; wish_mic_ = open; want = open || call_mic_; same = (want == veh_mic_); if (f) veh_mic_ = want; }
@@ -168,6 +171,7 @@ public:
         Data f; float g, tgt; bool changed = false;
         { std::lock_guard<std::mutex> l(m_); if (!radio_active_ || !veh_active_[MEDIA]) return; f = t_data_; g = duck_gain_; tgt = (voice_ || wish_mic_ || call_mic_) ? duck_pct_ / 100.0f : 1.0f;
           if ((tgt < 1.0f) != duck_on_) { duck_on_ = tgt < 1.0f; changed = true; } }
+        spec_.feed(p, n);
         if (changed) log(tgt < 1.0f ? "radio ducked for the voice session" : "radio back to full volume");
         if (!f) return;
         if (g == tgt && tgt == 1.0f) { f(MEDIA, ts, p, n); return; }
@@ -299,6 +303,7 @@ private:
     }
     MediaCb phone_media_cb_; FocusCb radio_focus_cb_; long radio_muted_ = 0;
     bool radio_active_ = false, radio_started_truck_ = false, radio_focus_wait_ = false;   // radio_*: see radioStart/radioStop
+    ui::Spectrum spec_;
     mutable std::mutex m_, lm_; std::condition_variable cv_; std::thread worker_; bool quit_ = false;
     int grace_ms_ = 45000, focus_hold_ms_ = 1500, focus_gap_ms_ = 1000, step_ms_ = 500;
     int64_t release_due_ms_ = 0, reconcile_due_ms_ = 0, last_focus_sent_ms_ = 0; std::string deferred_focus_;
