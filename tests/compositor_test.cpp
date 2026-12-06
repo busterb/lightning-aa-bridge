@@ -5,6 +5,8 @@
 #include "../src/compositor/UiBlend.h"
 #include <signal.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -61,8 +63,8 @@ int main(int argc, char** argv) {
         struct Rig {
             Config s; std::shared_ptr<Compositor> comp; std::unique_ptr<ui::UiController> ctl;
             std::atomic<int> pres{-1}, online_events{0}, offline_events{0}; std::atomic<int> out_frames{0};
-            Rig(Config cfg, const char* tag) : s(cfg) {
-                s.camera_rtsp = ""; s.phone_test = false; s.video_width = 640; s.video_height = 360; s.video_fps = 15; s.video_bitrate = 1000000; s.camera_width = 320; s.camera_height = 240; s.camera_fps = 15;
+            Rig(Config cfg, const char* tag, const std::string& rtsp = "") : s(cfg) {
+                s.camera_rtsp = rtsp; s.phone_test = false; s.video_width = 640; s.video_height = 360; s.video_fps = 15; s.video_bitrate = 1000000; s.camera_width = 320; s.camera_height = 240; s.camera_fps = 15;
                 s.prefs_path = std::string("/tmp/aa-prefs-") + tag + ".conf"; s.control_fifo = std::string("/tmp/aa-control-") + tag; s.status_path = std::string("/tmp/aa-status-") + tag + ".json"; std::remove(s.prefs_path.c_str());
                 comp = std::make_shared<Compositor>(s); ctl = std::make_unique<ui::UiController>(s, comp);
                 comp->setOutputCallback([this](const uint8_t*, size_t, uint64_t) { ++out_frames; });
@@ -113,6 +115,27 @@ int main(int argc, char** argv) {
             { std::ofstream(f) << "x"; } wait(3000); CHK(r.pres == 1, "synthetic fallback: plugging a camera in keeps it online");
             std::remove(f.c_str()); wait(5000); CHK(r.pres == 1 && r.offline_events == 0, "synthetic fallback: unplug falls back to synthetic, never offline");
             r.end();
+        }
+        {   // E: an RTSP camera that is not there at boot, then appears, drops and comes back (the dashcam joining the truck's Wi-Fi late): the source is retried, Android Auto's pipeline is untouched
+            const char* srvpath = getenv("RTSP_FAKE_SERVER") ? getenv("RTSP_FAKE_SERVER") : "/src/tests/rtsp_fake_server.py";
+            if (std::system("python3 -c \"import gi; gi.require_version('GstRtspServer','1.0')\" >/dev/null 2>&1") != 0) std::cout << "[uvc] skip RTSP retry (python3-gi / gir1.2-gst-rtsp-server-1.0 missing)" << std::endl;
+            else {
+                int port = 0; { int t = ::socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); socklen_t l = sizeof a; ::bind(t, (sockaddr*)&a, sizeof a); ::getsockname(t, (sockaddr*)&a, &l); port = ntohs(a.sin_port); ::close(t); }
+                const std::string pidf = "/tmp/rtsp-fake.pid", start = "python3 " + std::string(srvpath) + " " + std::to_string(port) + " >/tmp/rtsp-fake.log 2>&1 & echo $! > " + pidf;
+                auto stopSrv = [&] { std::system(("kill $(cat " + pidf + ") 2>/dev/null; sleep 0.3").c_str()); };
+                Config c; c.camera_test = false; c.camera_device = ""; c.camera_codec = "h264";
+                Rig r(c, "uvcE", "rtsp://127.0.0.1:" + std::to_string(port) + "/cam"); bool started = true; try { r.go(); } catch (...) { started = false; }
+                CHK(started, "RTSP camera down at boot: main pipeline starts");
+                wait(6000); CHK(r.pres != 1 && !r.ctl->layoutCameraLive(), "RTSP camera down at boot: offline, placeholder");
+                { int f0 = r.out_frames; wait(3000); std::cout << "      frames in 3 s: " << (r.out_frames - f0) << std::endl; CHK(r.out_frames > f0 + 10, "RTSP camera down at boot: the video output keeps flowing (a missing camera must not stall the mixer)"); }
+                std::system(start.c_str());
+                CHK(r.waitFor([&] { return r.pres == 1; }, 45000), "RTSP camera appears later: retried, online");
+                stopSrv();
+                CHK(r.waitFor([&] { return r.pres == 0; }, 20000), "RTSP camera drops: offline");
+                std::system(start.c_str());
+                CHK(r.waitFor([&] { return r.pres == 1; }, 45000), "RTSP camera comes back: online again (source restarted, pad relinked)");
+                stopSrv(); r.end();
+            }
         }
         std::cout << (bad ? "[uvc] FAILED" : "[uvc] ALL PASSED") << std::endl; return bad ? 1 : 0;
     }
