@@ -14,6 +14,10 @@ struct Color {
     Color withAlpha(double k) const { return {r, g, b, (uint8_t)(a * k)}; }
 };
 
+// Fallback fonts for characters the embedded Lato faces lack: TrueType / OpenType files (a .ttc uses its first face), memory-mapped on first use and tried in order.
+// Files that are missing or unreadable are skipped. Call before the first text is drawn; later calls are ignored.
+void setFallbackFonts(const std::vector<std::string>& paths);
+
 class Canvas {
 public:
     Canvas(int w, int h) : w_(w), h_(h), px_((size_t)w * h * 4, 0) {}

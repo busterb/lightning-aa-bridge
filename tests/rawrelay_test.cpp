@@ -36,6 +36,20 @@ int main() {
     got.clear(); r.fromPhone(0x8003, bad); CHECK(n() == 1 && at(0) == bad);
     const std::string cjk = pbs(1, std::string("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E")) + pbs(2, artist);   // 27 bytes, no spaces
     got.clear(); r.fromPhone(0x8003, cjk); CHECK(n() == 1 && song(at(0)).size() == 18);                                // 6 whole characters, not 19 bytes
+    {   // the phone's player as the UI reads it: song, artist, album, cover and play state, kept while the radio overrides the phone; keys go to the key sender
+        RawRelay q("Media"); std::vector<int> keys; q.setKeySend([&](int k) { keys.push_back(k); });
+        const std::string art("\x89PNG-bytes", 10);
+        const unsigned s0 = q.serial();
+        q.fromPhone(0x8003, pbs(1, "Song") + pbs(2, "Artist") + pbs(3, "Album") + pbs(4, art));
+        q.fromPhone(0x8001, std::string("\x08\x02", 2));                                                              // state field 1 = PLAYING
+        ui::PhoneMedia p = q.now();
+        CHECK(p.song == "Song" && p.artist == "Artist" && p.album == "Album" && p.art && *p.art == art && p.state == ui::PhoneMedia::Playing && q.serial() > s0);
+        const unsigned s1 = q.serial(); q.fromPhone(0x8001, std::string("\x08\x02\x18\x07", 4)); CHECK(q.serial() == s1);   // the position ticking is not a change
+        const auto art1 = q.now().art; q.fromPhone(0x8003, pbs(1, "Song") + pbs(2, "Artist") + pbs(3, "Album") + pbs(4, art)); CHECK(q.now().art == art1 && q.serial() == s1);   // the same cover: the same pointer
+        q.setOverride(true); q.fromPhone(0x8001, std::string("\x08\x03", 2)); CHECK(q.now().state == ui::PhoneMedia::Paused && q.now().song == "Song");   // kept while a station overrides
+        q.key(88); q.key(126); CHECK(keys.size() == 2 && keys[0] == 88 && keys[1] == 126);
+        q.fromPhone(0x8003, std::string("\x0a\xff\xff\xff", 4)); CHECK(q.now().song == "Song" || q.now().song.empty());      // malformed: no crash
+    }
     std::printf(fails ? "FAILED: %d\n" : "ALL PASSED\n", fails);
     return fails != 0;
 }

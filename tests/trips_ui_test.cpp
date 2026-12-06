@@ -119,6 +119,7 @@ int main(int argc, char** argv) {
         tap(*ui, ID_TRIP_ROW0); m = ui->modelSnapshot();                                                    // the live trip
         CHECK(m.trip_detail && m.energy_big_a_label == "Distance" && row(m, "Started")->value == "Now" && row(m, "Ended")->value.find("in progress") == 0);
         CHECK(m.trip_track.empty() && m.trip_map_note == "Map appears when the trip ends");                         // the map's place is kept, and it says why it is empty
+        if (shots) { Model sm = m; sm.build = "aa-bridge test"; Menu mn(700, 720); Canvas c(700, 720); mn.render(c, sm, 5000); dump(std::string(shots) + "/trip-live-narrow.ppm", c); }   // the map note must wrap inside its box
         tap(*ui, ID_TRIP_BACK);
         tap(*ui, ID_TRIP_ROW0 + 3); m = ui->modelSnapshot();                                                    // an older trip that has no track
         CHECK(m.trip_detail && m.trip_track.empty() && m.trip_map_note == "No GPS track for this trip");
