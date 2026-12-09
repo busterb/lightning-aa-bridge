@@ -25,6 +25,7 @@ public:
     ~RadioController() override;
     void play(const std::string& url) override;
     void stop() override;
+    void pause() override;
     void refreshNearby() override;
     ui::RadioState state() override;
     unsigned serial() override;
