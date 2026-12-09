@@ -1014,7 +1014,7 @@ void Menu::drawCover(Canvas& c, const Model& m, const Rect& t, int pad) {
 void Menu::drawRadioTile(Canvas& c, const Model& m, const Rect& t) {
     if (m.phone_media) drawCover(c, m, t, std::max(S(3), t.h / 10)); else
     drawStationTile(c, m.radio_name.empty() ? std::string() : stationArtName(m.radio_name), t, std::max(S(3), t.h / 10), kBtn);
-    const char* sts = m.phone_media ? (m.pm_state == 2 ? "PHONE" : "PAUSED") : m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : "STOPPED";
+    const char* sts = m.phone_media ? (m.pm_state == 2 ? "PHONE" : "PAUSED") : m.radio_phase == 1 ? "CONNECTING" : m.radio_phase == 2 ? "LIVE" : m.radio_phase == 3 ? "NO SIGNAL" : m.radio_paused ? "PAUSED" : "STOPPED";
     int px = std::clamp(t.h * 20 / 100, S(11), S(18)); Canvas tmp(1, 1);
     while (px > S(9) && tmp.textWidth(sts, px) > t.w - S(12)) px -= 1;                                // shrink to fit the tile
     const int bh = px + S(8), by = t.y + t.h - bh - S(3);

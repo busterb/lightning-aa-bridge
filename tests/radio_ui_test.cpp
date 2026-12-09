@@ -49,9 +49,10 @@ static std::string slurp(const std::string& p) { std::ifstream f(p); return std:
 static void tap(UiController& ui, int id) { const Rect r = ui.buttonRect(id); if (r.w <= 0) { std::printf("  (no button %d)\n", id); return; } const int x = r.x + r.w / 2, y = r.y + r.h / 2; ui.onTouch(x, y, 0); wait(20); ui.onTouch(x, y, 1); wait(40); }
 
 struct FakeRadio : RadioControl {
-    std::mutex m; RadioState st; std::vector<std::string> plays; int stops = 0, nearbys = 0;
-    void play(const std::string& u) override { std::lock_guard<std::mutex> l(m); plays.push_back(u); st.url = u; st.phase = RadioState::Playing; st.title = "Song at " + u.substr(8, 1); ++st.serial; }
-    void stop() override { std::lock_guard<std::mutex> l(m); ++stops; st.phase = RadioState::Idle; st.title.clear(); ++st.serial; }
+    std::mutex m; RadioState st; std::vector<std::string> plays; int stops = 0, pauses = 0, nearbys = 0;
+    void play(const std::string& u) override { std::lock_guard<std::mutex> l(m); plays.push_back(u); st.url = u; st.paused = false; st.phase = RadioState::Playing; st.title = "Song at " + u.substr(8, 1); ++st.serial; }
+    void stop() override { std::lock_guard<std::mutex> l(m); ++stops; st.phase = RadioState::Idle; st.paused = false; st.title.clear(); ++st.serial; }
+    void pause() override { std::lock_guard<std::mutex> l(m); ++pauses; st.phase = RadioState::Idle; st.paused = true; st.title.clear(); ++st.serial; }
     void refreshNearby() override { std::lock_guard<std::mutex> l(m); ++nearbys; st.message = "Searching..."; st.searching = true; ++st.serial; }
     RadioState state() override { std::lock_guard<std::mutex> l(m); return st; }
     unsigned serial() override { std::lock_guard<std::mutex> l(m); return st.serial; }
@@ -101,8 +102,9 @@ int main(int argc, char** argv) {
     CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('c'));
     CHECK(ui->radioStep(1)); CHECK(fake->lastPlay() == U('a'));
     CHECK(ui->radioStep(-1)); CHECK(fake->lastPlay() == U('c'));
-    // Stop: while playing the same button stops it; with the radio off the wheel keys are the phone's again
-    { const int stops0 = fake->stops; tap(*ui, ID_MEDIA_PLAY); CHECK(fake->stops == stops0 + 1); Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_name == "Charlie"); CHECK(!ui->radioStep(1)); }
+    // Pause: while playing the same button pauses it (the radio stays the source, the phone stays paused); the Switch button hands back to the phone
+    { const int stops0 = fake->stops, pauses0 = fake->pauses; tap(*ui, ID_MEDIA_PLAY); CHECK(fake->pauses == pauses0 + 1 && fake->stops == stops0);      // pause, not stop: the radio stays the source
+      Model m = ui->modelSnapshot(); CHECK(m.radio_phase == 0 && m.radio_paused && !m.phone_media && m.radio_name == "Charlie"); }
     // Play again resumes the selected station, not the first one
     tap(*ui, ID_MEDIA_PLAY); CHECK(fake->lastPlay() == U('c'));
 
@@ -250,6 +252,16 @@ int main(int argc, char** argv) {
         us->stop();
     }
 
+    {   // Split with Energy + Radio and a camera: the door card replaces the camera picture while a door is near; when the door goes the compositor must get the camera again (truck: it stayed black until a tap)
+        const std::string pf7 = "/tmp/radio-ui-test-prefs7.conf"; put(pf7, "start_mode=split\npane_content=3\n");
+        Config c7 = cfg; c7.camera_enable = true; c7.obd_enable = true; c7.prefs_path = pf7; c7.door_socket_path = "/tmp/radio-ui-test-door7.sock";
+        auto u7 = std::make_shared<UiController>(c7, std::make_shared<Compositor>(c7)); u7->setRadio(std::make_shared<FakeRadio>()); u7->start(); FakeDoor d7; CHECK(d7.connect(c7.door_socket_path));
+        u7->setPhonePresent(true); d7.near("home_garage", "Home Garage", "closed", "25.0"); wait(600); u7->setCameraPresent(true); wait(200);
+        CHECK(u7->mode() == Mode::Split && u7->modelSnapshot().door_have && !u7->liveLayoutApplied().camera.live);               // the card covers the camera: none for the compositor
+        d7.none(); wait(400);
+        CHECK(!u7->modelSnapshot().door_have && u7->liveLayoutApplied().camera.live && !u7->liveLayoutApplied().camera.rect.empty());   // the door is gone: the camera shows at once
+        u7->stop();
+    }
     {   // the Energy + Radio window with the door strip (config door_widget): the same push and button; without the setting no strip and no button
         const std::string pf5 = "/tmp/radio-ui-test-prefs5.conf";
         put(pf5, "start_mode=pip\npane_content=3\n");

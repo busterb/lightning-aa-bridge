@@ -72,6 +72,12 @@ int main(int argc, char** argv) {
         rc.stop(); CHECK(keys.size() == 2);                                                       // stopping again does not resume twice
         av->phoneAudioStop(AvRelay::MEDIA); keys.clear();                                         // the phone is silent: leave it alone both ways
         rc.play("https://a.example/s"); rc.stop(); CHECK(keys.empty());
+// Pause: the station goes quiet, the radio stays the source and the phone stays paused (no PLAY); Play starts the station again; stop() then gives the phone back
+av->phoneAudioStart(AvRelay::MEDIA, 7); keys.clear();
+rc.play("https://a.example/s"); CHECK(keys == std::vector<int>{127});
+rc.pause(); CHECK(keys == std::vector<int>{127} && rc.state().phase == ui::RadioState::Idle && rc.state().paused && rc.state().url == "https://a.example/s");
+rc.play("https://a.example/s"); CHECK(keys == std::vector<int>{127} && !rc.state().paused);                // playing again: no second PAUSE
+rc.pause(); rc.stop(); CHECK(keys == std::vector<int>({127, 126}) && !rc.state().paused);               // leaving the radio: the phone plays again
     }
     {   // the user starts the phone's player while a station plays: the radio stops and does NOT send PLAY back; a flicker right after our own PAUSE is ignored
         auto av = std::make_shared<AvRelay>(); Truck t; t.attach(*av); RadioController rc(cfg, av);

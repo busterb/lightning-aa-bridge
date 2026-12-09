@@ -135,6 +135,7 @@ struct Model {
     bool art_available = false;           // pictures are installed (gallery_dir): the gallery button shows
     bool viz_available = false;           // dance clips are installed (viz_dir): the visualiser button shows
     bool radio_available = false;         // a radio is present (radio_enable and its player is running)
+    bool radio_paused = false;            // the user paused the station (the radio is still the source)
     int radio_phase = 0;                  // 0 idle, 1 connecting, 2 playing, 3 error
     std::string radio_name, radio_title, radio_msg;   // the station selected (or last played), what the stream says is playing, one line of status
     bool radio_has_station = false, radio_searching = false;

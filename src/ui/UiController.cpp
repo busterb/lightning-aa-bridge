@@ -338,10 +338,11 @@ bool UiController::doorNearTickLocked(int64_t now) {
     const bool busy = now < door_busy_until_ms_;
     const bool changed = have != door_have_ || autov != door_near_auto_ || label != door_near_label_ || name != door_near_name_ || state != door_near_state_ || std::abs(ft - door_near_ft_) >= 5 || busy != door_busy_shown_;
     door_busy_shown_ = busy;
-    const bool had = door_have_;
+    const bool had = door_have_; const std::string prev_name = door_near_name_;
     door_have_ = have;
     door_near_name_ = name; door_near_label_ = label; door_near_state_ = state; door_near_ft_ = ft; door_near_auto_ = autov;
     if (had != have && stripWanted()) applyLayoutOnlyLocked();                          // the window grows by the strip when a door comes near, and shrinks when it goes
+    else if (comboShown() && (had != have || prev_name != name)) applyLayoutOnlyLocked();   // Split: the door card replaces the camera picture while a door is near: the compositor gets the camera when the card goes (else it stayed black until the next layout change)
     return changed;
 }
 
@@ -624,6 +625,7 @@ Model UiController::modelLocked() const {
         m.radio_phase = rs.phase == RadioState::Connecting ? 1 : rs.phase == RadioState::Playing ? 2 : rs.phase == RadioState::Error ? 3 : 0;
         for (const auto& r : radio_rows_) if (!cur.empty() && r.url == cur) { m.radio_name = r.name; }
         m.radio_has_station = !cur.empty() || !radio_rows_.empty();
+        m.radio_paused = rs.paused && rs.phase == RadioState::Idle;
         m.radio_title = rs.phase == RadioState::Playing ? rs.title : "";
         m.radio_msg = rs.message;
         if (rs.phase == RadioState::Error && wifi_ && wifi_->state().current.empty()) m.radio_msg = "No internet: connect to Wi-Fi in Settings";
@@ -633,7 +635,7 @@ Model UiController::modelLocked() const {
         m.radio_page = std::clamp(radio_page_, 0, m.radio_pages - 1);
         for (int i = m.radio_page * per; i < n && i < (m.radio_page + 1) * per; ++i) m.radio_rows.push_back({radio_rows_[i].name, !cur.empty() && radio_rows_[i].url == cur});
     }
-    if (media_ && (!radio_ || radio_->state().phase == RadioState::Idle)) {               // the phone is the source: its player, not the idle station
+    if (media_ && (!radio_ || (radio_->state().phase == RadioState::Idle && !radio_->state().paused))) {               // the phone is the source: its player, not the idle station
         const PhoneMedia pm = media_->now();
         if (!pm.song.empty() && (pm.state == PhoneMedia::Playing || pm.state == PhoneMedia::Paused)) {
             m.phone_media = true; m.pm_state = pm.state; m.pm_song = pm.song; m.pm_artist = pm.artist; m.pm_album = pm.album;
@@ -1244,7 +1246,7 @@ bool UiController::radioStep(int dir) { std::lock_guard<std::mutex> l(m_); retur
 bool UiController::radioStepLocked(int dir) {
     if (!radio_) return false;
     const RadioState rs = radio_->state();
-    if (rs.phase == RadioState::Idle) return false;
+    if (rs.phase == RadioState::Idle && !rs.paused) return false;                     // (paused: the radio is still the source, a step plays the next station)
     const auto rows = radioList(rs); const int n = (int)rows.size();
     if (n > 0) {
         int idx = -1; for (int i = 0; i < n; ++i) if (rows[i].url == rs.url) { idx = i; break; }
@@ -1350,13 +1352,13 @@ void UiController::applyIntentLocked(const Intent& it) {
     case Intent::MediaKey: if (media_) media_->key(it.i); break;
     case Intent::RadioStep: radioStepLocked(it.i); break;
     case Intent::PhoneSwitch:                                                          // to the phone: stop the station (which resumes a phone it paused), and make sure the phone plays
-        if (radio_ && radio_->state().phase != RadioState::Idle) radio_->stop();
+        if (radio_ && (radio_->state().phase != RadioState::Idle || radio_->state().paused)) radio_->stop();
         if (media_) media_->key(126);
         break;
     case Intent::RadioNearby: if (radio_) radio_->refreshNearby(); break;
     case Intent::RadioToggle: if (radio_) {
         const RadioState rs = radio_->state();
-        if (rs.phase != RadioState::Idle) radio_->stop();                                // connecting, playing, or retrying after an error
+        if (rs.phase != RadioState::Idle) radio_->pause();                               // connecting, playing, or retrying after an error: pause (the radio stays the source)
         else { const auto rows = radioList(rs); const std::string u = !rs.url.empty() ? rs.url : !prefs_.radio_last.empty() ? prefs_.radio_last : rows.empty() ? std::string() : rows.front().url; if (!u.empty()) radioPlayLocked(u); }
         } break;
     case Intent::RadioPlayRow: {            // the row the user tapped, from the list as it was drawn

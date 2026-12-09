@@ -120,6 +120,7 @@ public:
     Mode mode() const { std::lock_guard<std::mutex> l(m_); return mode_; }
     Screen screen() const { std::lock_guard<std::mutex> l(m_); return menu_.screen(); }
     bool buttonSelected(int id) const { std::lock_guard<std::mutex> l(m_); return menu_.selected(id); }
+    Layout liveLayoutApplied() const { std::lock_guard<std::mutex> l(m_); return live_applied_v_; }     // what the compositor was last given (tests)
     Rect buttonRect(int id) const {                     // window-space rect of a widget currently on screen (tests, diagnostics); empty if none
         std::lock_guard<std::mutex> l(m_);
         for (const auto& b : menu_.buttons()) if (b.id == id) return b.rect;

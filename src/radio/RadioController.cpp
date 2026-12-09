@@ -45,7 +45,7 @@ RadioController::RadioController(const Config& cfg, std::shared_ptr<AvRelay> av)
     av_->setPhoneMediaStartCallback([this] {
         if (nowUs() / 1000 - pause_sent_ms_.load() < 1500) return;
         std::lock_guard<std::mutex> l(m_);
-        if (st_.phase == ui::RadioState::Idle) return;
+        if (st_.phase == ui::RadioState::Idle && !st_.paused) return;
         phone_paused_ = false; stop_req_ = true; st_.message = "Phone music started"; bump(); cv_.notify_all();
     });
     th_ = std::thread([this] { worker(); });
@@ -91,14 +91,15 @@ void RadioController::publishNowPlaying() {
 }
 
 void RadioController::sendPage(bool with_status) {
-    std::string station, title, song;
+    std::string station, title, song; bool paused = false;
     { std::lock_guard<std::mutex> l(m_);
-      if (st_.phase == ui::RadioState::Idle) return;
+      if (st_.phase == ui::RadioState::Idle && !st_.paused) return;
+      paused = st_.paused;
       for (const auto& s : st_.stations) if (s.url == st_.url) { station = s.name; break; }
       if (station.empty()) station = "Internet radio";
       title = st_.title; song = pages_.empty() ? station : pages_[page_ % pages_.size()]; }
     media_->setOverride(true);
-    if (with_status) media_->sendOverride(0x8001, std::string("\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));   // PLAYING
+    if (with_status) media_->sendOverride(0x8001, std::string(paused ? "\x08\x03" : "\x08\x02", 2) + pbStr(2, "Internet radio") + std::string("\x18\x00", 2));   // PLAYING (or PAUSED)
     media_->sendOverride(0x8003, pbStr(1, song) + pbStr(2, station) + pbStr(3, title.empty() ? station : title));    // song line (paged), artist = station, album = the whole title
 }
 
@@ -110,7 +111,7 @@ void RadioController::resumePhone() {
 void RadioController::play(const std::string& url) {
     if (!validStreamUrl(url)) { say("refusing a station URL that is not http(s)"); return; }
     if (phone_key_ && !phone_paused_.load() && av_->phoneMediaActive()) { phone_paused_ = true; pause_sent_ms_ = nowUs() / 1000; say("pausing the phone's player"); phone_key_(kKeyMediaPause); }
-    { std::lock_guard<std::mutex> l(m_); st_.url = url; st_.phase = ui::RadioState::Connecting; st_.title.clear(); st_.message.clear(); bump(); }
+    { std::lock_guard<std::mutex> l(m_); st_.url = url; st_.phase = ui::RadioState::Connecting; st_.paused = false; st_.title.clear(); st_.message.clear(); bump(); }
     publishNowPlaying();
     player_.play(url);
 }
@@ -118,7 +119,15 @@ void RadioController::play(const std::string& url) {
 void RadioController::stop() {
     player_.stop();
     resumePhone();
-    std::lock_guard<std::mutex> l(m_); st_.phase = ui::RadioState::Idle; st_.title.clear(); st_.message.clear(); bump();
+    std::lock_guard<std::mutex> l(m_); st_.phase = ui::RadioState::Idle; st_.paused = false; st_.title.clear(); st_.message.clear(); bump();
+}
+
+// Pause: the stream goes quiet but the radio stays the source: the phone's player stays paused, the vehicle keeps showing the station (as paused), and Play starts the station
+// again (a live stream has no position to keep, it rejoins live).
+void RadioController::pause() {
+    player_.stop();
+    { std::lock_guard<std::mutex> l(m_); st_.phase = ui::RadioState::Idle; st_.paused = true; st_.title.clear(); st_.message.clear(); bump(); }
+    if (media_) sendPage(true);
 }
 
 ui::RadioState RadioController::state() { std::lock_guard<std::mutex> l(m_); return st_; }
@@ -150,7 +159,7 @@ void RadioController::worker() {
         } else cv_.wait(l, wake);
         if (quit_) return;
         if (pages_changed_) { pages_changed_ = false; if (!stop_req_ && !nearby_req_) continue; }               // new pages: look again whether the timer is needed
-        if (stop_req_) { stop_req_ = false; l.unlock(); player_.stop(); resumePhone(); l.lock(); st_.phase = ui::RadioState::Idle; st_.title.clear(); bump(); }   // keeps the message set by whoever asked
+        if (stop_req_) { stop_req_ = false; l.unlock(); player_.stop(); resumePhone(); l.lock(); st_.phase = ui::RadioState::Idle; st_.paused = false; st_.title.clear(); bump(); }   // keeps the message set by whoever asked
         if (nearby_req_) { nearby_req_ = false; l.unlock(); runHelper(); l.lock(); }
     }
 }
