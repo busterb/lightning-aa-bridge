@@ -1,6 +1,6 @@
 # Lightning AA Bridge
 
-A Raspberry Pi that sits between your phone and the F-150 Lightning's Sync 4 screen. To the phone it is a wireless Android Auto head unit; to the truck it is a phone plugged into the USB port. Because it sees both sides, it can draw things on the Sync screen that neither Android Auto nor Ford offer: a camera window over AA, a live energy page from the truck's own modules, a battery-preconditioning button.
+A Raspberry Pi that sits between your phone and the F-150 Lightning's Sync 4 screen. To the phone it is a wireless Android Auto head unit; to the truck it is a phone plugged into the USB port. Because it sees both sides, it can draw things on the Sync screen that neither Android Auto nor Ford offer: a camera window over AA, a live energy page and trip log from the truck's own modules, internet radio, a garage-door opener, a battery-preconditioning button.
 
 It started as a replacement for an Ottocast adapter that kept failing. It is my daily driver now.
 
@@ -18,8 +18,16 @@ It started as a replacement for an Ottocast adapter that kept failing. It is my 
 | Camera mirror / flip / zoom / safe-zone crop, settings persist | Works |
 | Phone calls through Sync's own phone UI (caller ID on the cluster, steering-wheel answer/hang-up), phone never paired with Sync | Works; stability under long calls still being proven |
 | Battery preconditioning button on the AA screen | Works |
-| Energy page: live power (kW), 30-second mi/kWh, pack temperatures, battery health, 12 V battery, preconditioning state, from the truck's modules over OBD-II | **Beta** (first drives now) |
-| Energy and Radio as a window or split pane (in the camera's place when `camera_enable=0`): each right-menu icon turns its panel on or off, both on stack Energy above Radio; tap a panel (or its maximize icon) for the full page, minimize to come back. The split sizes itself (slim bar for one panel, two bars for both) | Beta |
+| Energy page: live power (kW), Wh/mi graph, pack temperatures, battery health, 12 V battery, charger state, preconditioning state, from the truck's modules over OBD-II (USB, or a Bluetooth Classic ELM327 paired from the truck screen). Tabs for Drive, Charging, Trips and Vehicle (overhead truck); event toasts on the AA screen (charge started / complete, plugged in, battery hot, 12 V low) | Works; in daily use |
+| Trip and charge log, kept on the Pi; optional store-and-forward upload and live position to your own Traccar server (off by default, see `BUILDING.md`) | Works |
+| Network camera (RTSP, e.g. a Wi-Fi dashcam) in place of, or beside, the USB camera: retried while it is down, software-decoded, re-synced after network hiccups | Works |
+| Camera inset beside the Energy / Radio panels; tap it to put the camera on the main picture, tap again (or X) to go back | Works |
+| Internet radio pane and page (nearby search, station logos, title on the truck's cluster, play / pause), exclusive with the phone's music; includes an optional Uniqlock station whose music follows the clock | Beta |
+| Visualiser as a main-picture source beside Android Auto: audio spectrum bars, or dance clips picked by the music's tempo; plus a picture-gallery slideshow | Beta (the clips and pictures are not in the repository) |
+| Garage / gate opener: geofence service, door card with a cancellable countdown, close on leaving | Beta |
+| Settings on the truck screen: Wi-Fi (scan, connect, forget, on-screen keyboard), OBD adapter, phone audio, second pane | Works |
+| Hardware H.264 encode on the Pi 4 (about half the CPU of x264), with a start-up self-test and software fallback; optional hardware decode | Works |
+| Energy and Radio as a window or split pane (in the camera's place when `camera_enable=0`): each right-menu icon turns its panel on or off, both on stack Energy above Radio; tap a panel (or its maximize icon) for the full page, minimize to come back. The split sizes itself (slim bar for one panel, two bars for both) | Works |
 | HD voice (wideband calls) | Planned, depends on hardware tests |
 | Read-only root, signed updates, in-vehicle certificate refresh | Planned (needed before this is "a device you don't think about") |
 
@@ -43,10 +51,11 @@ Everything is off the shelf. Rough US prices as of late 2026.
 | 32 GB+ microSD, decent case with some airflow | runs warm on long drives | $15 |
 | USB-C to USB-C cable, short, data-capable | one cable does both: Sync's USB-C port supplies 5 V / 3 A, which powers the Pi, and carries the Android Auto data. It has to be the USB-C port; the USB-A port can't power a Pi 4 | $8 |
 | 2 × USB Bluetooth 5.x dongles | cheap ones work with some effort; see notes | $10 each |
-| USB camera (UVC) with IR night vision, 90–120° lens | optional. any webcam works; IR for the baby-cam use. No camera: set `camera_enable=0`; the window and split panes then show the Energy readouts (with `obd_enable=1`), or disappear if OBD is off | $40 |
-| vLinker FS (OBD-II to USB) | optional, for the Energy page | $50 |
+| USB camera (UVC) with IR night vision, 90–120° lens | optional. any webcam works; IR for the baby-cam use. Or a Wi-Fi dashcam over RTSP (`camera_rtsp`; I use a VIOFO A229 Pro in station mode, joined to the bridge's own 5 GHz AP). No camera: set `camera_enable=0`; the window and split panes then show the Energy readouts (with `obd_enable=1`), or disappear if OBD is off | $40 |
+| vLinker FS (OBD-II to USB) or a Bluetooth Classic ELM327 such as an OBDLink LX | optional, for the Energy page | $50 |
+| Third USB Wi-Fi adapter | optional, the Pi's own network connection in the truck (trips upload, radio, Traccar); the on-board Wi-Fi is the phone's access point | $10 |
 
-The Pi's four USB ports are exactly full: two radios, camera, OBD adapter (three without the camera).
+The Pi's four USB ports are exactly full: two radios, camera, OBD adapter (three without the camera or with a Bluetooth OBD adapter or network camera).
 
 ## About the code
 
@@ -80,6 +89,7 @@ The Pi's four USB ports are exactly full: two radios, camera, OBD adapter (three
 
 ## Status log
 
+- 2026-12: Fork additions: trips, charging and telemetry, internet radio, visualiser and gallery, door opener, network camera with an inset beside the panels, hardware H.264 encode, Bluetooth OBD adapters, Wi-Fi and OBD settings on the truck screen. Energy page in daily use.
 - 2026-11: OBD-II Energy page in first testing. Two-USB-radio call bridge replacing the Pi's onboard Bluetooth. Concept published.
 - 2026-10: Daily-driver status. Calls through Sync's UI, preconditioning button, camera window with drag/pinch.
 - 2026-09/10: Dual-session architecture working end to end on the truck.
